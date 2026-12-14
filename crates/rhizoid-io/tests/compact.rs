@@ -393,3 +393,222 @@ fn a_file_is_not_compacted_into_itself() {
     .expect_err("no such file");
     assert_eq!(err.kind(), ErrorKind::NotFound);
 }
+
+/// The file is read as the options say: within their limits, which a
+/// tree's object, read to find its baskets, is past.
+#[test]
+fn a_file_is_read_as_the_options_say() {
+    let dir = Dir::new("options");
+    let (from, to) = (dir.0.join("f.root"), dir.0.join("out.root"));
+    let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+    let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("create");
+    t.extend(events(10)).expect("create");
+    t.finish().expect("create");
+    f.finish().expect("create");
+    let limits = rhizoid_io::ReadLimits::new().max_object_bytes(1000);
+    let options = rhizoid_io::CompactOptions::new().read(ReadOptions::new().limits(limits));
+    let err = rhizoid_io::compact(&from, &to, options).expect_err("past the limit");
+    assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{err}");
+    assert!(!to.exists());
+    rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+}
+
+/// What places a tree of ROOT 3's layout has: in 32 bits.
+#[derive(Root, Default)]
+#[root(class = "TNtuple", version = 99)]
+struct OldTree {
+    n: i32,
+    #[root(rename = "fBasketSeek", count = "n")]
+    places: Vec<i32>,
+}
+
+/// A tree whose basket places are in 32 bits (ROOT 3's layout) names them
+/// where they went, and no basket still as none; one that names a basket
+/// where no record starts is refused, saying where.
+#[test]
+fn basket_places_of_32_bits_are_rewritten() {
+    let dir = Dir::new("places");
+    let (from, to) = (dir.0.join("f.root"), dir.0.join("out.root"));
+    // The records "gone" had leave a gap before "a", so that it moves.
+    let write = |past: i32| {
+        let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+        f.put("gone", &Named::new("gone", "g")).expect("create");
+        f.put("a", &Named::new("a", "kept")).expect("create");
+        f.finish().expect("create");
+        let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+        f.remove("gone").expect("update");
+        f.finish().expect("update");
+        let at = place(&from);
+        let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+        let places = vec![at + past, 0];
+        f.put("t", &OldTree { n: 2, places }).expect("update");
+        f.finish().expect("update");
+        assert_eq!(place(&from), at);
+        at
+    };
+    let before = write(0);
+    rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+    let after = place(&to);
+    assert_ne!(before, after);
+    let tree = File::open(&to, ReadOptions::new())
+        .expect("open")
+        .get_dyn("t")
+        .expect("t");
+    assert_eq!(
+        tree.get("fBasketSeek"),
+        Some(&rhizoid_io::Value::from(vec![after, 0]))
+    );
+
+    let at = write(1) + 1;
+    let err = rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new())
+        .expect_err("inside a record");
+    assert_eq!(err.kind(), ErrorKind::Malformed);
+    let want = format!("a tree with a basket at {at}, where this file has no record");
+    assert!(err.to_string().starts_with(&want), "{err}");
+}
+
+/// Where the record of "a" is in the file at `path`.
+fn place(path: &Path) -> i32 {
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let key = file.keys().find(|k| k.name() == "a").expect("a");
+    i32::try_from(key.offset().get()).expect("small")
+}
+
+/// A tree's object is compressed as it was: not at all, or with the
+/// algorithm it was.
+#[test]
+fn trees_are_compressed_as_they_were() {
+    use rhizoid_io::Compression;
+    let dir = Dir::new("compression");
+    let (from, to) = (dir.0.join("f.root"), dir.0.join("out.root"));
+    for (compression, tag) in [
+        (Compression::NONE, None),
+        (Compression::lz4::<4>(), Some(*b"L4")),
+        (Compression::zstd::<5>(), Some(*b"ZS")),
+    ] {
+        let options = WriteOptions::new().compression(compression);
+        let f = FileWriter::create(&from, options).expect("create");
+        let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("create");
+        t.extend(events(10)).expect("create");
+        t.finish().expect("create");
+        f.finish().expect("create");
+        rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+        for path in [&from, &to] {
+            let file = File::open(path, ReadOptions::new()).expect("open");
+            let key = file.keys().find(|k| k.name() == "t").expect("t");
+            let bytes = std::fs::read(path).expect("read");
+            let at = usize::try_from(key.offset().get()).expect("small");
+            // The length of the key, after its other lengths and its time.
+            let key_len = usize::from(u16::from_be_bytes([bytes[at + 14], bytes[at + 15]]));
+            let data = &bytes[at + key_len..];
+            match tag {
+                Some(tag) => assert_eq!(data[..2], tag, "{compression:?}"),
+                None => assert_eq!(
+                    key.stored_len() - u32::try_from(key_len).expect("small"),
+                    key.object_len()
+                ),
+            }
+        }
+    }
+}
+
+/// `tree` with the baskets of each of its branches in the file `name`.
+fn in_file(mut tree: rhizoid_io::DynObject, name: &str) -> rhizoid_io::DynObject {
+    use rhizoid_io::Value;
+    let mut list = tree
+        .get("fBranches")
+        .and_then(Value::as_object)
+        .expect("branches")
+        .clone();
+    let branches = list.get("fObjects").and_then(Value::as_list);
+    let moved = branches
+        .expect("branches")
+        .iter()
+        .map(|b| {
+            let mut branch = b.as_object().expect("a branch").clone();
+            branch.set("fFileName", name);
+            Value::from(branch)
+        })
+        .collect();
+    list.set("fObjects", Value::List(moved));
+    tree.set("fBranches", list);
+    tree
+}
+
+/// Branches that keep their baskets in one other file are all copied from
+/// it, each its own.
+#[test]
+fn branches_in_one_other_file_are_copied() {
+    let dir = Dir::new("beside");
+    let (other, from, to) = (
+        dir.0.join("other.root"),
+        dir.0.join("f.root"),
+        dir.0.join("out.root"),
+    );
+    let (x, y) = (vec![1_i32, 2, 3], vec![0.5_f64, 1.5, 2.5]);
+    let f = FileWriter::create(&other, WriteOptions::new()).expect("create");
+    f.put_tree(
+        "t",
+        [("x", x.clone().into()), ("y", y.clone().into())],
+        TreeOptions::new(),
+    )
+    .expect("create");
+    f.finish().expect("create");
+    let tree = File::open(&other, ReadOptions::new())
+        .expect("open")
+        .get_dyn("t")
+        .expect("t");
+    let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+    f.put("t", &in_file(tree, "other.root")).expect("create");
+    f.finish().expect("create");
+    rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+    std::fs::remove_file(&other).expect("alone");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let tree = file.tree("t").expect("t");
+    let read = tree.column::<i32>("x").expect("x").read(..).expect("x");
+    assert_eq!(read, x);
+    let read = tree.column::<f64>("y").expect("y").read(..).expect("y");
+    assert_eq!(read, y);
+}
+
+/// The processes (`TProcessID`) of a file that holds baskets only matter to
+/// a tree with a table of references, which is refused then; what else that
+/// file has does not.
+#[test]
+fn processes_beside_a_tree_matter_to_its_table_only() {
+    let dir = Dir::new("processes");
+    let to = dir.0.join("out.root");
+    let refs = File::open(data("root_branch_ref.root"), ReadOptions::new()).expect("open");
+    for (tree, beside, table) in [
+        (
+            "root_branch_ref_elsewhere.root",
+            "root_branch_ref_elsewhere_e.root",
+            true,
+        ),
+        (
+            "root_unread_elsewhere.root",
+            "root_unread_elsewhere_baskets.root",
+            false,
+        ),
+    ] {
+        let (from, other) = (dir.0.join(tree), dir.0.join(beside));
+        std::fs::copy(data(tree), &from).expect("copy");
+        std::fs::copy(data(beside), &other).expect("copy");
+        let compact = || rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new());
+        let f = FileWriter::update(&other, UpdateOptions::new()).expect("update");
+        f.put("note", &Named::new("note", "")).expect("update");
+        f.finish().expect("update");
+        compact().expect("no process");
+        let f = FileWriter::update(&other, UpdateOptions::new()).expect("update");
+        f.copy_from(&refs, "ProcessID0").expect("update");
+        f.finish().expect("update");
+        if table {
+            let err = compact().expect_err("a process");
+            assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
+            assert!(err.to_string().contains("`TProcessID`"), "{err}");
+        } else {
+            compact().expect("no table");
+        }
+    }
+}

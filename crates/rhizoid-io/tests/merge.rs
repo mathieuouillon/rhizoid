@@ -499,6 +499,44 @@ fn a_copy_is_the_first_cycle() {
     );
 }
 
+/// So is an `RNTuple`: one extended by an update is the second cycle of
+/// its name, and its copy the first.
+#[test]
+fn a_copy_of_an_rntuple_is_the_first_cycle() {
+    let dir = Dir::new("ntuple-cycle");
+    let from = dir.path("from.root");
+    let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+    let mut nt = f
+        .rntuple::<Event>("nt", RNTupleOptions::new())
+        .expect("create");
+    nt.extend((0..5).map(|i| event(0, i))).expect("create");
+    nt.finish().expect("create");
+    f.finish().expect("create");
+    let f = FileWriter::update(&from, UpdateOptions::new()).expect("extend");
+    let extend = RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    let mut nt = f.rntuple::<Event>("nt", extend).expect("extend");
+    nt.extend((5..8).map(|i| event(0, i))).expect("extend");
+    nt.finish().expect("extend");
+    f.finish().expect("extend");
+    let from = File::open(&from, ReadOptions::new()).expect("open");
+    let cycles: Vec<u16> = from.keys().map(|k| k.cycle()).collect();
+    assert_eq!(cycles, [2]);
+
+    let to = dir.path("out.root");
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    f.copy_from(&from, "nt").expect("copy");
+    f.finish().expect("copy");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
+    let keys: Vec<(String, u16)> = file
+        .keys()
+        .map(|k| (k.name().to_owned(), k.cycle()))
+        .collect();
+    assert_eq!(keys, [("nt".to_owned(), 1)]);
+    let ntuple = file.rntuple("nt").expect("rntuple");
+    let all: Vec<Event> = (0..8).map(|i| event(0, i)).collect();
+    assert_eq!(rows(ntuple.rows::<Event>()), all);
+}
+
 /// What ROOT reads of a file, a line per tree and `RNTuple` (the last
 /// cycle of each key): its entries, then, for each leaf of numbers, how
 /// many values it has and their sum; for an `RNTuple`, every entry read,
@@ -1297,4 +1335,127 @@ fn rntuples_with_extended_schemas_merge() {
             )
         );
     }
+}
+
+/// The files are read as the options say: within their limits.
+#[test]
+fn files_are_read_as_the_options_say() {
+    let dir = Dir::new("options");
+    let (paths, _) = files(&dir, &[10]);
+    let to = dir.path("out.root");
+    let limits = rhizoid_io::ReadLimits::new().max_object_bytes(1000);
+    let options = MergeOptions::new().read(ReadOptions::new().limits(limits));
+    assert_eq!(
+        kind(rhizoid_io::merge(&paths, &to, options)),
+        ErrorKind::LimitExceeded
+    );
+    rhizoid_io::merge(&paths, &to, MergeOptions::new()).expect("merge");
+}
+
+#[derive(Root)]
+struct Run {
+    run: i32,
+}
+
+#[derive(Root)]
+struct Tag {
+    tag: i32,
+}
+
+/// The file at `path` with the key `from` renamed `to`, as cycle `cycle`
+/// of it, where it is and where its directory lists it.
+fn renamed(path: &Path, from: &str, (to, cycle): (&str, u8)) {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = std::fs::read(path).expect("read");
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let key = file.keys().find(|k| k.name() == from).expect("a key");
+    let at = usize::try_from(key.offset().get()).expect("small");
+    let len = usize::from(u16::from_be_bytes([bytes[at + 14], bytes[at + 15]]));
+    let old = bytes[at..at + len].to_vec();
+    let mut new = old.clone();
+    // Its cycle follows its length.
+    new[17] = cycle;
+    let name = old
+        .windows(from.len())
+        .rposition(|w| w == from.as_bytes())
+        .expect("its name");
+    new[name..name + to.len()].copy_from_slice(to.as_bytes());
+    let places: Vec<usize> = (0..=bytes.len() - len)
+        .filter(|&i| bytes[i..i + len] == old[..])
+        .collect();
+    assert_eq!(places.len(), 2, "where it is, and in its directory's list");
+    for at in places {
+        bytes[at..at + len].copy_from_slice(&new);
+    }
+    std::fs::write(path, bytes).expect("write");
+}
+
+/// The last cycle of an `RNTuple` is merged, and its attribute sets
+/// compared with those of the other files, where its directory lists the
+/// first cycle first, as ROOT does not.
+#[test]
+fn the_last_cycle_is_merged_wherever_it_is_listed() {
+    let dir = Dir::new("last-cycle");
+    let (one, other, to) = (dir.path("1.root"), dir.path("2.root"), dir.path("out.root"));
+    let write = |f: &FileWriter, name: &str, tags: bool, rows: i32| {
+        let mut nt = f
+            .rntuple::<Run>(name, RNTupleOptions::new())
+            .expect("write");
+        nt.extend((0..rows).map(|run| Run { run })).expect("write");
+        let all = 0..nt.len();
+        if tags {
+            nt.attribute_set::<Tag>("set").expect("write");
+            nt.attribute("set", all, &Tag { tag: 7 }).expect("write");
+        } else {
+            nt.attribute_set::<Run>("set").expect("write");
+            nt.attribute("set", all, &Run { run: 8 }).expect("write");
+        }
+        nt.finish().expect("write");
+    };
+    let f = FileWriter::create(&one, WriteOptions::new()).expect("write");
+    write(&f, "na", false, 5);
+    write(&f, "nb", true, 3);
+    f.finish().expect("write");
+    renamed(&one, "nb", ("na", 2));
+    let f = FileWriter::create(&other, WriteOptions::new()).expect("write");
+    write(&f, "na", false, 2);
+    f.finish().expect("write");
+    let cycles: Vec<u16> = File::open(&one, ReadOptions::new())
+        .expect("open")
+        .keys()
+        .map(|k| k.cycle())
+        .collect();
+    assert_eq!(cycles, [1, 2]);
+
+    rhizoid_io::merge([&one, &other], &to, MergeOptions::new()).expect("merge");
+    let nt = File::open(&to, ReadOptions::new())
+        .expect("open")
+        .rntuple("na")
+        .expect("na");
+    assert_eq!(nt.len(), 5);
+    let set = nt.attributes("set").expect("set");
+    let of = |field: &str| {
+        let column = set.column::<i32>(field).expect(field);
+        column.read(..).expect(field)
+    };
+    assert_eq!(of("_userData.tag"), [7, 0]);
+    assert_eq!(of("_userData.run"), [0, 8]);
+}
+
+/// A process (`TProcessID`) of a file is written as the first cycle of its
+/// new name, whatever its cycle was.
+#[test]
+fn processes_are_first_cycles() {
+    let dir = Dir::new("process-cycles");
+    let (from, to) = (dir.path("from.root"), dir.path("out.root"));
+    std::fs::copy(data("root_branch_ref.root"), &from).expect("copy");
+    renamed(&from, "ProcessID0", ("ProcessID0", 3));
+    rhizoid_io::merge([&from], &to, MergeOptions::new()).expect("merge");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
+    let mut keys: Vec<String> = file
+        .keys()
+        .map(|k| format!("{};{}", k.name(), k.cycle()))
+        .collect();
+    keys.sort();
+    assert_eq!(keys, ["ProcessID0;1", "t;1"]);
 }
