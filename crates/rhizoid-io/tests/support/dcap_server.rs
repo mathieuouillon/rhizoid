@@ -89,6 +89,14 @@ pub(crate) enum Fault {
     /// The GSI door sends an empty token before each answer, and the
     /// answer's records cut across two tokens.
     GsiFragmented,
+    /// The GSI door speaks TLS 1.2 only, where the client's certificate
+    /// goes before the handshake ends.
+    GsiTls12,
+    /// The GSI door closes the line once it has read the client's n-th
+    /// token, without answering it.
+    GsiHangUp(usize),
+    /// The same, after half a token line.
+    GsiCut(usize),
 }
 
 /// What the server does and saw.
@@ -119,9 +127,10 @@ pub(crate) struct Behaviour {
     pub(crate) raw_answer: Mutex<Option<Vec<u8>>>,
     /// The URL scheme the door serves: `dcap`, or `gsidcap`.
     scheme: &'static str,
-    /// The GSI door's TLS (feature `dcap-gsi`).
+    /// The GSI door's TLS (feature `dcap-gsi`): 1.3, and 1.2 for
+    /// [`Fault::GsiTls12`].
     #[cfg(feature = "dcap-gsi")]
-    gsi: Option<Arc<rustls::ServerConfig>>,
+    gsi: Option<[Arc<rustls::ServerConfig>; 2]>,
     /// The GSI door refuses the client's certificate.
     pub(crate) refuse_client: Arc<std::sync::atomic::AtomicBool>,
     /// The certificates each GSI client showed, in DER, the first first.
@@ -191,7 +200,11 @@ impl Server {
             Behaviour {
                 block: AtomicUsize::new(1000),
                 scheme: "gsidcap",
-                gsi: Some(gsi::config(cert_pem, key_pem, Arc::clone(&refuse))),
+                gsi: Some(
+                    [&rustls::version::TLS13, &rustls::version::TLS12].map(|version| {
+                        gsi::config(cert_pem, key_pem, Arc::clone(&refuse), version)
+                    }),
+                ),
                 refuse_client: refuse,
                 ..Behaviour::default()
             },
@@ -252,7 +265,8 @@ fn decode(path: &str) -> Option<String> {
 fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Arc<Behaviour>) {
     b.sessions.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "dcap-gsi")]
-    if let Some(config) = &b.gsi {
+    if let Some([tls13, tls12]) = &b.gsi {
+        let config = if b.now(Fault::GsiTls12) { tls12 } else { tls13 };
         if let Some((lines, out)) = gsi::accept(stream, config, b) {
             talk(lines, out, files, b);
         }
@@ -745,6 +759,7 @@ pub(crate) mod gsi {
         cert_pem: &str,
         key_pem: &str,
         refuse: Arc<AtomicBool>,
+        version: &'static rustls::SupportedProtocolVersion,
     ) -> Arc<ServerConfig> {
         let provider = Arc::new(rustls_graviola::default_provider());
         let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
@@ -752,7 +767,7 @@ pub(crate) mod gsi {
             .expect("certificate");
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("key");
         let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
+            .with_protocol_versions(&[version])
             .expect("versions")
             .with_client_cert_verifier(Arc::new(AnyClient(provider, refuse)))
             .with_single_cert(certs, key)
@@ -883,6 +898,26 @@ pub(crate) mod gsi {
         let _ = io::copy(lines, &mut io::sink());
     }
 
+    /// Whether the door hangs up on the client's `n`-th token, as
+    /// [`Fault::GsiHangUp`] and [`Fault::GsiCut`] say: it closes the line,
+    /// gently, after half a token line or not.
+    fn hangs_up(
+        n: usize,
+        out: &mut TcpStream,
+        lines: &mut BufReader<TcpStream>,
+        b: &Behaviour,
+    ) -> bool {
+        let cut = b.now(Fault::GsiCut(n));
+        if !cut && !b.now(Fault::GsiHangUp(n)) {
+            return false;
+        }
+        if cut {
+            let _ = out.write_all(b"enc AAAA");
+        }
+        close_gently(out, lines);
+        true
+    }
+
     /// The handshake, then the delegation byte; the two ends of the
     /// tunnel, or `None` if the client went or broke the framing.
     pub(super) fn accept(
@@ -898,8 +933,13 @@ pub(crate) mod gsi {
             return None;
         }
         let mut conn = ServerConnection::new(Arc::clone(config)).expect("TLS");
+        let mut read = 0;
         while conn.is_handshaking() {
             let token = token(&mut lines, b)?;
+            read += 1;
+            if hangs_up(read, &mut out, &mut lines, b) {
+                return None;
+            }
             if b.now(Fault::GsiBadBase64) {
                 let _ = out.write_all(b"enc @@@@\n");
                 close_gently(&out, &mut lines);
@@ -939,6 +979,9 @@ pub(crate) mod gsi {
         }
         // The delegation byte, in a record of its own.
         let token = token(&mut lines, b)?;
+        if hangs_up(read + 1, &mut out, &mut lines, b) {
+            return None;
+        }
         conn.read_tls(&mut token.as_slice()).ok()?;
         conn.process_new_packets().ok()?;
         let mut delegation = Vec::new();

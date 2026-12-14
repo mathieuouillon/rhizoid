@@ -582,4 +582,77 @@ mod tests {
         #[cfg(target_vendor = "apple")]
         assert!(closed(&io::Error::from_raw_os_error(libc::EPROTOTYPE)));
     }
+
+    /// The proxy recorded with XRootD 6.2.1 (its certificate, its key, the
+    /// user's certificate), with the authority's own certificates after
+    /// them: an intermediate one, and the root.
+    fn proxy_and_authorities() -> Proxy {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi");
+        let path = data.join("xrootd-6.2.1/proxy.pem");
+        let bytes = std::fs::read(&path).expect("proxy");
+        let mut proxy =
+            Proxy::parse(&path, &bytes, Duration::from_secs(1_796_723_204)).expect("proxy");
+        for name in ["sub.pem", "root.pem"] {
+            let pem = std::fs::read(data.join("checks").join(name)).expect(name);
+            let (_, der) = x509_cert::der::pem::decode_vec(&pem).expect("pem");
+            proxy.chain.push(Cert::from_der(der).expect("cert"));
+        }
+        proxy
+    }
+
+    fn authorities() -> Authorities {
+        Authorities {
+            dir: std::env::temp_dir(),
+            options: "DcapOptions",
+        }
+    }
+
+    /// The door is shown the proxy and the user's certificate, not the
+    /// authorities that follow them.
+    #[test]
+    fn the_proxy_is_shown_without_its_authorities() {
+        let proxy = proxy_and_authorities();
+        let config = config(&proxy, authorities(), "localhost").expect("config");
+        let resolver = &config.client_auth_cert_resolver;
+        assert!(resolver.has_certs());
+        let shown = resolver.resolve(&[], &[]).expect("a certificate");
+        let expected: Vec<&[u8]> = proxy.chain.iter().take(2).map(|c| &c.der[..]).collect();
+        let shown: Vec<&[u8]> = shown.cert.iter().map(|c| &c[..]).collect();
+        assert_eq!(shown, expected);
+    }
+
+    /// A tunnel on a line this end has closed for writing, before the
+    /// handshake, the door heard from or not.
+    fn closed_tunnel(heard: bool) -> Tunnel {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let stream =
+            std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        stream
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown");
+        let config = config(&proxy_and_authorities(), authorities(), "localhost").expect("config");
+        let name = ServerName::try_from("localhost").expect("name");
+        Tunnel {
+            lines: BufReader::new(Timed::new(stream, Duration::from_secs(10))),
+            tls: ClientConnection::new(Arc::new(config), name).expect("TLS"),
+            token: Vec::new(),
+            taken: 0,
+            refused: false,
+            sent: 0,
+            heard,
+        }
+    }
+
+    /// A line closed before the door answered is the door's refusal; after,
+    /// it is lost, as any line can be.
+    #[test]
+    fn a_line_closed_before_the_door_answers_is_its_refusal() {
+        let e = closed_tunnel(false).send(b"x").expect_err("closed");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (io::ErrorKind::PermissionDenied, refused_proxy().to_string())
+        );
+        let e = closed_tunnel(true).send(b"x").expect_err("closed");
+        assert!(closed(&e), "{e}");
+    }
 }
