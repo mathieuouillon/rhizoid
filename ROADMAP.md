@@ -55,8 +55,11 @@ second way to do something. What rhizoid supports today is in
 10. **The formulas `Function1::new` takes and ROOT does not**, and two it
     names differently (ROOT 6.42.00, December 2026). Parentheses that do
     not match (`gaus)`, `)x)^2`) crash ROOT or make it loop, also when it
-    reads the file, and `2^^^3` does not compile in it: each is to be
-    refused, saying why. And ROOT names the parameters of `gaus[x,x]` and
+    reads the file, and `2^^^3` does not compile in it. Nor does a power
+    beside a comma: ROOT makes `max(pow(x,2,3))` of `max(x^2,3)`, as a
+    comma does not end what it raises. Each is to be refused, saying why
+    (the last is read with the power in parentheses: `max((x^3),3.)`).
+    And ROOT names the parameters of `gaus[x,x]` and
     `bigaus[x,x]` alone (`Constant`, `MeanX`, `SigmaX`, `MeanY`, `SigmaY`,
     and `Rho`), where rhizoid leaves them `p0`, `p1`, ….
 
