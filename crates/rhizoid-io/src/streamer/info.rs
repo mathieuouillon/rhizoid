@@ -399,9 +399,9 @@ pub struct StreamerElement {
 fn resolve_typedefs(t: &str) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = String::with_capacity(t.len());
-    let mut rest = t;
-    while !rest.is_empty() {
-        let name = rest.split(|c| !word(c)).next().unwrap_or_default();
+    // Each name with the character after it, or that alone.
+    for piece in t.split_inclusive(|c| !word(c)) {
+        let name = piece.trim_end_matches(|c| !word(c));
         // Another scope's is another type.
         let scoped = out.ends_with("::");
         let is_const = out
@@ -426,10 +426,7 @@ fn resolve_typedefs(t: &str) -> String {
             "Option_t" => "const char",
             name => name,
         });
-        rest = &rest[name.len()..];
-        let other = rest.find(word).unwrap_or(rest.len());
-        out.push_str(&rest[..other]);
-        rest = &rest[other..];
+        out.push_str(piece.strip_prefix(name).unwrap_or_default());
     }
     out
 }

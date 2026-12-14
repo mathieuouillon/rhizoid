@@ -289,7 +289,7 @@ impl Tree {
             Self::member(c, set)?;
             if c.is_collection() || c.is_group() {
                 self.check_whole(c, runs, set)?;
-            } else if !(c.holds_no_entries() && runs.is_empty()) {
+            } else if !c.holds_no_entries() {
                 c.interpretation()?;
             }
         }
@@ -743,6 +743,9 @@ mod tests {
         for name in ["hits", "event."] {
             let (planned, error) = plan(&whole, name);
             assert!(planned > 1 && error.is_none(), "{name}: {error:?}");
+            // Not whole, none of its members.
+            let b = whole.find_branch(name).expect(name);
+            assert!(whole.plan(b, false, first).len() <= 1, "{name}");
         }
         let change = |name: &str, change: &dyn Fn(&mut Branch)| {
             reshaped("root_user_tree", "t", |branches| {
@@ -779,6 +782,12 @@ mod tests {
             assert!(error.contains(why), "{name}: {error}");
             assert_eq!(planned, 0, "{name}: {why}");
             assert_eq!(tree.read_stats().requests, before, "{name}: {why}");
+            // Its own values alone, how many items there are, still read.
+            let b = tree.find_branch(name).expect(name);
+            if b.is_collection() {
+                assert!(!tree.plan(b, false, first).is_empty(), "{name}: {why}");
+                assert!(tree.read(name, 0..1).is_ok(), "{name}: {why}");
+            }
         }
         let left_out = change("hits", &|b| {
             split(b);

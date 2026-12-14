@@ -1600,14 +1600,7 @@ impl Tree {
                     if let Ok(Some(counter)) = self.offsets_counter(branch) {
                         let at = core::ptr::from_ref(counter);
                         let more = &mut out.entry(at).or_insert_with(|| need(counter)).more;
-                        for k in branch.touched(runs) {
-                            match more.last_mut() {
-                                Some(last) if last.end == k.entries.start => {
-                                    last.end = k.entries.end;
-                                }
-                                _ => more.push(k.entries.clone()),
-                            }
-                        }
+                        more.extend(branch.touched(runs).map(|k| k.entries.clone()));
                     }
                 }
                 Codec::LeafList(fields) => {
@@ -2107,13 +2100,11 @@ impl Tree {
         self.counting(name, jagged, "is not jagged")
     }
 
-    /// The branch that says the offsets of the entries of `branch` in its
-    /// baskets without them: that of its count leaf. `None` if its entries
+    /// The branch that says the offsets of the entries of `branch`, one of
+    /// [`Codec::Plain`], in its baskets without them: that of its count leaf. `None` if its entries
     /// are not arrays counted by a leaf.
     fn offsets_counter(&self, branch: &Branch) -> Result<Option<&Branch>> {
-        if !matches!(branch.interpretation, Ok(Interpretation::Jagged { .. }))
-            || !matches!(branch.codec, Codec::Plain { .. })
-        {
+        if !matches!(branch.interpretation, Ok(Interpretation::Jagged { .. })) {
             return Ok(None);
         }
         let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref()) else {
@@ -5117,6 +5108,29 @@ mod tests {
             assert!(said.contains("count branch `fHits.fW` is not"), "{said}");
             assert_eq!(reads_of(&tree, "fHits.fW"), 1);
         }
+    }
+
+    /// A base of each item of a split collection is read with the
+    /// collection's branch, which says how many there are.
+    #[test]
+    fn bases_of_items_are_planned_with_their_collection() {
+        let tree = reshaped("root_user_tree", "t", |branches| {
+            let hits = top(branches, "hits");
+            let counts = hits.name.clone();
+            hits.branches[0].codec = Codec::NestedBase {
+                class: "Hit".to_owned(),
+                version: 1,
+                said: Said::Nothing,
+                counts,
+            };
+        });
+        let hits = tree.find_branch("hits").expect("hits");
+        let base = &hits.branches[0];
+        let all = 0..tree.len();
+        let reads = tree.reads(base, false, core::slice::from_ref(&all));
+        let mut names: Vec<_> = reads.iter().map(|n| n.branch.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["hits", base.name.as_str()]);
     }
 
     /// What a read plans: the baskets touched, those of what counts them,
