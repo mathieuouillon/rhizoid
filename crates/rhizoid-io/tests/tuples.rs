@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::columnar::{Column, FieldType, Scalars};
+use rhizoid_io::columnar::{Column, FieldType, Record, Scalar, Scalars};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::{
     DynObject, Element, ErrorKind, File, FileWriter, ReadOptions, Root, Value, WriteOptions,
@@ -201,6 +201,68 @@ fn columns_of_tuples_are_written_by_name() {
         .expect("read");
     let one = ((0, 1, 2), vec![(0, 1, 2)], Map::from([(7, (0, 1, 2))]));
     assert_eq!(rows, vec![one; 3]);
+    drop(file);
+    std::fs::remove_file(&path).ok();
+}
+
+/// A tuple in a record and one in a variant, their members last first, are
+/// written by name too.
+#[test]
+fn tuples_in_records_and_variants_are_written_by_name() {
+    let int = |i: i32| Column::Values(Scalars::I32(vec![i]));
+    let tuple = |members: [i32; 2]| Column::Struct {
+        name: "tuple<int,int>".to_owned(),
+        len: 1,
+        fields: members.map(|i| (format!("_{i}"), int(i))).into(),
+    };
+    let record = |members| Column::Struct {
+        name: "Holder".to_owned(),
+        len: 1,
+        fields: vec![("t".to_owned(), tuple(members))],
+    };
+    let variant = |members| Column::Union {
+        tags: vec![2],
+        alternatives: vec![Column::Values(Scalars::F32(Vec::new())), tuple(members)],
+    };
+    let same = <(i32, i32)>::field_type();
+    let holder = Record::new("Holder").member("t", same.clone());
+    let types = [
+        ("r", FieldType::Record(holder)),
+        (
+            "u",
+            FieldType::Variant(vec![FieldType::Scalar(Scalar::F32), same]),
+        ),
+    ];
+    let path = std::env::temp_dir().join(format!("rhizoid-tuples-in-{}.root", std::process::id()));
+    let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let mut nt = file
+        .rntuple_columns("nt", &types, RNTupleOptions::new())
+        .expect("rntuple");
+    nt.write_columns(&[&record([1, 0]), &variant([1, 0])])
+        .expect("written");
+    nt.finish().expect("finish");
+    file.finish().expect("finish");
+
+    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let nt = file.rntuple("nt").expect("rntuple");
+    // Each member `_i` holds `i`, and they are in order.
+    let in_order = |column: &Column| {
+        let Column::Struct { fields, .. } = column else {
+            unreachable!("a tuple: {column:?}");
+        };
+        assert_eq!(
+            fields[..],
+            [("_0".to_owned(), int(0)), ("_1".to_owned(), int(1))]
+        );
+    };
+    let Column::Struct { fields, .. } = nt.read("r", ..).expect("r") else {
+        unreachable!("records");
+    };
+    in_order(&fields[0].1);
+    let Column::Union { alternatives, .. } = nt.read("u", ..).expect("u") else {
+        unreachable!("variants");
+    };
+    in_order(&alternatives[1]);
     drop(file);
     std::fs::remove_file(&path).ok();
 }
