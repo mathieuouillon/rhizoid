@@ -272,28 +272,37 @@ impl Mover {
         }
     }
 
-    /// Whether `class` is `TTree` or derives from it, by its description.
+    /// Whether `class` is `TTree` or derives from it, through any number of
+    /// bases, by the descriptions of the file and of ROOT.
     pub(super) fn is_tree(&self, class: &str) -> bool {
-        fn derives(set: &streamer::StreamerSet, class: &str, depth: u32) -> bool {
-            if class == "TTree" {
-                return true;
-            }
-            let sets = [set, streamer::builtin()];
-            depth < 8
-                && sets.iter().any(|s| {
-                    s.iter().filter(|i| i.class_name() == class).any(|info| {
-                        info.elements().iter().any(|e| {
-                            matches!(e.kind(), streamer::ElementKind::Base { .. })
-                                && derives(set, e.name(), depth + 1)
-                        })
-                    })
-                })
+        if matches!(class, "TTree" | "TNtuple" | "TNtupleD") {
+            return true;
         }
-        matches!(class, "TTree" | "TNtuple" | "TNtupleD")
-            || self
-                .file
-                .streamer_set()
-                .is_ok_and(|set| derives(&set, class, 0))
+        // Read before anything is copied: an error here was returned then.
+        let Ok(set) = self.file.streamer_set() else {
+            return false;
+        };
+        // Each class is looked into once: damaged descriptions may make one
+        // a base of itself.
+        let mut seen = HashSet::from([class]);
+        let mut left = vec![class];
+        while let Some(class) = left.pop() {
+            let described = set.of_class(class);
+            for info in described.chain(streamer::builtin().of_class(class)) {
+                for element in info.elements() {
+                    if !matches!(element.kind(), streamer::ElementKind::Base { .. }) {
+                        continue;
+                    }
+                    if element.name() == "TTree" {
+                        return true;
+                    }
+                    if seen.insert(element.name()) {
+                        left.push(element.name());
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Copies the record holding the byte at `offset` of the old file, if
@@ -1350,30 +1359,35 @@ mod tests {
         );
     }
 
-    /// A class that derives from `TTree`, through as many bases as are
-    /// looked into, is a tree; one deeper, or of other bases, is not.
+    /// A class that derives from `TTree` is a tree, however many bases are
+    /// between them and whichever of its bases it is. One of other bases is
+    /// not, nor one that a damaged file makes a base of itself.
     #[test]
     fn classes_derived_from_trees_are_trees() {
         use crate::streamer::{StreamerElement, StreamerInfo};
         let dir = std::env::temp_dir().join(format!("rhizoid-is-tree-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("derived.root");
-        let class = |name: &str, base: &str| {
-            let elements = vec![StreamerElement::new_base(base, 1, "")];
+        let of = |name: &str, bases: &[&str]| {
+            let base = |b: &&str| StreamerElement::new_base(b, 1, "");
+            let elements = bases.iter().map(base).collect();
             std::sync::Arc::new(StreamerInfo::new_class(9, name, 1, elements, |_, _| None))
         };
+        let class = |name: &str, base: &str| of(name, &[base]);
         // `C0` derives from `TTree`, `C1` from `C0`, and so on.
         let mut infos = vec![class("C0", "TTree"), class("Named", "TNamed")];
-        infos.extend((1..9).map(|i| class(&format!("C{i}"), &format!("C{}", i - 1))));
+        infos.push(of("Second", &["TNamed", "C1"]));
+        infos.extend([class("Round", "Trip"), class("Trip", "Round")]);
+        infos.extend((1..40).map(|i| class(&format!("C{i}"), &format!("C{}", i - 1))));
         let mut out = WritableFile::create(&path, WriteOptions::default()).expect("create");
         out.register_infos(&infos);
         out.close().expect("close");
         let file = File::open(&path, ReadOptions::new()).expect("open");
         let mover = Mover::new(&file).expect("mover");
-        for tree in ["TTree", "TNtuple", "C0", "C1", "C7"] {
+        for tree in ["TTree", "TNtuple", "C0", "C1", "C8", "C39", "Second"] {
             assert!(mover.is_tree(tree), "{tree}");
         }
-        for other in ["C8", "Named", "TNamed", "Unknown"] {
+        for other in ["Named", "TNamed", "Unknown", "Round"] {
             assert!(!mover.is_tree(other), "{other}");
         }
         std::fs::remove_dir_all(&dir).ok();

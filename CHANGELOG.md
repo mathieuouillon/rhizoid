@@ -2,6 +2,21 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Fixed
+
+- `merge` joins branches whose titles alone differ (`TBranch::SetTitle`),
+  and keeps the first file's, as `hadd` does. It refused them
+  (`InvalidInput`). Where branches or leaves do differ, the error says in
+  which member.
+- `merge` compares the largest and smallest values of integer leaves
+  (`fMaximum`, `fMinimum`) as integers. Past 2^53, where two integers can
+  be one `f64`, it could keep the wrong one.
+- `compact` and `merge` take a class that derives from `TTree` through
+  more than eight bases for a tree. They copied its object alone, without
+  its baskets.
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an

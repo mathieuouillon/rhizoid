@@ -1264,19 +1264,24 @@ fn extended(start: i32) -> Vec<String> {
 /// entries) merge, those of files that added them at other entries too:
 /// the merged one has the first's extension, and the entries of each file
 /// before its fields were added read as zeros and empty, in rhizoid and in
-/// ROOT. (`hadd` writes zeros for them itself, as many as the entries for
+/// ROOT. Those of a file that added them after its last entry too, whose
+/// page list has not their columns. (`hadd` writes zeros for them itself, as many as the entries for
 /// an array of several values too, which ROOT 6.42 then cannot read.)
 #[test]
 fn rntuples_with_extended_schemas_merge() {
     let dir = Dir::new("extended");
-    let (late, early) = (
+    let (late, early, last) = (
         data("root_ntuple_extended.root"),
         data("root_ntuple_extended_early.root"),
+        data("root_ntuple_extended_last.root"),
     );
     for (files, starts) in [
         ([&late, &early], [6, 2]),
         ([&early, &late], [2, 6]),
         ([&late, &late], [6, 6]),
+        ([&last, &last], [8, 8]),
+        ([&last, &early], [8, 2]),
+        ([&early, &last], [2, 8]),
     ] {
         let to = dir.path("merged.root");
         rhizoid_io::merge(files, &to, MergeOptions::new()).expect("merge");
@@ -1458,4 +1463,80 @@ fn processes_are_first_cycles() {
         .collect();
     keys.sort();
     assert_eq!(keys, ["ProcessID0;1", "t;1"]);
+}
+
+/// Branches whose titles alone differ (`TBranch::SetTitle`) are joined, and
+/// keep the first file's, as ROOT's `hadd` (`TFileMerger`) does. ROOT
+/// writes the files and merges them: without it, the unit test of `join`
+/// is what says so.
+#[test]
+fn branches_of_other_titles_merge_as_hadd_merges_them() {
+    let Ok(root) = std::env::var("RHIZOID_ROOT") else {
+        return;
+    };
+    let dir = Dir::new("titles");
+    let script = dir.path("titles.C");
+    let source = r#"#include <TFile.h>
+#include <TFileMerger.h>
+#include <TTree.h>
+#include <vector>
+void titles(TString dir) {
+   TFileMerger all(false);
+   all.OutputFile(dir + "/hadd.root");
+   for (int k = 0; k < 2; ++k) {
+      TString path = dir + Form("/in%d.root", k);
+      TFile f(path, "RECREATE");
+      TTree t("t", "t");
+      int x;
+      std::vector<float> v;
+      t.Branch("x", &x, "x/I")->SetTitle(k ? "energy in MeV" : "energy");
+      t.Branch("v", &v)->SetTitle(k ? "jets, again" : "jets");
+      for (x = 10 * k; x < 10 * k + 5; ++x) {
+         v.assign(x % 3, x);
+         t.Fill();
+      }
+      t.Write();
+      f.Close();
+      all.AddFile(path);
+   }
+   printf("MERGED %d\n", all.Merge());
+}
+"#;
+    std::fs::write(&script, source).expect("script");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), dir.0.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("MERGED 1"), "{out:?}");
+
+    let to = dir.path("merged.root");
+    let from = [dir.path("in0.root"), dir.path("in1.root")];
+    rhizoid_io::merge(from, &to, MergeOptions::new()).expect("merge");
+    let all = |path: &Path| {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        assert!(file.check().expect("check").is_ok());
+        let tree = file.tree("t").expect("t");
+        let titles = ["x", "v"].map(|b| tree.find_branch(b).expect(b).title().to_owned());
+        let x = tree.column::<i32>("x").expect("x").read(..).expect("x");
+        (titles, x, format!("{:?}", tree.read("v", ..).expect("v")))
+    };
+    let merged = all(&to);
+    assert_eq!(merged.0, ["energy", "jets"]);
+    assert_eq!(merged.1, [0, 1, 2, 3, 4, 10, 11, 12, 13, 14]);
+    assert_eq!(merged, all(&dir.path("hadd.root")));
+    let read = "TTree *t = f.Get<TTree>(\"t\"); \
+                printf(\"SUMS %lld %g %lld\\n\", t->GetEntries(), t->GetMaximum(\"x\"), \
+                t->Draw(\"v\", \"\", \"goff\"));";
+    let found = root_lines(&to, read);
+    assert_eq!(found, root_lines(&dir.path("hadd.root"), read));
+    assert_eq!(found, ["10 14 10"]);
+}
+
+/// What ROOT prints after `SUMS` of the file at `path`.
+fn root_lines(path: &Path, body: &str) -> Vec<String> {
+    let out = root(path, body).expect("ROOT");
+    let lines = out.lines().filter_map(|l| l.strip_prefix("SUMS "));
+    lines.map(str::to_owned).collect()
 }

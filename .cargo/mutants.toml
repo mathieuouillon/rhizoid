@@ -133,8 +133,6 @@ exclude_re = [
     "replace > with >= in commit_steps",
     # Loops for ever: a timeout, where a test would catch a wrong result.
     "replace <= with > in walk",
-    # Tries every class but the one asked for, at every depth: a timeout too.
-    "replace == with != in Mover::is_tree::derives",
     # Built for other systems than the one the mutants run on.
     "replace lock -> Result<std::fs::File> with Ok\\(Default::default\\(\\)\\)",
     # Nothing to add before the first element: zero elements of zeros.
@@ -174,17 +172,9 @@ exclude_re = [
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
-    # How many elements a column added after the first entries has: not
-    # read, as its elements are counted from its file's first entry.
-    "replace \\+ with (-|\\*) in append_clusters",
-    # An attribute set unlike those before is written again, so never comes
-    # here to be copied, unless its file changes during the merge.
-    "replace match guard read\\.is_like\\(&copied\\.ntuple\\) with true in attribute_set",
     # A field has one parent, and `_userData` is its own: nothing under it
     # is in a loop, and fewer fields are than all.
     "replace > with (==|>=) in user_fields",
-    # A largest or a smallest value equal to the one there: set to itself.
-    "replace (> with >=|< with <=) in join_parts",
     # An attribute set's anchor has 78 bytes: none of 256 or fewer is
     # compressed, whatever the setting.
     "compact\\.rs:\\d+:48: replace == with != in Mover::attribute_set",

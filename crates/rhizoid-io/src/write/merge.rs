@@ -3,7 +3,9 @@
 //! stored, as [`compact`](super::compact) copies them; what lists them is
 //! written again, for all of them.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,7 +89,8 @@ impl MergeOptions {
 /// `RNTuple`s of one path become one, the entries of each file after those
 /// of the files before it. Other objects are copied; one that several files
 /// have is refused, unless it is the same in all of them
-/// ([`MergeOptions::repeated`] says otherwise). Returns the length of `to`.
+/// ([`MergeOptions::repeated`] says otherwise). The title of a tree or of a
+/// branch is the first file's. Returns the length of `to`.
 ///
 /// Nothing is decompressed but the objects that list baskets and pages, so
 /// this is fast, and what is stored keeps its bytes, except the
@@ -241,7 +244,8 @@ struct Ntuple {
     schema: Vec<u8>,
     groups: Vec<format::ClusterGroup>,
     entries: u64,
-    /// How many elements each column has.
+    /// How many elements each column has in the pages of the files so far:
+    /// where those of the next file start, but of a `deferred` column.
     elements: Vec<u64>,
     /// The most bytes a key of the merged one holds: ROOT's default, as
     /// `hadd` writes it, whatever the files' are.
@@ -916,17 +920,6 @@ fn append_clusters(
                 }
             }
         }
-        // Of a column added after the first entries, those of a cluster in
-        // no page are still counted.
-        for &(column, per) in &all.deferred {
-            let elements = all.entries.checked_mul(per).ok_or_else(too_many)?;
-            if all.elements.len() <= column {
-                all.elements.resize(column + 1, 0);
-            }
-            if let Some(total) = all.elements.get_mut(column) {
-                *total = (*total).max(elements);
-            }
-        }
         format::reseal(&mut list)?;
         let written = out.append_envelope(at, &list, all.max_key)?;
         all.groups.push(format::ClusterGroup {
@@ -1546,17 +1539,31 @@ fn join(
         )));
     }
     if is_branch || kind.starts_with("TLeaf") {
-        let alike = ["fName", "fTitle", "fClassName"];
-        let equal = ["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"];
-        if alike.iter().any(|m| text(a, m) != text(b, m))
-            || equal.iter().any(|m| int(a, m) != int(b, m))
-        {
-            return Err(Error::invalid_input(format!(
-                "{} is `{}` here, and `{}` in the files before",
-                named(b),
-                text(b, "fTitle"),
-                text(a, "fTitle")
-            )));
+        let differs = |member: &str, here: &dyn Display, before: &dyn Display| {
+            Error::invalid_input(format!(
+                "{} has the `{member}` `{here}` here, and `{before}` in the files before",
+                named(b)
+            ))
+        };
+        // A leaf's title says its dimensions (`x[3]`). A branch's is its
+        // user's to set (`TBranch::SetTitle`): the first is kept, as by
+        // `hadd`.
+        let alike: &[&str] = if is_branch {
+            &["fName", "fClassName"]
+        } else {
+            &["fName", "fTitle"]
+        };
+        for member in alike {
+            let (before, here) = (text(a, member), text(b, member));
+            if before != here {
+                return Err(differs(member, &here, &before));
+            }
+        }
+        for member in ["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"] {
+            let (before, here) = (int(a, member), int(b, member));
+            if before != here {
+                return Err(differs(member, &here, &before));
+            }
         }
     }
     join_parts(a, b, (entries, index, deep), &kind)
@@ -1589,10 +1596,18 @@ fn join_parts(
         let (Some(x), Some(value)) = (a.get(member), b.get(member)) else {
             continue;
         };
-        let (Some(x), Some(y)) = (x.as_f64(), value.as_f64()) else {
-            continue;
+        // Integers as they are: past 2^53, some are one `f64`.
+        let order = match (value.as_i64(), x.as_i64()) {
+            (Some(here), Some(before)) => Some(here.cmp(&before)),
+            _ => (value.as_f64().zip(x.as_f64()))
+                .and_then(|(here, before)| here.partial_cmp(&before)),
         };
-        if (largest && y > x) || (!largest && y < x) {
+        let wider = if largest {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        if order == Some(wider) {
             let value = value.clone();
             a.set(member, value);
         }
@@ -2298,6 +2313,36 @@ mod tests {
         Ok(all.entries)
     }
 
+    /// An attribute set whose fields are not those of the same set before
+    /// is not copied after it. Which sets are of other fields is known
+    /// before anything is merged: here none is said to be, as when a file
+    /// changes after that.
+    #[test]
+    fn attribute_sets_that_changed_are_refused() {
+        let open = |name: &str| {
+            let path = attributes_fixture().with_file_name(name);
+            File::open(path, ReadOptions::new()).expect("open")
+        };
+        let first = open("root_ntuple_attributes.root");
+        let sink = |options| {
+            let sink = Box::new(crate::io::MemorySink::new());
+            WritableFile::to_sink(sink, "out.root", options)
+        };
+        let none = (MergeOptions::new(), HashSet::new());
+        let mut merge = Merge::new(&first, none, sink).expect("merge");
+        merge.add(&first).expect("the first");
+        merge.add(&first).expect("of the same fields");
+        let e = merge
+            .add(&open("root_ntuple_attributes_other.root"))
+            .expect_err("of others");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "an attribute set whose fields or columns changed while it was merged \
+             (in key `nt/runs`)"
+        );
+    }
+
     /// Entry numbers made no larger are copied as they are stored, without
     /// a look at them: only those made larger are written again, which a
     /// column of another type cannot be.
@@ -2456,10 +2501,12 @@ mod tests {
         Ok(a)
     }
 
-    /// Branches and leaves that differ in their title alone, or in a number
-    /// that says their type alone, are not joined.
+    /// Branches and leaves that differ in a number that says their type
+    /// alone are not joined, nor leaves that differ in their title alone
+    /// (their dimensions). A branch's title is its user's: the first is
+    /// kept, as ROOT's `hadd` keeps it.
     #[test]
-    fn branches_and_leaves_of_other_titles_or_types_are_refused() {
+    fn branches_and_leaves_of_other_types_are_refused() {
         for class in ["TBranchElement", "TLeafI"] {
             let one = |title: &str, id: i32| {
                 DynObject::new(class)
@@ -2468,10 +2515,27 @@ mod tests {
                     .with("fID", id)
             };
             joined(&one("x/I", 1), &one("x/I", 1)).expect("alike");
-            for other in [one("x/F", 1), one("x/I", 2)] {
-                let e = joined(&one("x/I", 1), &other).expect_err("unlike");
-                assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
-            }
+            let e = joined(&one("x/I", 1), &one("x/I", 2)).expect_err("unlike");
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            assert_eq!(
+                e.to_string(),
+                format!("`x` ({class}) has the `fID` `2` here, and `1` in the files before")
+            );
+        }
+        let titled = |class: &str, title: &str| {
+            DynObject::new(class)
+                .with("fName", "x")
+                .with("fTitle", title)
+        };
+        let e = joined(&titled("TLeafI", "x[2]"), &titled("TLeafI", "x[3]")).expect_err("unlike");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            e.to_string(),
+            "`x` (TLeafI) has the `fTitle` `x[3]` here, and `x[2]` in the files before"
+        );
+        for class in ["TBranch", "TBranchElement"] {
+            let all = joined(&titled(class, "energy"), &titled(class, "energy in MeV"));
+            assert_eq!(text(&all.expect("joined"), "fTitle"), "energy");
         }
         // What is neither may say what it will.
         let list = |title: &str| DynObject::new("TObjArray").with("fTitle", title);
@@ -2500,6 +2564,28 @@ mod tests {
         assert_eq!(of("TLeafI", wide, narrow), [9, -9, 7]);
         assert_eq!(of("TBranchElement", narrow, wide), [9, -5, 3]);
         assert_eq!(of("TBranch", narrow, wide), [5, -5, 3]);
+        // Integers past 2^53 that are one `f64` are told apart, and floats
+        // are compared as they are.
+        let values = |class: &str, max: Value, min: Value| {
+            DynObject::new(class)
+                .with("fMaximum", max)
+                .with("fMinimum", min)
+        };
+        let big = 1_i64 << 53;
+        let widest = values("TLeafL", Value::I64(big + 1), Value::I64(-big - 1));
+        let narrowest = values("TLeafL", Value::I64(big), Value::I64(-big));
+        let floats = [
+            values("TLeafF", Value::F32(0.5), Value::F32(0.25)),
+            values("TLeafF", Value::F32(0.75), Value::F32(0.125)),
+        ];
+        for (narrow, wide) in [(&narrowest, &widest), (&floats[0], &floats[1])] {
+            for (a, b) in [(narrow, wide), (wide, narrow)] {
+                let all = joined(a, b).expect("joined");
+                for member in ["fMaximum", "fMinimum"] {
+                    assert_eq!(all.get(member), wide.get(member), "{member}");
+                }
+            }
+        }
         // One that has no such member is given none.
         let all = joined(&DynObject::new("TLeafI"), &one("TLeafI", wide)).expect("joined");
         assert_eq!(all.get("fMaximum"), None);

@@ -4,11 +4,13 @@
 // by a model update (the footer's schema extension). Eight entries in two
 // clusters of four. Entry i has x = i, late = 10 i + 1, late_v = i floats
 // of value i, late_a = {i, -i}; the entries before `start` read them as
-// zeros and empty. The fixtures of `tests/merge.rs`.
+// zeros and empty. With `start` 8, the fields are added after the last
+// entry: no page list has their columns. The fixtures of `tests/merge.rs`.
 //
 //   root -b -q -l 'tests/cross/root_ntuple_extended.C("root_ntuple_extended.root", 6)'
 //   root -b -q -l 'tests/cross/root_ntuple_extended.C("root_ntuple_extended_early.root", 2)'
 //   root -b -q -l 'tests/cross/root_ntuple_extended.C("root_ntuple_extended_first.root", 0)'
+//   root -b -q -l 'tests/cross/root_ntuple_extended.C("root_ntuple_extended_last.root", 8)'
 
 #include <ROOT/RField.hxx>
 #include <ROOT/RNTupleModel.hxx>
@@ -34,9 +36,11 @@ void root_ntuple_extended(const char *path, int start)
    std::shared_ptr<int> late;
    std::shared_ptr<std::vector<float>> late_v;
    std::shared_ptr<std::array<int, 2>> late_a;
-   for (int i = 0; i < 8; ++i) {
+   for (int i = 0; i <= 8; ++i) {
       if (i == 4)
          writer->CommitCluster();
+      if (i == 8 && start == 8)
+         writer->CommitCluster(true);
       if (i == start) {
          auto updater = writer->CreateModelUpdater();
          updater->BeginUpdate();
@@ -49,6 +53,8 @@ void root_ntuple_extended(const char *path, int start)
          late_v = entry.GetPtr<std::vector<float>>("late_v");
          late_a = entry.GetPtr<std::array<int, 2>>("late_a");
       }
+      if (i == 8)
+         break;
       *x = i;
       if (late) {
          *late = 10 * i + 1;
