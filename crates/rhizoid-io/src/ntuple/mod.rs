@@ -201,6 +201,15 @@ impl Model {
                 wide: rec.type_name.contains("64"),
             };
         }
+        // Read as no array, it would be its item, or a wrapper of it.
+        if rec.has_no_item() {
+            return Kind::Unsupported(format!(
+                "field `{}` of type `{}` has no items, so there is nothing to read: ROOT before \
+                 6.42 wrote such fields, and RNTuple format 1.1.0.2 forbids them; read the \
+                 other fields",
+                rec.name, rec.type_name
+            ));
+        }
         match rec.role {
             LEAF => match (cols.as_slice(), rec.repetition, kids.as_slice()) {
                 ([c], 0, []) => scalar_of(c).map_or_else(
@@ -273,9 +282,13 @@ impl Model {
     /// The first column of a field, or of the first field under it that has
     /// one, with how many elements that column has for one element of the
     /// field: a `std::array<T, N>` has no column of its own, and its items'
-    /// column has `N` for each.
+    /// column has `N` for each. An array of no item has no element in any
+    /// column, its own or its items', which says nothing: another is taken.
     fn principal_per_element(&self, f: u32, depth: usize) -> Option<(&Alternatives, u64)> {
         let i = usize::try_from(f).ok()?;
+        if self.fields.get(i)?.has_no_item() {
+            return None;
+        }
         if let Some(c) = self.field_columns.get(i)?.first() {
             let per = match self.kind_of(f) {
                 Kind::Fixed { n, .. } => (*n).max(1),
@@ -2289,6 +2302,7 @@ fn fuzz_record(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
         type_name: "T".to_owned(),
         type_alias: String::new(),
         description: String::new(),
+        repetitive: false,
         repetition: 0,
         source: None,
         type_version: 0,
@@ -2325,7 +2339,7 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
                 (_, 1..4) => i,
                 _ => c.below(i + 1),
             };
-            FieldRecord {
+            let mut field = FieldRecord {
                 parent: u32::try_from(parent).unwrap_or(0),
                 role: c.one_of(&[LEAF, LEAF, COLLECTION, COLLECTION, RECORD, VARIANT, 9]),
                 name: format!("f{i}{}", "n".repeat(c.one_of(&[0, 0, 0, 5000]))),
@@ -2339,11 +2353,14 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
                     .to_owned(),
                 type_alias: String::new(),
                 description: String::new(),
+                repetitive: false,
                 repetition: c.one_of(&[0, 0, 0, 0, 1, 3, 1000, 1 << 33]),
                 source: None,
                 type_version: 0,
                 checksum: None,
-            }
+            };
+            field.repetitive = field.repetition != 0;
+            field
         })
         .collect();
     let columns: Vec<ColumnRecord> = (0..c.below(24))
@@ -2527,6 +2544,7 @@ mod tests {
             type_name: "T".to_owned(),
             type_alias: String::new(),
             description: String::new(),
+            repetitive: repetition > 0,
             repetition,
             source: None,
             type_version: 0,
@@ -2917,6 +2935,65 @@ mod tests {
         assert!(matches!(m.kinds[7], Kind::Scalar { .. }));
         let e = m.interpretation(3).expect_err("no switch");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    /// An array or a bitset of no item reads neither as its item nor as a
+    /// wrapper of it, whether it is flagged repetitive or, as ROOT before
+    /// 6.42 stored it, only its type's name says what it is.
+    #[test]
+    fn arrays_of_no_item_are_refused() {
+        let empty = |parent, repetitive, class: &str| FieldRecord {
+            repetitive,
+            name: "a".to_owned(),
+            type_name: class.to_owned(),
+            ..field(parent, LEAF, 0)
+        };
+        for (repetitive, class) in [
+            (true, "std::array<float,0>"),
+            (false, "std::array<float,0>"),
+            (true, "std::bitset<0>"),
+            (false, "std::bitset<0>"),
+            (true, "T"),
+        ] {
+            // With a column of its own, and with a sub-field that has one.
+            let m = model(
+                vec![
+                    empty(0, repetitive, class),
+                    empty(1, repetitive, class),
+                    field(1, LEAF, 0),
+                ],
+                vec![column(0, 0x18), column(2, 0x18)],
+            );
+            for f in [0, 1] {
+                let e = m.interpretation(f).expect_err("an array of none");
+                assert_eq!(e.kind(), ErrorKind::Unsupported);
+                assert_eq!(
+                    e.to_string(),
+                    format!(
+                        "field `a` of type `{class}` has no items, so there is nothing to read: \
+                         ROOT before 6.42 wrote such fields, and RNTuple format 1.1.0.2 forbids \
+                         them; read the other fields"
+                    )
+                );
+                assert!(m.principal_per_element(f, 0).is_none(), "{class} {f}");
+            }
+            assert!(matches!(m.kinds[2], Kind::Scalar { .. }));
+        }
+        // Those that have items, and a wrapper of a number.
+        for (repetition, class) in [(3, "std::array<float,3>"), (0, "std::atomic<float>")] {
+            let m = model(
+                vec![
+                    FieldRecord {
+                        type_name: class.to_owned(),
+                        ..field(0, LEAF, repetition)
+                    },
+                    field(0, LEAF, 0),
+                ],
+                vec![column(1, 0x18)],
+            );
+            assert!(m.interpretation(0).is_ok(), "{class}");
+            assert!(m.principal_per_element(0, 0).is_some(), "{class}");
+        }
     }
 
     #[test]

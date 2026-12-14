@@ -162,6 +162,7 @@ as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` i
 | records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two); untyped, a `Struct` column |
 | `std::variant` | `Value` (whichever it holds); untyped, a `Union` column |
 | collections of anything else, nested ones, maps | `Value` (a list; a map's entries are `_0`, `_1`); untyped, a `List` column |
+| a class ROOT stores from a struct of arrays (its SoA layout, ROOT 6.40 and later) | as the `std::vector` of its record type it is on disk |
 | classes stored by a ROOT streamer | `Value` (an object, decoded from the class's description in the file) |
 
 ## Attribute sets

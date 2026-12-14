@@ -11,6 +11,13 @@
 root_members.root
 # The classes of an RNTuple.
 root_ntuple_types.root
+# The SoA class of an RNTuple: ROOT 6.42 refuses the field without it
+# ("unknown type: SoaPoints"); tests/rntuple.rs checks what rhizoid reads.
+root_ntuple_soa.root
+# Arrays of no item: ROOT 6.42 refuses them ("invalid zero-length array
+# field"), and the versions before need the class; tests/rntuple.rs checks
+# what rhizoid reads.
+root_ntuple_no_items.root
 root_record_members.root
 # The classes of collections that ROOT wrote with their dictionaries.
 root_member_wise.root
@@ -31,3 +38,8 @@ root_layouts.root
 root_unread.root before 6.42
 # An RNTuple with a format feature flag that ROOT before 6.42 refuses.
 root_ntuple_flagged.root before 6.42
+# Sub-fields a schema extension adds to a record of the header (format
+# 1.0.1.2): no ROOT before 6.40 writes them. Whether those read them is not
+# known: none was at hand when the fixture was made. Remove this line to ask
+# the nightly, and put it back only with the error they give.
+root_ntuple_extended_record.root before 6.40

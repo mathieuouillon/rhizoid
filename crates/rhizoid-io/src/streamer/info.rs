@@ -1980,6 +1980,12 @@ impl StreamerSet {
         })
     }
 
+    /// The descriptions of `class`, one a version or more.
+    pub(crate) fn of_class(&self, class: &str) -> impl Iterator<Item = &Arc<StreamerInfo>> {
+        let at = self.by_class.get(class).into_iter().flatten();
+        at.filter_map(|&i| self.infos.get(i))
+    }
+
     /// The versions `class` is described at, in order.
     pub(crate) fn versions(&self, class: &str) -> Vec<i32> {
         let mut out: Vec<i32> = self

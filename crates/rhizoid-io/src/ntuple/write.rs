@@ -625,7 +625,8 @@ pub(crate) struct NTupleState {
 }
 
 /// What an `RNTuple` being extended had: its key (replaced at finish) and
-/// its cluster groups (kept, the new clusters a group after them).
+/// its cluster groups (kept, the new clusters a group after them), but any
+/// of no cluster.
 #[derive(Debug)]
 struct Extends {
     key: KeyHeader,
@@ -1031,9 +1032,14 @@ impl NTupleState {
         }
         // 0: no key is too large, as the blobs there may be.
         self.options.max_key_size = old.anchor.max_key_size;
+        // A group of no cluster, as rhizoid 2.0.0 and the `hadd` of ROOT
+        // before 6.42 wrote for no entry, holds nothing, and format 1.1.0.1
+        // forbids it.
+        let mut groups = old.footer.groups;
+        groups.retain(|g| g.num_clusters > 0);
         self.extends = Some(Extends {
             key,
-            groups: old.footer.groups,
+            groups,
             first_new: entries,
         });
         Ok(())
@@ -1220,13 +1226,17 @@ impl NTupleState {
         {
             return Ok(()); // nothing added: the RNTuple stays as it was
         }
+        // The groups of the RNTuple continued, then the new clusters', if
+        // any: format 1.1.0.1 forbids a group of no cluster, and ROOT writes
+        // none for an RNTuple of no entry.
         let mut groups = self
             .extends
             .as_ref()
             .map(|e| e.groups.clone())
             .unwrap_or_default();
-        // The groups of the RNTuple continued, then the new clusters'.
-        groups.push(self.page_list(file)?);
+        if !self.clusters.is_empty() {
+            groups.push(self.page_list(file)?);
+        }
         // Its attribute sets, as ROOT writes them: after its own clusters,
         // before the footer that links to them.
         let mut sets = Vec::with_capacity(self.sets.len());
@@ -2157,6 +2167,128 @@ mod tests {
         w.finish().expect("write");
         f.finish().expect("write");
         same_meta(&meta(&path), &meta(&data("root_ntuple_std.root")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Writes an `RNTuple` `t` of no entry, whose footer has one group that
+    /// says it has `num_clusters`: its page list has none.
+    fn write_with_group(path: &std::path::Path, num_clusters: u32) {
+        let mut file = WritableFile::create(path, crate::WriteOptions::new()).expect("create");
+        let fields = [("x".to_owned(), FieldType::Scalar(Scalar::I32))];
+        let state = NTupleState::new(&mut file, "t", RNTupleOptions::new(), &fields, 0);
+        let state = state.expect("state");
+        let group = ClusterGroup {
+            num_clusters,
+            ..state.page_list(&mut file).expect("page list")
+        };
+        let max_key = state.options.max_key_size;
+        let links = footer(state.header_checksum, &[group], &[], &[]).expect("footer");
+        let links = file.append_envelope(0, &links, max_key).expect("footer");
+        file.put_anchor(0, "t", &anchor(state.header, links, max_key))
+            .expect("anchor");
+        file.close_name(0, "t");
+        file.close().expect("close");
+    }
+
+    /// No cluster group of no cluster is written (format 1.1.0.1 forbids
+    /// them): an `RNTuple` of no entry has none, as ROOT 6.42 writes it
+    /// (`tests/cross/root_ntuple_empty.C`), and reads as one of no entry;
+    /// merged with others, it adds none. One a file has, as rhizoid 2.0.0
+    /// and the `hadd` of ROOT before 6.42 wrote for no entry, is neither
+    /// merged nor kept by an update that adds entries.
+    #[test]
+    fn groups_of_no_cluster_are_not_written() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-groups-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let groups = |path: &std::path::Path| -> Vec<u32> {
+            meta(path)
+                .footer
+                .groups
+                .iter()
+                .map(|g| g.num_clusters)
+                .collect()
+        };
+        let theirs = data("root_ntuple_empty.root");
+        assert_eq!(groups(&theirs), [0_u32; 0], "ROOT writes none");
+        let write = |name: &str, rows: &[i32]| {
+            let path = dir.join(name);
+            let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+            let mut w = f
+                .rntuple::<(i32,)>("t", RNTupleOptions::new().column_names(["x"]))
+                .expect("write");
+            for &x in rows {
+                w.fill((x,)).expect("write");
+            }
+            w.finish().expect("write");
+            f.finish().expect("write");
+            path
+        };
+        let empty = write("empty.root", &[]);
+        assert_eq!(groups(&empty), [0_u32; 0]);
+        let some = write("some.root", &[1, 2]);
+        assert_eq!(groups(&some), [1]);
+        let merged = dir.join("merged.root");
+        crate::merge(
+            [&empty, &some, &empty, &some],
+            &merged,
+            crate::MergeOptions::new(),
+        )
+        .expect("merge");
+        assert_eq!(groups(&merged), [1, 1]);
+        let none = dir.join("none.root");
+        crate::merge([&theirs, &theirs], &none, crate::MergeOptions::new()).expect("merge");
+        assert_eq!(groups(&none), [0_u32; 0]);
+        // As rhizoid 2.0.0 wrote one of no entry: with a group of no cluster.
+        let old = dir.join("old.root");
+        write_with_group(&old, 0);
+        assert_eq!(groups(&old), [0]);
+        // One that says it has clusters its page list does not is damaged.
+        let damaged = dir.join("damaged.root");
+        write_with_group(&damaged, 3);
+        let e = crate::merge(
+            [&some, &damaged],
+            dir.join("no.root"),
+            crate::MergeOptions::new(),
+        )
+        .expect_err("damaged");
+        assert_eq!(e.kind(), crate::ErrorKind::Malformed, "{e}");
+        let around = dir.join("around.root");
+        crate::merge(
+            [&old, &some, &old, &some, &old],
+            &around,
+            crate::MergeOptions::new(),
+        )
+        .expect("merge");
+        assert_eq!(groups(&around), [1, 1]);
+        let extended = dir.join("extended.root");
+        std::fs::copy(&old, &extended).expect("copy");
+        let f = crate::FileWriter::update(&extended, crate::UpdateOptions::new()).expect("update");
+        let options = RNTupleOptions::new()
+            .column_names(["x"])
+            .if_exists(IfExists::Extend);
+        let mut w = f.rntuple::<(i32,)>("t", options).expect("extend");
+        w.fill((7,)).expect("fill");
+        w.finish().expect("finish");
+        f.finish().expect("finish");
+        assert_eq!(groups(&extended), [1]);
+        for (path, want) in [
+            (&merged, vec![1, 2, 1, 2]),
+            (&none, vec![]),
+            (&empty, vec![]),
+            (&old, vec![]),
+            (&around, vec![1, 2, 1, 2]),
+            (&extended, vec![7]),
+        ] {
+            let x: Vec<i32> = crate::File::open(path, crate::ReadOptions::new())
+                .expect("open")
+                .rntuple("t")
+                .expect("t")
+                .column::<i32>("x")
+                .expect("x")
+                .read(..)
+                .expect("read");
+            assert_eq!(x, want, "{}", path.display());
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

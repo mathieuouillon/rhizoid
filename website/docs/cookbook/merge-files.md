@@ -37,6 +37,8 @@ From a shell: `rhizoid merge all.root job*.root`.
   files have is refused, unless it is the same in all of them. `Repeated::First` keeps the
   first, `Repeated::Cycles` all of them, as `h;1`, `h;2`, ….
 - Trees must have the same branches, and `RNTuple`s the same fields (`InvalidInput`).
+  Branches may have other titles (`TBranch::SetTitle`): the first file's are kept, as
+  `hadd` keeps them.
 - An `RNTuple`'s attribute sets are merged as ROOT's `hadd` merges them: one set of each
   name, whose ranges are moved by the entries of the files before.
   - A set whose fields and columns are the same in every file is copied, its pages as

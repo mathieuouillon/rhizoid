@@ -877,20 +877,20 @@ fn damaged_objects_of_keys_are_not_kept() {
     assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
 }
 
-/// A class scikit-hep-testdata's `uproot-issue-861.root` (in
-/// `RHIZOID_CORPUS`, else skipped, unless `RHIZOID_CORPUS_REQUIRED` is set) does not
-/// describe,
-/// `CalibrationCoefficient`, is kept as its bytes.
+/// A class scikit-hep-testdata's `uproot-issue-607.root` (in
+/// `RHIZOID_CORPUS` or its `streamers` directory, else skipped, unless
+/// `RHIZOID_CORPUS_REQUIRED` is set) does not describe, MGDO's `MGTRun`, is
+/// kept as its bytes.
 #[test]
 fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
-    let Some(path) = corpus::file("uproot-issue-861.root", &[]) else {
+    let Some(path) = corpus::file("uproot-issue-607.root", &["streamers"]) else {
         return;
     };
     let file = File::open(path, ReadOptions::new()).expect("open");
-    match file.get::<Value>("Energy/Calibration_0").expect("kept") {
+    match file.get::<Value>("run").expect("kept") {
         Value::Opaque { class, bytes } => {
-            assert_eq!(class, "CalibrationCoefficient");
-            assert_ne!(bytes, []);
+            assert_eq!(class, "MGTRun");
+            assert_eq!(bytes.len(), 105);
         }
         other => unreachable!("kept as bytes, not {other:?}"),
     }
