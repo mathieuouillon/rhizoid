@@ -250,7 +250,7 @@ fn root_reads_what_is_split() {
     std::fs::remove_file(&path).ok();
 }
 
-/// With a tuple, which ROOT does not read in an object.
+/// With a tuple in an object, which no layout makes every ROOT read right.
 #[derive(Root, Clone, Debug, PartialEq, Default)]
 #[root(class = "WsTuple", version = 1)]
 struct Tupled {
@@ -266,16 +266,19 @@ fn tuples_are_split_or_refused() {
     let path = std::env::temp_dir().join(format!("rhizoid-wsplit-t-{}.root", std::process::id()));
     let file = FileWriter::create(&path, WriteOptions::new()).expect("written");
     let options = || TreeOptions::new().column_names(["x"]);
-    for e in [
-        file.put("t", &Tupled::default()),
-        file.tree::<(Tupled,)>("t", options()).map(drop),
-        file.tree::<(Vec<Tupled>,)>("t", options()).map(drop),
+    let object = "split into the branches of a tree, or to an RNTuple, or copy the key";
+    let tree = "write it to an RNTuple, or as a field or a `Vec` of its own";
+    for (e, advice) in [
+        (file.put("t", &Tupled::default()), object),
+        (file.tree::<(Tupled,)>("t", options()).map(drop), tree),
+        (file.tree::<(Vec<Tupled>,)>("t", options()).map(drop), tree),
     ] {
         let e = e.expect_err("a tuple in an object");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         let message = e.to_string();
         assert!(message.contains("is not written"), "{message}");
         assert!(message.contains("backwards on Linux"), "{message}");
+        assert!(message.contains(advice), "{message}");
     }
     // Split, in a pair, a map, or an object that is.
     file.tree::<(Split,)>("t", options())

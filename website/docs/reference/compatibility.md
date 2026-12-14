@@ -119,7 +119,8 @@ them, read with `TKey::ReadObjectAny` and the values compared:
 No layout is read right everywhere, so rhizoid writes a `std::tuple` only
 split into the branches of a tree (each member a branch of its name, read
 right everywhere) or in an RNTuple, and refuses one in an object or in a
-collection kept whole. Pairs are laid out alike everywhere and are
+collection kept whole, one read from a file too; `copy_from` copies a key
+as it is, in the layout it has. Pairs are laid out alike everywhere and are
 written.
 
 ## Compression

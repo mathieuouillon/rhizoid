@@ -32,7 +32,7 @@ flowchart TB
 |---|---|---|---|
 | [Unit tests](unit.md) | one module at a time | about 580 | every push, 3 systems |
 | [Property tests](unit.md#property-tests) | laws, on random input | 11 groups | every push |
-| [Integration tests](integration.md) | the public API, end to end | about 660, in 65 files (63 of `rhizoid-io`) | every push |
+| [Integration tests](integration.md) | the public API, end to end | about 660, in 66 files (64 of `rhizoid-io`) | every push |
 | Documentation examples | each Rust example of this site, the READMEs and the API docs | about 190 | every push |
 | Compile-fail tests | mistakes the compiler must refuse | 18 | every push |
 | [Data-driven cases](integration.md#cases) | a table of files and answers, through every source | 9 tables | every push |

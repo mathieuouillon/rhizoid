@@ -267,10 +267,10 @@ fn tuple(ty: &FieldType, items: &[FieldType]) -> Option<Record> {
 }
 
 /// Why a `std::tuple` is written only split into branches, or in an
-/// `RNTuple`.
+/// `RNTuple`. The error adds what to do.
 pub(crate) const TUPLES: &str = "ROOT reads one only as the C++ library it was built with lays \
      it out, backwards on Linux (libstdc++) and forwards on macOS (libc++), so one of them \
-     would read wrong values; write it split into the branches of a tree, or to an RNTuple";
+     would read wrong values";
 
 /// Whether a type holds a `std::tuple`, to any depth. ROOT reads one split
 /// into branches, and not one streamed as an object: without a dictionary
