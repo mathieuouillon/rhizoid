@@ -2,6 +2,32 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Added
+
+- **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
+  struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
+  their record type that is on disk, and sub-fields a schema extension adds
+  to a record of the header read as zeros and empty before they were added:
+  both are now tested against files ROOT 6.42 wrote. The internals page
+  lists what each format version since 1.0.0.1 adds.
+
+### Changed
+
+- An `RNTuple` of no entry is written without a cluster group, as ROOT
+  writes it: format 1.1.0.1 forbids a group of no cluster.
+- An RNTuple field of an array of no item (`[T; 0]`) is refused when the
+  writer is made, as `Bitset<0>` was: format 1.1.0.2 forbids both, and the
+  field would have read as its item.
+- The error for an `RNTuple` with an unknown feature flag names the flag
+  and says what to do.
+
+### Fixed
+
+- An RNTuple field flagged repetitive with no item, which format 1.1.0.2
+  forbids, is refused, naming the field, instead of read as its item.
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an

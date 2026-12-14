@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use corpus::Part;
-use rhizoid_io::columnar::{Column, Jagged};
+use rhizoid_io::columnar::{Column, FieldType, Jagged, Record, Scalar};
 use rhizoid_io::{
     DynObject, ErrorKind, File, FileWriter, RNTupleOptions, ReadOptions, UpdateOptions, Value,
     WriteOptions,
@@ -572,6 +572,159 @@ fn attribute_sets_read() {
     assert_eq!(tags, ["first", "second"]);
     let e = nt.attributes("none").expect_err("no such set");
     assert_eq!(e.kind(), ErrorKind::NotFound);
+}
+
+/// A collection ROOT 6.42 stored from a struct of arrays (format 1.0.2's
+/// `SoA` field, `tests/cross/root_ntuple_soa.C`): on disk a vector of its record
+/// type, named for the `SoA` class. It reads as that vector, by entry and by
+/// member, and is copied by a merge as it is.
+#[test]
+fn soa_collections_read() {
+    let check = |path: &Path| {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let nt = file.rntuple("nt").expect("nt");
+        assert_eq!(nt.len(), 4);
+        let points = nt.find_field("points").expect("points");
+        assert_eq!(points.type_name(), "SoaPoints");
+        let item = nt.find_field("points._0").expect("item");
+        assert_eq!(item.type_name(), "SoaPoint");
+        assert_eq!(
+            points.field_type().expect("type"),
+            FieldType::Vec(Box::new(FieldType::Record(
+                Record::new("SoaPoint")
+                    .member("fX", FieldType::Scalar(Scalar::F32))
+                    .member("fY", FieldType::Scalar(Scalar::F32))
+            )))
+        );
+        let x = nt.column::<Jagged<f32>>("points._0.fX").expect("fX");
+        let y = nt.column::<Jagged<f32>>("points._0.fY").expect("fY");
+        let (x, y) = (x.read(..).expect("fX"), y.read(..).expect("fY"));
+        for e in 0..4_u16 {
+            let i = usize::from(e);
+            let want_x: Vec<f32> = (0..e).map(|k| f32::from(10 * e + k)).collect();
+            let want_y: Vec<f32> = (0..e).map(|k| -f32::from(k)).collect();
+            assert_eq!(x.get(i).expect("entry"), want_x.as_slice(), "entry {e}");
+            assert_eq!(y.get(i).expect("entry"), want_y.as_slice(), "entry {e}");
+        }
+        let ids = nt.column::<i32>("id").expect("id").read(..).expect("id");
+        assert_eq!(ids, [0, 1, 2, 3]);
+    };
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_soa.root");
+    check(&fixture);
+    let dir = std::env::temp_dir().join(format!("rhizoid-soa-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let merged = dir.join("merged.root");
+    rhizoid_io::merge([&fixture], &merged, rhizoid_io::MergeOptions::new()).expect("merge");
+    check(&merged);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Sub-fields that a schema extension adds to a record of the header
+/// (format 1.0.1.2; `tests/cross/root_ntuple_extended_record.C`, by ROOT
+/// 6.42): `r` gains `n` and `vec` after two entries, which read them as zero
+/// and empty. Merged twice, each file's two read so again, and ROOT reads the
+/// merged file as two of its own.
+#[test]
+fn record_fields_added_later_read() {
+    let check = |path: &Path, times: usize| {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let nt = file.rntuple("nt").expect("nt");
+        assert_eq!(nt.len(), 5 * times as u64);
+        let r = nt.find_field("r").expect("r");
+        let names: Vec<&str> = r
+            .fields()
+            .iter()
+            .map(rhizoid_io::ntuple::Field::name)
+            .collect();
+        assert_eq!(names, ["pt", "n", "vec"]);
+        let pt = nt.column::<f32>("r.pt").expect("pt").read(..).expect("pt");
+        let n = nt.column::<i32>("r.n").expect("n").read(..).expect("n");
+        let vec = nt.column::<Jagged<f32>>("r.vec").expect("vec");
+        let vec = vec.read(..).expect("vec");
+        for at in 0..5 * times {
+            let i = u8::try_from(at % 5).expect("small");
+            assert_eq!(pt[at], f32::from(i + 1), "entry {at}");
+            let (want_n, want_vec): (i32, Vec<f32>) = if i < 2 {
+                (0, Vec::new())
+            } else {
+                let items = (0..i - 1).map(|k| f32::from(10 * i + k)).collect();
+                (10 * i32::from(i), items)
+            };
+            assert_eq!(n[at], want_n, "entry {at}");
+            assert_eq!(
+                vec.get(at).expect("entry"),
+                want_vec.as_slice(),
+                "entry {at}"
+            );
+        }
+    };
+    let fixture = data("root_ntuple_extended_record.root");
+    check(&fixture, 1);
+    let dir = Scratch::new("extended-record");
+    let merged = dir.0.join("merged.root");
+    rhizoid_io::merge(
+        [&fixture, &fixture],
+        &merged,
+        rhizoid_io::MergeOptions::new(),
+    )
+    .expect("merge");
+    check(&merged, 2);
+    if let (Some(theirs), Some(ours)) = (
+        root_shows(&dir.0, &fixture, "nt"),
+        root_shows(&dir.0, &merged, "nt"),
+    ) {
+        assert_eq!(ours, format!("{theirs}\n{theirs}"));
+    }
+}
+
+/// What ROOT shows of every entry of `RNTuple` `name` in the file at `path`
+/// (`RNTupleReader::Show`), checking page checksums; the macro is written
+/// in `dir`. `None` without `RHIZOID_ROOT`.
+fn root_shows(dir: &Path, path: &Path, name: &str) -> Option<String> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let macro_name = "root_shows";
+    let script = dir.join(format!("{macro_name}.C"));
+    std::fs::write(
+        &script,
+        format!(
+            r"#include <ROOT/RNTupleReader.hxx>
+#include <iostream>
+#if ROOT_VERSION_CODE < ROOT_VERSION(6, 36, 0)
+namespace RNT = ROOT::Experimental;
+#else
+namespace RNT = ROOT;
+#endif
+void {macro_name}(const char *p, const char *n) {{
+  auto r = RNT::RNTupleReader::Open(n, p);
+  for (auto i : r->GetEntryRange()) r->Show(i, std::cout);
+}}
+"
+        ),
+    )
+    .expect("macro");
+    let out = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!(
+            "{}(\"{}\", \"{name}\")",
+            script.display(),
+            path.display()
+        ))
+        .output()
+        .expect("run root");
+    std::fs::remove_file(&script).ok();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !stderr.contains("Error") && !stderr.contains("Warning"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Some(
+        stdout
+            .lines()
+            .filter(|l| !l.contains("Processing"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// An update keeps an `RNTuple`'s attribute set, which its footer names, and

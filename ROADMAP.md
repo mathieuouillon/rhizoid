@@ -50,12 +50,10 @@ second way to do something. What rhizoid supports today is in
 8. **Writing `std::tuple`** for the ROOT versions that read it: ROOT does
    not read one on Linux (see the compatibility page). Which versions and
    platforms do is to be checked before this is planned.
-9. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
-   and written already), now that the nightly reads with 6.36 and 6.38.
 
 ## Reading: classes the file does not describe
 
-10. **Decoders for the classes of the test corpus that do not read.**
+9. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -68,13 +66,13 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-11. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
+10. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
    formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
    GSI and 15 in `merge`.
 
 ## A viewer
 
-12. **A GUI to explore ROOT files and look at what they hold**, in its own
+11. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and
@@ -92,6 +90,10 @@ second way to do something. What rhizoid supports today is in
   xrootd door, its own GSI over TLS, is tested by the `dcache` job.
 - ROOT 3 and 4 split `TClonesArray`s (`TBranchClones`).
 - RNTuples of ROOT's experimental releases (format 0.x).
+- Writing collections as SoA fields (format 1.0.2's field flag 0x08, ROOT
+  6.40): the flag names the in-memory layout of a C++ class, which a Rust
+  type does not have. rhizoid writes the `std::vector` of the record type,
+  which is the same on disk, and reads SoA fields as that vector.
 - Evaluating tree aliases' formulas, adding histograms when merging, or
   any other analysis: rhizoid reads and writes files only.
 - Class versions for records with members ROOT 6.42 makes no dictionary

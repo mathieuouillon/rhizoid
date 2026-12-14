@@ -1220,13 +1220,17 @@ impl NTupleState {
         {
             return Ok(()); // nothing added: the RNTuple stays as it was
         }
+        // The groups of the RNTuple continued, then the new clusters', if
+        // any: format 1.1.0.1 forbids a group of no cluster, and ROOT writes
+        // none for an RNTuple of no entry.
         let mut groups = self
             .extends
             .as_ref()
             .map(|e| e.groups.clone())
             .unwrap_or_default();
-        // The groups of the RNTuple continued, then the new clusters'.
-        groups.push(self.page_list(file)?);
+        if !self.clusters.is_empty() {
+            groups.push(self.page_list(file)?);
+        }
         // Its attribute sets, as ROOT writes them: after its own clusters,
         // before the footer that links to them.
         let mut sets = Vec::with_capacity(self.sets.len());
@@ -2157,6 +2161,70 @@ mod tests {
         w.finish().expect("write");
         f.finish().expect("write");
         same_meta(&meta(&path), &meta(&data("root_ntuple_std.root")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// No cluster group of no cluster is written (format 1.1.0.1 forbids
+    /// them): an `RNTuple` of no entry has none, as ROOT 6.42 writes it
+    /// (`tests/cross/root_ntuple_empty.C`), and reads as one of no entry;
+    /// merged with others, it adds none.
+    #[test]
+    fn groups_of_no_cluster_are_not_written() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-groups-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let groups = |path: &std::path::Path| -> Vec<u32> {
+            meta(path)
+                .footer
+                .groups
+                .iter()
+                .map(|g| g.num_clusters)
+                .collect()
+        };
+        let theirs = data("root_ntuple_empty.root");
+        assert_eq!(groups(&theirs), [0_u32; 0], "ROOT writes none");
+        let write = |name: &str, rows: &[i32]| {
+            let path = dir.join(name);
+            let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+            let mut w = f
+                .rntuple::<(i32,)>("t", RNTupleOptions::new().column_names(["x"]))
+                .expect("write");
+            for &x in rows {
+                w.fill((x,)).expect("write");
+            }
+            w.finish().expect("write");
+            f.finish().expect("write");
+            path
+        };
+        let empty = write("empty.root", &[]);
+        assert_eq!(groups(&empty), [0_u32; 0]);
+        let some = write("some.root", &[1, 2]);
+        assert_eq!(groups(&some), [1]);
+        let merged = dir.join("merged.root");
+        crate::merge(
+            [&empty, &some, &empty, &some],
+            &merged,
+            crate::MergeOptions::new(),
+        )
+        .expect("merge");
+        assert_eq!(groups(&merged), [1, 1]);
+        let none = dir.join("none.root");
+        crate::merge([&theirs, &theirs], &none, crate::MergeOptions::new()).expect("merge");
+        assert_eq!(groups(&none), [0_u32; 0]);
+        for (path, want) in [
+            (&merged, vec![1, 2, 1, 2]),
+            (&none, vec![]),
+            (&empty, vec![]),
+        ] {
+            let x: Vec<i32> = crate::File::open(path, crate::ReadOptions::new())
+                .expect("open")
+                .rntuple("t")
+                .expect("t")
+                .column::<i32>("x")
+                .expect("x")
+                .read(..)
+                .expect("read");
+            assert_eq!(x, want, "{}", path.display());
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

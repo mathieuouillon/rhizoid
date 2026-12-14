@@ -49,6 +49,28 @@ parts whose collections took other representations (feature flag 0, format 1.1).
 A page or an envelope larger than a key (ROOT's `MaxKeySize`, 1 GiB by default) is
 stored in several keys, the first naming the others at its end.
 
+## Format versions
+
+The anchor gives the format's version, epoch.major.minor.patch. Only the epoch says
+whether a reader can read the file: rhizoid reads epoch 1 and refuses others. A feature
+an older reader cannot read sets a **feature flag** in the header and footer, and a
+flag rhizoid does not know is refused, as the specification asks. Minor versions add
+what an older reader may skip: frames carry their size, and what follows the fields
+rhizoid knows is skipped. What each version since ROOT 6.36 (1.0.0.1) adds, and what
+rhizoid does with it:
+
+| Version | ROOT | What it adds | rhizoid |
+|---|---|---|---|
+| 1.0.1.0 | 6.38 | attribute sets, linked from the footer; "plain" for role 0, a leaf or a wrapper (an enum, an atomic) | read and written (above) |
+| 1.0.1.1, 1.0.1.2 | | ROOT's typedefs in type names (`Double32_t` a `double` with the alias); subfields of the header's fields in the schema extension; no deferred column under a collection or a variant | type names are not needed to read; extension fields join their parents wherever these are |
+| 1.0.2.0 | 6.40 | field flag 0x08: a collection stored from a struct of arrays (SoA), on disk a `std::vector` of its record type, named for the SoA class | read as that vector; the flag changes nothing on disk |
+| 1.1.0.0 | 6.42 | feature flag 0: deferred columns inside collections, which `hadd` writes when a collection's items change representation | read |
+| 1.1.0.1 | | no cluster, and no cluster group, of nothing | never written; read when present |
+| 1.1.0.2 | | no array or bitset of no item | never written; such a field is refused, naming it, rather than read as its item |
+
+rhizoid writes 1.1.0.2, and needs no feature flag for what it writes; `compact` copies an
+`RNTuple` with the flags it has.
+
 ## Attribute sets
 
 From format 1.0.1, an `RNTuple` may have **attribute sets**: each an `RNTuple` of its

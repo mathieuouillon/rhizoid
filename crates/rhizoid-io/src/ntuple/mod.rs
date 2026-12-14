@@ -201,6 +201,14 @@ impl Model {
                 wide: rec.type_name.contains("64"),
             };
         }
+        // Read as no array, it would be its item, or a wrapper of it.
+        if rec.repetitive && rec.repetition == 0 {
+            return Kind::Unsupported(format!(
+                "field `{}` of type `{}`, an array of no item, which the RNTuple format \
+                 forbids (1.1.0.2): the file is damaged, or its writer wrong",
+                rec.name, rec.type_name
+            ));
+        }
         match rec.role {
             LEAF => match (cols.as_slice(), rec.repetition, kids.as_slice()) {
                 ([c], 0, []) => scalar_of(c).map_or_else(
@@ -2289,6 +2297,7 @@ fn fuzz_record(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
         type_name: "T".to_owned(),
         type_alias: String::new(),
         description: String::new(),
+        repetitive: false,
         repetition: 0,
         source: None,
         type_version: 0,
@@ -2325,7 +2334,7 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
                 (_, 1..4) => i,
                 _ => c.below(i + 1),
             };
-            FieldRecord {
+            let mut field = FieldRecord {
                 parent: u32::try_from(parent).unwrap_or(0),
                 role: c.one_of(&[LEAF, LEAF, COLLECTION, COLLECTION, RECORD, VARIANT, 9]),
                 name: format!("f{i}{}", "n".repeat(c.one_of(&[0, 0, 0, 5000]))),
@@ -2339,11 +2348,14 @@ fn fuzz_schema(c: &mut crate::__fuzz::Choices<'_>) -> (Vec<FieldRecord>, Vec<Col
                     .to_owned(),
                 type_alias: String::new(),
                 description: String::new(),
+                repetitive: false,
                 repetition: c.one_of(&[0, 0, 0, 0, 1, 3, 1000, 1 << 33]),
                 source: None,
                 type_version: 0,
                 checksum: None,
-            }
+            };
+            field.repetitive = field.repetition != 0;
+            field
         })
         .collect();
     let columns: Vec<ColumnRecord> = (0..c.below(24))
@@ -2527,6 +2539,7 @@ mod tests {
             type_name: "T".to_owned(),
             type_alias: String::new(),
             description: String::new(),
+            repetitive: repetition > 0,
             repetition,
             source: None,
             type_version: 0,
@@ -2917,6 +2930,34 @@ mod tests {
         assert!(matches!(m.kinds[7], Kind::Scalar { .. }));
         let e = m.interpretation(3).expect_err("no switch");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
+    /// A field flagged repetitive with no item (format 1.1.0.2 forbids it)
+    /// reads neither as its item nor as a wrapper of it: an array of one
+    /// column would read as a number, one with a sub-field as the
+    /// sub-field.
+    #[test]
+    fn arrays_of_no_item_are_refused() {
+        let empty = |parent| FieldRecord {
+            repetitive: true,
+            name: "a".to_owned(),
+            type_name: "std::array<float,0>".to_owned(),
+            ..field(parent, LEAF, 0)
+        };
+        let m = model(
+            vec![empty(0), empty(1), field(1, LEAF, 0)],
+            vec![column(0, 0x18), column(2, 0x18)],
+        );
+        for f in [0, 1] {
+            let e = m.interpretation(f).expect_err("an array of none");
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert_eq!(
+                e.to_string(),
+                "field `a` of type `std::array<float,0>`, an array of no item, which the \
+                 RNTuple format forbids (1.1.0.2): the file is damaged, or its writer wrong"
+            );
+        }
+        assert!(matches!(m.kinds[2], Kind::Scalar { .. }));
     }
 
     #[test]

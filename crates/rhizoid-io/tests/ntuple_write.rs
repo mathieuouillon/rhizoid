@@ -1612,8 +1612,8 @@ fn std_fields_are_written_from_columns() {
     );
 }
 
-/// What a `std::bitset`, a `std::atomic` and a `std::unique_ptr` cannot
-/// hold is refused, saying what.
+/// What a `std::bitset`, a `std::array`, a `std::atomic` and a
+/// `std::unique_ptr` cannot hold is refused, saying what.
 #[test]
 fn std_fields_refuse_what_they_cannot_hold() {
     let path = out("std_refused.root");
@@ -1625,6 +1625,19 @@ fn std_fields_refuse_what_they_cannot_hold() {
     assert_eq!(
         e.to_string(),
         "a `std::bitset<0>`, which an RNTuple has no field for: leave the field out (in column `b`, in key `t`)"
+    );
+    // Nor an array: format 1.1.0.2 forbids both.
+    let none = FieldType::Array {
+        len: 0,
+        item: Box::new(FieldType::Scalar(Scalar::F32)),
+    };
+    let e = f
+        .rntuple_columns("t", &[("a", none)], RNTupleOptions::new())
+        .expect_err("no items");
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        e.to_string(),
+        "a `std::array<float,0>`, of no item, which an RNTuple has no field for: leave the field out (in column `a`, in key `t`)"
     );
     let pointer = FieldType::Owned(Box::new(FieldType::Scalar(Scalar::I32)));
     let mut w = f

@@ -11,6 +11,9 @@
 root_members.root
 # The classes of an RNTuple.
 root_ntuple_types.root
+# The SoA class of an RNTuple: ROOT 6.42 refuses the field without it
+# ("unknown type: SoaPoints"); tests/rntuple.rs checks what rhizoid reads.
+root_ntuple_soa.root
 root_record_members.root
 # The classes of collections that ROOT wrote with their dictionaries.
 root_member_wise.root
@@ -31,3 +34,6 @@ root_layouts.root
 root_unread.root before 6.42
 # An RNTuple with a format feature flag that ROOT before 6.42 refuses.
 root_ntuple_flagged.root before 6.42
+# Sub-fields a schema extension adds to a record of the header (format
+# 1.0.1.2, ROOT 6.40): not checked with the versions before.
+root_ntuple_extended_record.root before 6.40
