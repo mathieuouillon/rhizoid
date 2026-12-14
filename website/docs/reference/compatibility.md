@@ -10,10 +10,11 @@ sidebar_position: 3
 |---|---|---|
 | Objects, histograms | ROOT 5 and 6 (tested from 5.23) | ROOT 6.26 and later |
 | Trees | ROOT 5 and 6 | ROOT 6.26 and later |
-| RNTuples | format 1.x: ROOT 6.34 and later | ROOT 6.34 and later |
+| RNTuples | format 1.x: ROOT 6.34 and later, to 1.1.0.2 (ROOT 6.42) | ROOT 6.34 and later, as format 1.1.0.2 |
 | `TH1L`, `TH2L`, `TH3L` | 6.32 and later | 6.32 and later |
 
-Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
+Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused, and so is an
+RNTuple whose feature flags name a feature rhizoid does not know, as the format asks.
 
 ## Reading
 
@@ -30,6 +31,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Arrays counted by a member, of objects, pointers or strings (`TH2Poly`, `TSpline3`, `TPie`, ROOT 5's `TFormula`) | yes |
 | Objects that several pointers refer to, or that refer to an object around them (a `TH2Poly`'s bins, a pointer repeated, a geometry's volumes and nodes, `TGeoManager`) | yes, as `Value::Ref`; written back as ROOT wrote them. Nested up to 256 deep (64 on `wasm32`, where nEXO's geometry (72 deep) and EDepSim's (88) do not read); past 256 KiB of the caller's stack, as a geometry is, only with `ReadOptions::deep_threads(true)` |
 | Collections of classes streamed member-wise (ROOT's default), pairs, maps | yes |
+| `std::tuple` in objects and split branches, as ROOT on Linux (members last first) and on macOS writes it | yes, each member by its name (`_0`, `_1`, …) |
 | Strings and collections in split collections | yes |
 | Objects and pointers in split collections (`std::vector<Track>` with a `TLorentzVector` or a `Hit*` member) | yes |
 | Collections of pointers split by class (`TBranchSTL`) | yes |
@@ -46,6 +48,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuple: classes stored by a ROOT streamer | yes, as objects |
 | RNTuple: a field inside collections | yes, as lists |
 | RNTuple: a field inside a variant | yes, as none or one value an entry |
+| RNTuple: collections ROOT stores from a struct of arrays (its SoA fields, format 1.0.2; ROOT 6.40 and later) | yes, as the `std::vector` of their record type that is on disk, named for the SoA class |
+| RNTuple: arrays and bitsets of no item (`std::array<T, 0>`, `std::bitset<0>`), which ROOT before 6.42 wrote and format 1.1.0.2 forbids | refused, naming the field, as ROOT 6.42 refuses them; the other fields read |
 | `TProcessID` references (`TRef`, `TRefArray`) | followed among the objects of the file's keys (`File::references`), and of a tree's entry, in the branches its `TBranchRef` names for that entry (`Tree::references`), or in values read (`References::from_values`); within the entry only, as ROOT's `TBranchRef` (no object from another entry, where ROOT may give one still in memory); then in the tables of the tree's friends, as ROOT's `TBranchRef` searches them (rhizoid always starts from the tree's table, where ROOT starts from the table it read last); a referenced object's split `fBits` reads |
 | RNTuple: attribute sets (format 1.0.1; experimental in ROOT 6.42) | yes: `RNTuple::attributes` |
 | RNTuple: merged parts of other column representations (feature flag 0) | yes |
@@ -71,7 +75,7 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | Trees: vectors of arrays of numbers | yes: `x[n][2]/F` |
 | Trees: `std::set`, vectors of maps, sets and vectors of classes | yes, as a collection kept whole |
 | Trees: `std::optional`, `std::variant` | no: ROOT has no branch for them |
-| `std::tuple` in an object, or in a collection kept whole | no: ROOT does not read one on Linux |
+| `std::tuple` in an object, or in a collection kept whole | no: no layout is read right by every ROOT; see below |
 | Trees: branches added to one that is there | yes |
 | RNTuples: numbers, arrays, vectors, strings | yes |
 | RNTuples: `std::vector<std::vector<T>>` of numbers | yes |
@@ -82,6 +86,8 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | RNTuples: `std::atomic` of numbers and `bool`, `std::bitset`, `std::unique_ptr` | yes: `AtomicI32`, …, `Bitset<N>`, `Owned<T>` |
 | RNTuples: floats in fewer bits (half precision, truncated, quantized) | yes: `RNTupleOptions::float_precision` |
 | RNTuples: attribute sets | yes: `RNTupleWriter::attribute_set` and `attribute`, as ROOT 6.42 writes them (schema version 1.0; ROOT marks its API a prototype). `compact` and `copy_from` copy them. `merge` makes one set of each name, as `hadd` does: copied if its fields and columns are the same in every file, else written again of all their fields, a field a file lacks taking its default value (not of a class or a `std::variant`); a set that a file lacks still counts that file's entries, which ROOT 6.42 does not. An update keeps them, and does not extend an RNTuple that has some |
+| RNTuples: arrays and bitsets of no item (`[T; 0]`, `Bitset<0>`) | no: format 1.1.0.2 forbids them; refused, naming the column |
+| RNTuples: cluster groups | none of no cluster, which format 1.1.0.1 forbids: an `RNTuple` of no entry has none, as ROOT writes it. `merge`, and an update that adds entries, leave out those of older files; `compact` copies an RNTuple with the groups it has |
 | RNTuples: blobs larger than a key | yes, in several keys: `RNTupleOptions::max_key_size`; `compact` writes them again in as many keys, `merge` in keys of ROOT's default size (1 GiB), as `hadd` does |
 | Updates: objects, directories, trees, RNTuples | yes, of files of ROOT and uproot too |
 | Removing objects, trees, RNTuples, directories | yes: their space is reused |
@@ -94,6 +100,33 @@ Earlier RNTuple versions (0.x, from experimental releases of ROOT) are refused.
 | A class with a base, where the file has the class with that base's members as its own | no, at any version, for the same reason |
 | A class of ROOT's in another layout at ROOT's version | no: ROOT reads its own classes in its layout |
 | Compacting a file (no free space left) | yes: `compact`, into a new file |
+
+### `std::tuple` in an object
+
+libstdc++ (Linux) lays a `std::tuple` out backwards and libc++ (macOS)
+forwards, and ROOT describes one as its C++ library lays it out: the
+members of `std::tuple<int, double, short>` are `_2`, `_1`, `_0` in a file
+of ROOT on Linux (checksum `0x2133bbda`), and `_0`, `_1`, `_2` on macOS
+(`0xaec9034c`), at version 1 on both. Without a dictionary for the tuple,
+ROOT reads an object only in the order of its own library, whatever the
+file describes; with one, it reads both. Measured on 11 December 2026
+with a class holding a `std::tuple<int, double, short>` and a vector of
+them, read with `TKey::ReadObjectAny` and the values compared:
+
+| Written as | ROOT 6.26.14, 6.30.06, 6.36.00, 6.38.00 on Linux, no dictionary | ROOT 6.42.00 on macOS, no dictionary | Any of these, with a dictionary |
+|---|---|---|---|
+| ROOT on Linux writes it (backwards, version 1) | right | wrong values, an error | right |
+| ROOT on macOS writes it (forwards, version 1) | wrong values, an error | right | right |
+| forwards, version 1, the object of no checksum | wrong values, no error | right | right |
+| backwards, version 1, the object of no checksum | right | wrong values, no error | right |
+| forwards or backwards at version 2 | right only backwards | right only forwards | wrong values on one of them |
+
+No layout is read right everywhere, so rhizoid writes a `std::tuple` only
+split into the branches of a tree (each member a branch of its name, read
+right everywhere) or in an RNTuple, and refuses one in an object or in a
+collection kept whole, one read from a file too; `copy_from` copies a key
+as it is, in the layout it has. Pairs are laid out alike everywhere and are
+written.
 
 ## Compression
 
