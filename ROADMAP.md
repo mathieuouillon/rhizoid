@@ -68,16 +68,20 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: classes the file does not describe
 
-10. **Decoders for the classes of the test corpus that do not read.**
-   Until then they are kept as their bytes, with a diagnostic (the
-   branch of `MGTEvent`s is refused); ROOT cannot read them without the
-   experiment's library either.
-   - `CalibrationCoefficient` (`uproot-issue-861.root`, version 5): CAEN's
-     CoMPASS writes it; its source is not public.
-   - MGDO's `MGTRun` (a key, version 2, not described) and `MGTEvent` (a
-     tree's objects, described at version 9, but its hand-written
-     `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
-     source is in a private repository (github.com/mppmu/MGDO).
+10. **Decoders for the two classes of the test corpus that do not read.**
+   They are kept as their bytes, with a diagnostic; ROOT cannot read them
+   without their library either. Each has one object there, and no public
+   description was found: what is missing is the members' names and types,
+   from a source or from other files.
+   - `CalibrationCoefficient` (`uproot-issue-861.root`, version 5, written
+     by CAEN's CoMPASS): its 44 bytes fit a header, a `TObject`, three
+     `double`s (0.66093, 0.17152, 3.6e-8) and a `TString` (`keV`).
+   - MGDO's `MGTRun` (`uproot-issue-607.root`, version 2; source in a
+     private repository, github.com/mppmu/MGDO): its 105 bytes fit a
+     header; an `MGTDataObject`, empty; 8 bytes, two `int`s (0 and 1000) or
+     one `Long64_t` (1000); three `TString`s; and two 8-byte numbers, the
+     run's start and end in Unix seconds to all appearances. The run's
+     number, 50 in the file's name, is not among them.
 
 ## Testing
 

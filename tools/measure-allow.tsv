@@ -2,6 +2,5 @@
 # corpus, at scikit-hep-testdata==0.6.9 (tests/cross/requirements.txt pins it):
 # file, kind, path, status, a tab between. Remake it with --write-allow; a run
 # names the lines no longer needed.
-uproot-issue-607.root	branch	MGTree;1 [TTree]:event [TBranchObject]	refused
 uproot-issue-607.root	key	run;1 [MGTRun]	undecoded
 uproot-issue-861.root	key	Energy/Calibration_0;1 [CalibrationCoefficient]	undecoded

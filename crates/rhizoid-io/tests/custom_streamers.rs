@@ -808,6 +808,76 @@ fn ttime() {
     }
 }
 
+/// MGDO's events, as LEGEND's reader reads them (`LegendUpROOTIO.jl`): each
+/// event's energy is its channels', and its digitizer's time stamp the
+/// whole seconds of its time; the samples are those of the bytes. The run,
+/// which the file does not describe, stays bytes.
+#[test]
+fn mgdo_events() {
+    let Some(path) = find("uproot-issue-607.root") else {
+        return;
+    };
+    let file = File::open(path, corpus_options()).expect("open");
+    let tree = file.tree("MGTree").expect("tree");
+    let events = values(&tree, "event");
+    assert_eq!(events.len(), 11);
+    let mut channels = 0;
+    for event in &events {
+        assert!(!has_opaque(event), "{event:?}");
+        let e = object(event);
+        assert_eq!((e.class(), e.version()), ("MGTEvent", 9));
+        let items = |name: &str| {
+            let clones = object(e.get(name).expect(name));
+            assert_eq!(clones.class(), "MGTClonesArray");
+            assert_eq!(int(clones, "tail"), 1);
+            list(clones.get("fObjects").expect("fObjects")).to_vec()
+        };
+        let digitizers = items("fDigitizerData");
+        let waveforms = items("fWaveforms");
+        let aux = items("fAuxWaveforms");
+        assert_eq!(digitizers.len(), waveforms.len());
+        assert_eq!(aux.len(), waveforms.len());
+        channels += waveforms.len();
+        // The map of active channels says which the digitizers are.
+        let active = e.get("fActiveID").and_then(Value::as_array);
+        let active = active.expect("fActiveID").to_f64_vec();
+        assert_eq!(active.len(), 24);
+        let on = (0_i64..).zip(&active).filter(|(_, on)| **on != 0.0);
+        let on: Vec<i64> = on.map(|(i, _)| i).collect();
+        let ids: Vec<i64> = digitizers.iter().map(|d| int(object(d), "fID")).collect();
+        assert_eq!(on, ids);
+        let energy: f64 = digitizers.iter().map(|d| num(object(d), "fEnergy")).sum();
+        assert!((energy - num(e, "fETotal")).abs() < 1e-6, "{energy}");
+        for ((d, w), a) in digitizers.iter().zip(&waveforms).zip(&aux) {
+            let (d, w, a) = (object(d), object(w), object(a));
+            assert_eq!(d.class(), "GETGERDADigitizerData");
+            assert_eq!(num(d, "fTimeStamp"), num(e, "fTime").floor());
+            assert_eq!(int(w, "fID"), int(d, "fID"));
+            assert_eq!(int(a, "fID"), int(d, "fID"));
+            for (wf, rate, n) in [(w, 0.025, 4096), (a, 0.1, 1000)] {
+                assert_eq!(wf.class(), "MGTWaveform");
+                assert_eq!(num(wf, "fSampFreq"), rate);
+                assert_eq!(int(wf, "fWFEncScheme"), 3);
+                let data = wf.get("fData").and_then(Value::as_array).expect("fData");
+                assert_eq!(data.len(), n);
+            }
+        }
+    }
+    assert_eq!(channels, 18);
+    let first = object(&events[0]);
+    assert_eq!(num(first, "fETotal"), 86.983_589_666_769_25);
+    assert_eq!(num(first, "fTime"), 1_440_608_785.364_249);
+    let waveforms = object(first.get("fWaveforms").expect("fWaveforms"));
+    let wf = object(&list(waveforms.get("fObjects").expect("fObjects"))[0]);
+    let data = wf.get("fData").and_then(Value::as_array).expect("fData");
+    assert_eq!(data.to_f64_vec()[..3], [57658.0, 57763.0, 57734.0]);
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+    match file.get::<Value>("run").expect("kept") {
+        Value::Opaque { class, .. } => assert_eq!(class, "MGTRun"),
+        other => unreachable!("kept as bytes, not {other:?}"),
+    }
+}
+
 /// Collections of a class of a template with a hand-written streamer; the
 /// first row of the first matrix, as uproot reads it.
 #[test]
