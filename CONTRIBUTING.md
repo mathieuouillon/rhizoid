@@ -77,6 +77,10 @@ With a nightly toolchain and `cargo install cargo-fuzz`:
 cargo +nightly fuzz run open_file -- -max_total_time=300
 ```
 
+On Linux, set `ASAN_OPTIONS=detect_stack_use_after_return=0`, as the nightly
+does: with that check, rhizoid cannot measure how much of the stack it has
+taken.
+
 `fuzz/` has a target per decoder of untrusted bytes and for the writing
 API (rows and histograms written, then read back exactly).
 
@@ -84,7 +88,8 @@ An input that crashes a target goes to `crates/rhizoid-io/tests/data/fuzz/`,
 named after what it hit, with the fix; it is then replayed on every CI run.
 An input of a target that decodes something other than a whole file is
 named `<target>-<what it hit>.bin`; with `_fuzz`, it is also given to that
-target (a line in `replay_target` for each target).
+target (a line in `replay_target` for each target). The inputs of
+`update_ops` are structured, not bytes: only the nightly runs them.
 
 ### Mutation testing
 

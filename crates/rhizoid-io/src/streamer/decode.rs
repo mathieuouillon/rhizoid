@@ -43,8 +43,21 @@ const ROOM: usize = 4096;
 /// The most irregularities recorded; the first ones say what is wrong.
 pub(crate) const MAX_DIAGNOSTICS: usize = 256;
 
+/// The most `<`, `>` and `,` of a type's name kept to parse it, a hundred
+/// bytes or so each: far more than a compiler's names have, and a file's may
+/// be as long as its record. Those nested deeper than [`MAX_DEPTH`] are not
+/// kept.
+const MAX_MARKS: usize = 4096;
+
 #[cold]
-fn too_deep(what: &str) -> Error {
+pub(super) fn too_many_arguments() -> Error {
+    Error::limit_exceeded(format!(
+        "a type with more than {MAX_MARKS} `<`, `>` and `,` in its name"
+    ))
+}
+
+#[cold]
+pub(super) fn too_deep(what: &str) -> Error {
     Error::limit_exceeded(format!("{what} nested more than {MAX_DEPTH} deep"))
 }
 
@@ -1462,6 +1475,7 @@ impl<'s> Decoder<'s> {
             CppType::Class(class) => self.object_value(r, class),
             CppType::Pointer => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
+            CppType::TooLong => Err(too_many_arguments()),
         }
     }
 
@@ -1770,7 +1784,7 @@ impl<'s> Decoder<'s> {
                 value_type,
             } => {
                 self.spend(r, value_type.len())?;
-                let t = CppType::Template(Template::parse(container, value_type));
+                let t = CppType::Template(Template::parse(container, value_type)?);
                 self.column(r, &t, n)?
             }
             _ => {
@@ -1831,10 +1845,10 @@ impl<'s> Decoder<'s> {
         // it has: that costs as long as the name is long, empty or not.
         self.spend(r, t.args.len())?;
         let item = if t.is_map() {
-            CppType::Template(Template::parse("pair", t.map_args()))
+            CppType::Template(Template::parse("pair", t.map_args())?)
         } else {
             match t.parts.as_slice() {
-                [_] => CppType::nested(t.args, 1, &Commas::of(t.args)),
+                [_] => CppType::at_depth(t.args, 1),
                 _ => {
                     return Err(Error::unsupported(format!(
                         "member-wise std::{}<{}>",
@@ -1905,7 +1919,7 @@ impl<'s> Decoder<'s> {
         args: &str,
         header: bool,
     ) -> Result<Value> {
-        self.template(r, &Template::parse(container, args), header)
+        self.template(r, &Template::parse(container, args)?, header)
     }
 
     fn template(&mut self, r: &mut RBuffer<'_>, t: &Template<'_>, header: bool) -> Result<Value> {
@@ -2150,7 +2164,7 @@ impl<'s> Decoder<'s> {
             return Ok(None);
         }
         self.spend(r, value_type.len())?;
-        let t = Template::parse(container, value_type);
+        let t = Template::parse(container, value_type)?;
         self.items_class(r, &t, version).map(Some)
     }
 
@@ -2629,14 +2643,16 @@ pub(crate) enum CppType<'t> {
     Pointer,
     /// Nested deeper than collections may be.
     TooDeep,
+    /// Of more arguments than are parsed ([`MAX_MARKS`]).
+    TooLong,
 }
 
 /// `container<args>`.
 #[derive(Debug)]
 pub(crate) struct Template<'t> {
-    container: &'t str,
-    args: &'t str,
-    parts: Vec<CppType<'t>>,
+    pub(super) container: &'t str,
+    pub(super) args: &'t str,
+    pub(super) parts: Vec<CppType<'t>>,
 }
 
 impl<'t> CppType<'t> {
@@ -2656,7 +2672,12 @@ impl<'t> CppType<'t> {
     }
 
     pub(crate) fn parse(name: &'t str) -> Self {
-        Self::nested(name, 0, &Commas::of(name))
+        Self::at_depth(name, 0)
+    }
+
+    /// The type `name`, `depth` collections deep.
+    fn at_depth(name: &'t str, depth: u32) -> Self {
+        Commas::of(name).map_or(Self::TooLong, |commas| Self::nested(name, depth, &commas))
     }
 
     /// The type of a part of a name, `depth` collections deep; `commas` are
@@ -2707,7 +2728,7 @@ impl<'t> CppType<'t> {
     /// Whether values of it, one after the other, share a header.
     pub(crate) fn has_header(&self) -> bool {
         match self {
-            Self::Text(true) | Self::TooDeep => true,
+            Self::Text(true) | Self::TooDeep | Self::TooLong => true,
             Self::Template(t) => t.container != "pair",
             _ => false,
         }
@@ -2825,7 +2846,7 @@ impl<'t> Template<'t> {
     }
 
     /// Its name as a class, as ROOT names one: `> >` at the end.
-    fn class_name(&self) -> String {
+    pub(super) fn class_name(&self) -> String {
         let space = if self.args.ends_with('>') { " " } else { "" };
         format!("{}<{}{space}>", self.container, self.args)
     }
@@ -2851,8 +2872,10 @@ impl<'t> Template<'t> {
         }
     }
 
-    fn parse(container: &'t str, args: &'t str) -> Self {
-        Self::nested(container, args, 0, &Commas::of(args))
+    /// `container<args>`; an error if it has too many arguments to parse.
+    pub(super) fn parse(container: &'t str, args: &'t str) -> Result<Self> {
+        let commas = Commas::of(args).ok_or_else(too_many_arguments)?;
+        Ok(Self::nested(container, args, 0, &commas))
     }
 
     /// The same, of a part of a name, `depth` collections deep; `commas`
@@ -2946,8 +2969,9 @@ pub(crate) fn split_args(args: &str) -> Vec<&str> {
 /// The commas of a type's name, found in one pass over it: the arguments of
 /// each template in it are then split without reading them again.
 /// [`split_args`] at each level reads the innermost name once a level, up to
-/// [`MAX_DEPTH`] times.
-struct Commas {
+/// [`MAX_DEPTH`] times. What is nested deeper is left out: no template there
+/// is split.
+pub(super) struct Commas {
     /// The address the name starts at.
     start: usize,
     /// Where each `<` and `>` is, and how deep the name is after it.
@@ -2958,31 +2982,39 @@ struct Commas {
 }
 
 impl Commas {
-    fn of(name: &str) -> Self {
+    /// `None` if there are more than [`MAX_MARKS`] to keep.
+    pub(super) fn of(name: &str) -> Option<Self> {
         let (mut brackets, mut by_depth) = (Vec::new(), Vec::new());
         let mut depth = 0_i64;
         for (i, c) in name.bytes().enumerate() {
             match c {
                 b'<' => depth += 1,
                 b'>' => depth -= 1,
-                b',' => {
-                    by_depth.push((depth, i));
-                    continue;
-                }
+                b',' => {}
                 _ => continue,
             }
-            brackets.push((i, depth));
+            if depth > i64::from(MAX_DEPTH) {
+                continue;
+            }
+            if brackets.len() + by_depth.len() >= MAX_MARKS {
+                return None;
+            }
+            if c == b',' {
+                by_depth.push((depth, i));
+            } else {
+                brackets.push((i, depth));
+            }
         }
         by_depth.sort_unstable();
-        Self {
+        Some(Self {
             start: name.as_ptr().addr(),
             brackets,
             by_depth,
-        }
+        })
     }
 
     /// [`split_args`] of `args`, a part of the name.
-    fn split<'t>(&self, args: &'t str) -> Vec<&'t str> {
+    pub(super) fn split<'t>(&self, args: &'t str) -> Vec<&'t str> {
         let at = args.as_ptr().addr().saturating_sub(self.start);
         let before = self.brackets.partition_point(|&(i, _)| i < at);
         let depth = before
@@ -4114,8 +4146,8 @@ mod tests {
     fn long_types_are_parsed_once() {
         let v = within_20_s("long_types_are_parsed_once", || {
             let none = StreamerSet::default();
-            let long = "int,".repeat(50_000);
-            let t = format!("vector<vector<map<{long}int>>>");
+            let long = format!("{}C{}", "int,".repeat(1000), "x".repeat(200_000));
+            let t = format!("vector<vector<map<{long}>>>");
             let n = 200_000_u32;
             let mut bytes = n.to_be_bytes().to_vec();
             bytes.resize(4 + 4 * usize::try_from(n).expect("small"), 0); // empty vectors
@@ -4158,6 +4190,83 @@ mod tests {
         }
     }
 
+    /// One object of a class `C`, with an empty collection, of `infos`.
+    fn read_one(infos: Vec<StreamerInfo>) -> Result<DynObject> {
+        let set = StreamerSet::new(infos);
+        let bytes = [
+            0x40, 0, 0, 12, 0, 1, // a C
+            0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0, // its f
+        ];
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        d.object(&mut RBuffer::new(&bytes, 0), "C")
+    }
+
+    /// A class `C` at version 1 with a collection of type `t`.
+    fn holder_of(t: &str) -> StreamerInfo {
+        let member = StreamerElement::new_stl("f", t, 24, (1, 61));
+        StreamerInfo::new_class(9, "C", 1, vec![member], |_, _| None)
+    }
+
+    /// Two descriptions of a class at one version whose member's types nest
+    /// far deeper than is read are two layouts: comparing them overflowed
+    /// the stack.
+    #[test]
+    fn two_descriptions_of_deep_types_are_two_layouts() {
+        let nested = |of: &str| format!("{}{of}{}", "vector<".repeat(20_000), ">".repeat(20_000));
+        let infos = vec![holder_of(&nested("int")), holder_of(&nested("long"))];
+        let e = read_one(infos).expect_err("two layouts");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("described with two layouts"));
+    }
+
+    /// Thousands of descriptions of a class at one version, all alike, are
+    /// compared once each: every one was compared with every other, 4.5 s
+    /// in a release build for a hundred of them.
+    #[test]
+    fn many_descriptions_of_a_class_are_compared_once_each() {
+        let v = within_20_s("many_descriptions_of_a_class", || {
+            let infos = (0..2000).map(|n| {
+                let of = if n % 2 == 0 { "long" } else { "Long64_t" };
+                holder_of(&format!("{}{of}{}", "vector<".repeat(250), ">".repeat(250)))
+            });
+            read_one(infos.collect()).map(|c| c.get("f").is_some())
+        });
+        assert!(v.expect("one layout"));
+    }
+
+    /// What is kept of a type's name to parse it is bounded, whatever the
+    /// name's length: what nests too deep is not kept, and a type of too
+    /// many arguments is refused with an error that says so.
+    #[test]
+    fn types_of_too_many_arguments_are_refused() {
+        let most = usize::try_from(MAX_DEPTH).expect("small");
+        let deep = Commas::of(&"<,".repeat(1_000_000)).expect("few are kept");
+        assert_eq!(deep.brackets.len(), most);
+        assert_eq!(deep.by_depth.len(), most);
+        // Its brackets and commas: one comma is of the map's two arguments.
+        let map = |marks: usize| format!("map<int,int{}>", ",A".repeat(marks - 3));
+        assert!(matches!(
+            CppType::parse(&map(MAX_MARKS)),
+            CppType::Template(t) if t.parts.len() == MAX_MARKS - 1
+        ));
+        assert!(matches!(
+            CppType::parse(&map(MAX_MARKS + 1)),
+            CppType::TooLong
+        ));
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        let too_long = map(MAX_MARKS + 1);
+        let alone = d.value_of_type(&mut RBuffer::new(&[0; 8], 0), &too_long, false);
+        // A member's, which is parsed without the container's brackets.
+        let member = read_one(vec![holder_of(&map(MAX_MARKS + 3))]);
+        for e in [alone.expect_err("alone"), member.expect_err("a member")] {
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+            let said = "a type with more than 4096 `<`, `>` and `,` in its name";
+            assert!(e.to_string().contains(said));
+        }
+        assert!(read_one(vec![holder_of(&map(MAX_MARKS))]).is_ok());
+    }
+
     /// The arguments of every template in a name, split from its commas
     /// found in one pass, are those [`split_args`] finds reading them:
     /// names of types, and the same pieces in any order.
@@ -4187,7 +4296,7 @@ mod tests {
         let mut splits = 0;
         for _ in 0..20_000 {
             let name: String = (0..=below(24)).map(|_| PIECES[below(15)]).collect();
-            splits += check(&name, &Commas::of(&name), &name);
+            splits += check(&name, &Commas::of(&name).expect("short"), &name);
         }
         assert!(splits > 40_000, "few names nest: {splits} splits");
         for name in [
@@ -4197,7 +4306,7 @@ mod tests {
             "a>,b<c,d>,e",
             ">A<>B<x,y>,z",
         ] {
-            check(name, &Commas::of(name), name);
+            check(name, &Commas::of(name).expect("short"), name);
         }
     }
 

@@ -34,6 +34,7 @@ file's size does not justify.
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion continues on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
+| A type's name | 4096 `<`, `>` and `,`, not counting those nested deeper than collections may be | object decoder, encoder |
 | Threads started to read one object, with `deep_threads` | 131 072, or 4096 with `ReadLimits::untrusted()`; settable (writes have none) | `ReadLimits` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
@@ -213,6 +214,10 @@ All of these were real, in this code, and each has a test:
 | fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | 2.0.0 |
 | fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | 2.0.0 |
 | fuzzing (`nested`) | a member's type that nests thousands deep, its name read again at each level, for every object: 25 s for 22 KB of objects and a name of 48 KB | Unreleased |
+| review | a class described twice at one version, with a type that nests thousands deep: comparing the two overflowed the stack | Unreleased |
+| review | a class described many times at one version, each description compared with every other: 4.5 s to read one object with 100 of them | Unreleased |
+| review | a type's name of millions of brackets or commas, parsed into about a hundred times its size | Unreleased |
+| review | a collection nested thousands deep, by its type and its value, overflowed the stack when written | Unreleased |
 | fuzzing (`update_ops`) | on Linux, a signal that interrupts the copy of a `copy_on_write` update failed the update (the file was left as it was) | Unreleased |
 
 Not of hostile files, but as bad, data lost without an error:

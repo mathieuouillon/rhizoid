@@ -18,6 +18,8 @@
 //! after its target, `<target>-<what it hit>.bin` (one of [`TARGETS`]), and,
 //! with the `_fuzz` feature, is also given to that target's entry point
 //! (`rhizoid_io::__fuzz`). An input that is not a ROOT file must be named so.
+//! Those of `update_ops` are structured (`Arbitrary`), not bytes: they are
+//! kept here, but nothing here runs them, only the nightly does.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -87,10 +89,10 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
     }
 }
 
-/// The targets whose input is raw bytes, by the prefix of the names of
-/// their inputs here (`<target>-…`). `rntuple_pages` and `update_ops` take
-/// structured input (`Arbitrary`), which is not replayed here: the nightly
-/// gives `update_ops` its input first.
+/// The targets whose inputs here are not whole ROOT files, by the prefix
+/// of their names (`<target>-…`). `update_ops` takes structured input
+/// (`Arbitrary`), which is not replayed here: only the nightly runs it.
+/// `rntuple_pages` does too, and has no input here.
 const TARGETS: [&str; 12] = [
     "basket",
     "compact",
@@ -168,9 +170,9 @@ fn every_fuzz_finding_reads_without_crashing() {
     assert!(n > 0, "no fuzz findings in {}", dir.display());
 }
 
-/// What `sources_agree` found (2026-12-13): lists in lists, 63 and 65 deep,
-/// read without threads, were read through one source and refused through
-/// the next. `AddressSanitizer` kept the locals on the heap, where their
+/// What `sources_agree` found (2026-12-13): of two lists in lists, 63 and 65
+/// deep, read without threads, the deeper one was read through one source
+/// and refused through the next. `AddressSanitizer` kept the locals on the heap, where their
 /// addresses do not tell how deep a read is (the nightly now turns that
 /// off, `detect_stack_use_after_return=0`). On a stack, the answer is the
 /// same through every source, however often it is asked, and however deep

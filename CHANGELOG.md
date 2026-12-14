@@ -10,8 +10,26 @@ All notable changes, per release.
   read the rest of the name twice, up to 256 levels, and the type of a
   member is parsed for each object: 1400 small objects of a class with one
   empty collection, whose type has a name of 48 KB, took 25 s in a release
-  build (Apple M4 Pro, 2026-12-14). What reads, what is refused and the
-  limits are the same.
+  build (Apple M4 Pro, 2026-12-14). Writing parses it once too: 50 objects
+  of a type 60 deep around a name of 60 KB took 288 ms to write, and 6 ms
+  to read.
+- A class described twice at one version, with a type that nests thousands
+  deep, no longer overflows the stack when an object of it is read, which
+  ended the program. Types nested past the limit of collections (256) are
+  the same only if spelled the same; else the class has two layouts, and
+  its objects are refused, as before.
+- A class described many times at one version is read in a time that grows
+  with the number of descriptions, not with its square: one object took
+  4.5 s with 100 descriptions of types 250 deep.
+- A type with more than 4096 `<`, `>` and `,` in its name is refused
+  (`LimitExceeded`): parsing one took up to about a hundred times the
+  memory of its name. Those nested deeper than 256 are not counted.
+- Writing a collection nested deeper than 256 is refused, as reading it
+  is (`LimitExceeded`): it overflowed the stack. Past 256 KiB of the
+  caller's stack it needs `deep_threads`, as nested objects do.
+- Collections of a class inside a template (`vector<A<B>::C>`), and of
+  pointers to collections (`vector<vector<int>*>`), are written as they are
+  read. They were refused.
 - On Linux, a `copy_on_write` update goes on when a signal interrupts the
   copy of the file. It failed with "Interrupted system call", and left the
   file as it was: `std::io::copy` does not call Linux's `copy_file_range`

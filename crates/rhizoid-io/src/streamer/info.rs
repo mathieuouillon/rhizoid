@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::error::{Context, Diagnostic, Error, Result, ResultExt};
 
-use super::decode::{read_link_option, split_args, split_template};
+use super::decode::{Commas, MAX_DEPTH, read_link_option, split_template};
 use super::frame::{
     self, ClassMap, ClassTags, OnMismatch, TOBJECT_DEFAULT_BITS, Tag, begin_object, read_header,
     read_tag, read_tobject, write_tagged, write_tobject,
@@ -1156,7 +1156,44 @@ pub(crate) fn pair_checksum(first: &str, second: &str) -> Option<u32> {
 
 /// Whether two C++ types are streamed alike. One type has several spellings
 /// (`long` and `Long64_t`), and the collections of one kind are stored alike.
+/// Both names are read in one pass, as they are as long as the file makes
+/// them. Types that nest deeper than [`MAX_DEPTH`], or have too many
+/// arguments to parse, are alike only if spelled alike: none are read.
 fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
+    if a == b {
+        return true;
+    }
+    let plain = |s: &str| {
+        s.replace("std::", "")
+            .replace("basic_string<char>", "string")
+    };
+    let (a, b) = (plain(a), plain(b));
+    if is_same_spelling(&a, &b) {
+        return true;
+    }
+    match (Commas::of(&a), Commas::of(&b)) {
+        (Some(a_commas), Some(b_commas)) => {
+            is_same_part((&a, &a_commas), (&b, &b_commas), 0, is_class)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two names are the same but for their spaces.
+fn is_same_spelling(a: &str, b: &str) -> bool {
+    a.bytes()
+        .filter(|&c| c != b' ')
+        .eq(b.bytes().filter(|&c| c != b' '))
+}
+
+/// [`is_same_type`] of a part of each name, with the commas of the whole
+/// one; the parts are `depth` templates deep.
+fn is_same_part(
+    (a, a_commas): (&str, &Commas),
+    (b, b_commas): (&str, &Commas),
+    depth: u32,
+    is_class: &dyn Fn(&str) -> bool,
+) -> bool {
     const LISTS: [&str; 9] = [
         "vector",
         "list",
@@ -1169,71 +1206,73 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
         "ROOT::VecOps::RVec",
     ];
     const MAPS: [&str; 4] = ["map", "multimap", "unordered_map", "unordered_multimap"];
-    let plain = |s: &str| {
-        let s = s
-            .trim()
-            .replace("std::", "")
-            .replace("basic_string<char>", "string");
-        s.strip_prefix("const ").unwrap_or(&s).trim().to_owned()
+    let (a, b) = (without_const(a), without_const(b));
+    let (Some((a_class, a_args)), Some((b_class, b_args)), true) =
+        (split_template(a), split_template(b), depth < MAX_DEPTH)
+    else {
+        return is_same_spelling(a, b) || is_same_name(a, b, is_class);
     };
-    let (a, b) = (plain(a), plain(b));
-    let (a, b) = (a.as_str(), b.as_str());
-    if a.replace(' ', "") == b.replace(' ', "") {
-        return true;
+    let both = |names: &[&str]| names.contains(&a_class) && names.contains(&b_class);
+    if !is_same_spelling(a_class, b_class) && !both(&LISTS) && !both(&MAPS) {
+        return false;
     }
+    // What follows the arguments: a pointer, or a class inside.
+    let (a_rest, b_rest) = (a.rsplit('>').next(), b.rsplit('>').next());
+    if !is_same_spelling(a_rest.unwrap_or_default(), b_rest.unwrap_or_default()) {
+        return false;
+    }
+    let (a_args, b_args) = (stored_args(a_args, a_commas), stored_args(b_args, b_commas));
+    a_args.len() == b_args.len()
+        && a_args
+            .iter()
+            .zip(&b_args)
+            .all(|(a, b)| is_same_part((a, a_commas), (b, b_commas), depth + 1, is_class))
+}
+
+/// A type without the `const` before it.
+fn without_const(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix("const ").unwrap_or(s).trim()
+}
+
+/// The arguments of a template that change what is stored. An allocator or
+/// a comparison spelled out is the default one, as is the coordinate system
+/// of a vector of `ROOT::Math`: CMS's files of 2010 describe
+/// `reco::LeafCandidate` with `vertex_` of
+/// `PositionVector3D<Cartesian3D<Double32_t> >` and of the same with
+/// `DefaultCoordinateSystemTag` spelled out, at one version.
+fn stored_args<'t>(args: &'t str, commas: &Commas) -> Vec<&'t str> {
+    let mut args = commas.split(args);
+    args.retain(|arg| {
+        let arg = without_const(arg);
+        !arg.starts_with("allocator<")
+            && !arg.starts_with("less<")
+            && !matches!(
+                arg,
+                "ROOT::Math::DefaultCoordinateSystemTag" | "DefaultCoordinateSystemTag"
+            )
+    });
+    args
+}
+
+/// Whether two types spelled otherwise, not both of templates, are streamed
+/// alike.
+fn is_same_name(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
     let enumerator = |s: &str| {
-        Scalar::from_type_name(s).is_none()
-            && split_template(s).is_none()
+        split_template(s).is_none()
             && !matches!(s, "string" | "TString" | "size_t")
             && !s.contains([' ', '*'])
             && !is_class(s)
     };
     match (Scalar::from_type_name(a), Scalar::from_type_name(b)) {
-        (Some(a), Some(b)) => return a == b,
+        (Some(a), Some(b)) => a == b,
         // Enums named otherwise (`Track::EType`, `EType`).
-        (None, None) if enumerator(a) && enumerator(b) => return true,
+        (None, None) => enumerator(a) && enumerator(b),
         // Enums are stored as `int`.
-        (Some(Scalar::I32), None) => return enumerator(b),
-        (None, Some(Scalar::I32)) => return enumerator(a),
-        (Some(_), None) | (None, Some(_)) => return false,
-        (None, None) => {}
+        (Some(Scalar::I32), None) => enumerator(b),
+        (None, Some(Scalar::I32)) => enumerator(a),
+        (Some(_), None) | (None, Some(_)) => false,
     }
-    let (whole_a, whole_b) = (a, b);
-    let (Some((a, a_args)), Some((b, b_args))) = (split_template(a), split_template(b)) else {
-        return false;
-    };
-    // What follows the arguments: a pointer, or a class inside.
-    let rest = |s: &str| s.rsplit_once('>').map(|(_, rest)| rest.replace(' ', ""));
-    if rest(whole_a) != rest(whole_b) {
-        return false;
-    }
-    let both = |names: &[&str]| names.contains(&a) && names.contains(&b);
-    // An allocator or a comparison spelled out is the default one, as is
-    // the coordinate system of a vector of `ROOT::Math`: CMS's files of
-    // 2010 describe `reco::LeafCandidate` with `vertex_` of
-    // `PositionVector3D<Cartesian3D<Double32_t> >` and of the same with
-    // `DefaultCoordinateSystemTag` spelled out, at one version.
-    let stored = |args: &str| -> Vec<String> {
-        split_args(args)
-            .into_iter()
-            .map(&plain)
-            .filter(|arg| {
-                !arg.starts_with("allocator<")
-                    && !arg.starts_with("less<")
-                    && !matches!(
-                        arg.as_str(),
-                        "ROOT::Math::DefaultCoordinateSystemTag" | "DefaultCoordinateSystemTag"
-                    )
-            })
-            .collect()
-    };
-    let (a_args, b_args) = (stored(a_args), stored(b_args));
-    (a == b || both(&LISTS) || both(&MAPS))
-        && a_args.len() == b_args.len()
-        && a_args
-            .iter()
-            .zip(&b_args)
-            .all(|(a, b)| is_same_type(a, b, is_class))
 }
 
 /// The description of one version of a class (`TStreamerInfo`).
@@ -1845,8 +1884,9 @@ pub(crate) struct StreamerSet {
     by_short: HashMap<String, Vec<usize>>,
     /// The enums the descriptions' members are of: they have none.
     enums: HashSet<String>,
-    /// For each description, another of its class at its version that lays
-    /// out other bytes, if there is one: worked out when first asked.
+    /// For each description, if its class has two layouts at its version,
+    /// one that lays out other bytes than the first description there:
+    /// worked out when first asked.
     other_layouts: OnceLock<Vec<Option<usize>>>,
     /// Whether the descriptions were made from types here, not read from a
     /// file: they are checked against those of files before they are
@@ -1992,26 +2032,40 @@ impl StreamerSet {
         self.describes(name) || super::builtin().describes(name)
     }
 
-    /// For each description, another of its class at its version that lays
-    /// out other bytes.
+    /// For each description, if its class has two layouts at its version,
+    /// the first found that lays out other bytes than the first description
+    /// there. Each is compared with the one compared before it, not with
+    /// every other: a file may describe a class thousands of times, with
+    /// types of long names, and reading one object asks this.
     fn other_layouts(&self) -> &[Option<usize>] {
+        struct Version<'a> {
+            /// The description compared last, laid out as the first one.
+            last: &'a StreamerInfo,
+            other: Option<usize>,
+        }
         self.other_layouts.get_or_init(|| {
             let is_class = |name: &str| self.is_class(name);
             let mut out = vec![None; self.infos.len()];
             for at in self.by_class.values() {
-                for &i in at {
-                    let Some(info) = self.infos.get(i) else {
-                        continue;
-                    };
-                    let other = at.iter().copied().find(|&j| {
-                        self.infos.get(j).is_some_and(|other| {
-                            other.class_version == info.class_version
-                                && other.checksum != info.checksum
-                                && !info.is_laid_out_as(other, &is_class)
-                        })
+                let infos = || at.iter().filter_map(|&i| Some((i, &**self.infos.get(i)?)));
+                let mut versions: HashMap<i32, Version<'_>> = HashMap::new();
+                for (i, info) in infos() {
+                    let seen = versions.entry(info.class_version).or_insert(Version {
+                        last: info,
+                        other: None,
                     });
+                    if seen.other.is_some() || seen.last.checksum == info.checksum {
+                        continue;
+                    }
+                    if seen.last.is_laid_out_as(info, &is_class) {
+                        seen.last = info;
+                    } else {
+                        seen.other = Some(i);
+                    }
+                }
+                for (i, info) in infos() {
                     if let Some(slot) = out.get_mut(i) {
-                        *slot = other;
+                        *slot = versions.get(&info.class_version).and_then(|v| v.other);
                     }
                 }
             }
@@ -2130,6 +2184,53 @@ mod tests {
         ] {
             assert!(!same(a, b), "{a} {b}");
         }
+    }
+
+    /// Types nested as deep as collections may be are compared by what is
+    /// stored; deeper ones, however deep, only by their spelling, and the
+    /// stack is not overflowed.
+    #[test]
+    fn types_nested_too_deep_are_alike_only_as_spelled() {
+        let is_class = |_: &str| false;
+        let nested = |levels: usize, of: &str| {
+            format!("{}{of}{}", "vector<".repeat(levels), ">".repeat(levels))
+        };
+        let most = usize::try_from(MAX_DEPTH).expect("small");
+        for (levels, alike) in [(most, true), (most + 1, false), (100_000, false)] {
+            let (a, b) = (nested(levels, "long"), nested(levels, "Long64_t"));
+            assert_eq!(is_same_type(&a, &b, &is_class), alike, "{levels}");
+            let spaced = a.replace('>', " >");
+            assert!(is_same_type(&a, &spaced, &is_class), "{levels}");
+        }
+        let many = |of: &str| format!("A<{of}{}>", ",int".repeat(10_000));
+        assert!(!is_same_type(&many("long"), &many("Long64_t"), &is_class));
+    }
+
+    /// Of the descriptions of a class at one version, the first is compared
+    /// with the others through those laid out alike; another version and
+    /// another class have their own.
+    #[test]
+    fn another_layout_is_found_among_those_alike() {
+        let class = |class: &str, version, t: &str| {
+            let member = StreamerElement::new_stl("f", t, 24, (1, 16));
+            StreamerInfo::new_class(9, class, version, vec![member], |_, _| None)
+        };
+        let set = StreamerSet::new(vec![
+            class("A", 1, "vector<long>"),
+            class("A", 1, "vector<Long64_t>"),
+            class("B", 1, "vector<float>"),
+            class("A", 2, "vector<double>"),
+            class("A", 1, "vector<float>"),
+            class("A", 1, "list<Long64_t>"),
+            class("A", 2, "list<double>"),
+        ]);
+        let other = Some(4);
+        assert_eq!(
+            set.other_layouts(),
+            [other, other, None, None, other, other, None]
+        );
+        let has: Vec<bool> = set.iter().map(|i| set.has_other_layout(i)).collect();
+        assert_eq!(has, [true, true, false, false, true, true, false]);
     }
 
     /// A `TList` of version 4, as Geant4's g4tools writes the

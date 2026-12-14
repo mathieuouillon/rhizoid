@@ -73,7 +73,8 @@ hit. `fuzz_regressions.rs` replays all of them on every push, in two builds: the
 one and one with `--cfg fuzzing`, as the fuzzer ran it.
 An input of a target that decodes something other than a whole file is named
 `<target>-<what it hit>.bin`; with `_fuzz`, it is also given to that target (a line in
-`replay_target` for each target).
+`replay_target` for each target). The inputs of `update_ops` are structured, not bytes:
+they are kept there too, but only the nightly runs them.
 
 ## Running it
 
