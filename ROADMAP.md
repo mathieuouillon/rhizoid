@@ -47,12 +47,9 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading and writing
 
-8. **Writing `std::tuple`** for the ROOT versions that read it: ROOT does
-   not read one on Linux (see the compatibility page). Which versions and
-   platforms do is to be checked before this is planned.
-9. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
+8. **What ROOT 6.38 and 6.40 add to RNTuple** (attribute sets are read
    and written already), now that the nightly reads with 6.36 and 6.38.
-10. **The formulas `Function1::new` takes and ROOT does not**, and two it
+9. **The formulas `Function1::new` takes and ROOT does not**, and two it
     names differently (ROOT 6.42.00, December 2026). Parentheses that do
     not match (`gaus)`, `)x)^2`) crash ROOT or make it loop, also when it
     reads the file, and `2^^^3` does not compile in it. Nor does a power
@@ -65,7 +62,7 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: classes the file does not describe
 
-11. **Decoders for the classes of the test corpus that do not read.**
+10. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -78,13 +75,13 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-12. **The mutants that survive**, about 120 on 2026-12-09 once those of the
+11. **The mutants that survive**, about 120 on 2026-12-09 once those of the
    formula parser, the X.509 code and dcap's GSI were killed or excluded:
    23 in `compact` and 15 in `merge`.
 
 ## A viewer
 
-13. **A GUI to explore ROOT files and look at what they hold**, in its own
+12. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and
@@ -115,5 +112,10 @@ second way to do something. What rhizoid supports today is in
 - Building a `TF1` defined in C++ code: ROOT needs the code to evaluate
   it, and a file holds only its parameters and saved values. Read, it is
   written back; `Function1::sampled` writes values alone.
+- A `std::tuple` in an object, or in a collection kept whole: ROOT
+  without a dictionary reads one only as its own C++ library lays it out
+  (backwards on Linux, forwards on macOS), so no layout is read right by
+  every ROOT (measured with 6.26 to 6.42; see the compatibility page).
+  Tuples are written split into branches, and in RNTuples.
 - Building an `NSUM` `TF1`: ROOT stores the integral of each term over the
   range, which only evaluating the terms gives.

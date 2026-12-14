@@ -354,6 +354,10 @@ impl<'s> Encoder<'s> {
                  cannot be written; copy its key with `copy_from`, `compact` or `merge`"
             )));
         }
+        // One read from a file too, whose layout is its own library's.
+        if class.starts_with("tuple<") {
+            return Err(tuple_refused(class));
+        }
         if self.hand_written(w, class, chain)? {
             return Ok(());
         }
@@ -843,12 +847,8 @@ impl<'s> Encoder<'s> {
 
     /// A pair of the class, as an object.
     fn tuple(&mut self, w: &mut WBuffer, class: &str, value: &Value) -> Result<()> {
-        // ROOT does not find the description of a tuple in an object where
-        // the C++ library lays it out backwards.
         if !class.starts_with("pair<") {
-            return Err(Error::unsupported(format!(
-                "writing a {class} in an object is not supported"
-            )));
+            return Err(tuple_refused(class));
         }
         let pair = value.as_object().ok_or_else(|| {
             Error::invalid_input(format!("a {class} is an object of two members"))
@@ -1102,6 +1102,17 @@ impl<'s> Encoder<'s> {
         }
         w.patch_byte_count(s)
     }
+}
+
+/// Refuses a `std::tuple` in an object. Without a dictionary, ROOT reads
+/// one only as its C++ library lays it out: no description is read by every
+/// ROOT (`website/docs/reference/compatibility.md`).
+fn tuple_refused(class: &str) -> Error {
+    Error::unsupported(format!(
+        "a {class} in an object is not written: {}; write it split into the branches of a \
+         tree, or to an RNTuple, or copy the key it was read from with `copy_from`",
+        crate::class::TUPLES
+    ))
 }
 
 /// Whether a class is a `std::pair` or a `std::tuple`.
