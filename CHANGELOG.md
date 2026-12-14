@@ -2,6 +2,15 @@
 
 All notable changes, per release.
 
+## Unreleased
+
+### Fixed
+
+- A `gsidcap://` door that closes the connection during the TLS 1.3
+  handshake, before the client has shown its proxy, is tried again: the
+  login stopped, saying that the door refused the proxy, when the door had
+  asked for a second hello or sent its own hello alone.
+
 ## 2.0.0 — 2026-12-11
 
 One way per task: every open, create and update takes its options as an
@@ -178,10 +187,6 @@ own threads, at most `ReadLimits::max_deep_threads` for one object.
   own. The size must still be the same everywhere, and the time the same
   on the server that gave it first. The message now says which of the two
   changed, and where.
-- A `gsidcap://` door that closes the connection during the TLS 1.3
-  handshake, before the client has shown its proxy, is tried again: the
-  login stopped, saying that the door refused the proxy, when the door had
-  asked for a second hello or sent its own hello alone.
 
 ### Performance
 
