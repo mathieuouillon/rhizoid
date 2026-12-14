@@ -1428,6 +1428,20 @@ mod tests {
         );
     }
 
+    /// The dashes that end a block are not those that begin the next one,
+    /// as where two files were joined without a line end.
+    #[test]
+    fn pem_blocks_start_after_the_one_before() {
+        let joined = "-----BEGIN X-----\nAAAA\n-----END X-----BEGIN Y-----\n";
+        let x = || ("X".to_owned(), vec![0; 3]);
+        assert_eq!(pem_blocks(joined.as_bytes()).expect("joined"), [x()]);
+        let apart = joined.replace("X-----BEGIN", "X-----\n-----BEGIN") + "AAEC\n-----END Y-----";
+        assert_eq!(
+            pem_blocks(apart.as_bytes()).expect("apart"),
+            [x(), ("Y".to_owned(), vec![0, 1, 2])]
+        );
+    }
+
     #[test]
     fn small_files_are_read_up_to_their_limit() {
         let dir = TempDir::new("small");

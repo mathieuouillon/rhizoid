@@ -41,7 +41,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::sign::CertifiedKey;
 use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, OtherError,
-    SignatureScheme,
+    ProtocolVersion, SignatureScheme,
 };
 
 use super::super::x509::{Authorities, Cert, Proxy, authorities, check_server};
@@ -334,7 +334,7 @@ pub(super) struct Tunnel {
     taken: usize,
     /// TLS refused what the door sent (its certificate, a record).
     refused: bool,
-    /// Tokens sent: the second flight holds the client's certificate.
+    /// Tokens sent.
     sent: usize,
     /// The door has sent plaintext.
     heard: bool,
@@ -416,7 +416,7 @@ impl Tunnel {
                 return Failure::Fatal(context(e));
             }
             // After the client's certificate, the door's refusal.
-            if tunnel.sent > 1 && closed(&e) {
+            if tunnel.shown() && closed(&e) {
                 return Failure::Fatal(context(refused_proxy()));
             }
             if matches!(
@@ -440,7 +440,7 @@ impl Tunnel {
             let took = tunnel.feed();
             if !took.map_err(|e| failed(e, &tunnel))? {
                 // After the client's certificate, the door's refusal.
-                if tunnel.sent > 1 {
+                if tunnel.shown() {
                     return Err(Failure::Fatal(context(refused_proxy())));
                 }
                 return Err(Failure::Retry(context(io::Error::new(
@@ -453,6 +453,17 @@ impl Tunnel {
             return Err(failed(e, &tunnel));
         }
         Ok(tunnel)
+    }
+
+    /// Whether the client's certificate was sent to the door. In TLS 1.2
+    /// the client's second token holds it. In TLS 1.3 only its last token
+    /// of the handshake does: one before may hold a second hello, which a
+    /// door can ask for, or a `ChangeCipherSpec` alone.
+    fn shown(&self) -> bool {
+        match self.tls.protocol_version() {
+            Some(ProtocolVersion::TLSv1_2) => self.sent > 1,
+            _ => !self.tls.is_handshaking(),
+        }
     }
 
     pub(super) fn set_deadline(&mut self, deadline: Instant) {
@@ -621,38 +632,70 @@ mod tests {
         assert_eq!(shown, expected);
     }
 
-    /// A tunnel on a line this end has closed for writing, before the
-    /// handshake, the door heard from or not.
-    fn closed_tunnel(heard: bool) -> Tunnel {
+    /// A tunnel before the handshake, and the door's end of its line.
+    fn tunnel() -> (Tunnel, std::net::TcpStream) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let stream =
             std::net::TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
-        stream
-            .shutdown(std::net::Shutdown::Write)
-            .expect("shutdown");
+        let (door, _) = listener.accept().expect("accept");
         let config = config(&proxy_and_authorities(), authorities(), "localhost").expect("config");
         let name = ServerName::try_from("localhost").expect("name");
-        Tunnel {
+        let tunnel = Tunnel {
             lines: BufReader::new(Timed::new(stream, Duration::from_secs(10))),
             tls: ClientConnection::new(Arc::new(config), name).expect("TLS"),
             token: Vec::new(),
             taken: 0,
             refused: false,
             sent: 0,
-            heard,
+            heard: false,
+        };
+        (tunnel, door)
+    }
+
+    /// The end of the door's line is told from its tokens. In this order,
+    /// each check fails before code that does not tell them apart could
+    /// read the ended line for ever: here, and in a handshake.
+    #[test]
+    fn the_doors_tokens_are_fed_until_its_line_ends() {
+        let (mut tunnel, mut door) = tunnel();
+        // The first two bytes of a TLS record, which TLS keeps, with an
+        // empty token between them.
+        door.write_all(b"enc Fg==\nenc \nenc Aw==\n")
+            .expect("tokens");
+        drop(door);
+        tunnel.set_deadline(Instant::now());
+        let e = tunnel.next_token().expect_err("too late");
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        tunnel.set_deadline(Instant::now() + Duration::from_secs(10));
+        assert!(tunnel.next_token().expect("a token"));
+        assert_eq!((&tunnel.token[..], tunnel.taken), (&[22][..], 0));
+        for byte in [22, 3] {
+            assert!(tunnel.feed().expect("a token"));
+            assert_eq!((&tunnel.token[..], tunnel.taken), (&[byte][..], 1));
         }
+        assert!(!tunnel.next_token().expect("the end"));
+        assert!(!tunnel.feed().expect("the end"));
     }
 
     /// A line closed before the door answered is the door's refusal; after,
     /// it is lost, as any line can be.
     #[test]
     fn a_line_closed_before_the_door_answers_is_its_refusal() {
-        let e = closed_tunnel(false).send(b"x").expect_err("closed");
+        let refused = |heard| {
+            let (mut tunnel, _door) = tunnel();
+            tunnel.heard = heard;
+            let stream = &tunnel.lines.get_ref().stream;
+            stream
+                .shutdown(std::net::Shutdown::Write)
+                .expect("shutdown");
+            tunnel.send(b"x").expect_err("closed")
+        };
+        let e = refused(false);
         assert_eq!(
             (e.kind(), e.to_string()),
             (io::ErrorKind::PermissionDenied, refused_proxy().to_string())
         );
-        let e = closed_tunnel(true).send(b"x").expect_err("closed");
+        let e = refused(true);
         assert!(closed(&e), "{e}");
     }
 }

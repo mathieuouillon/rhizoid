@@ -170,6 +170,10 @@ All notable changes, per release.
   own. The size must still be the same everywhere, and the time the same
   on the server that gave it first. The message now says which of the two
   changed, and where.
+- A `gsidcap://` door that closes the connection during the TLS 1.3
+  handshake, before the client has shown its proxy, is tried again: the
+  login stopped, saying that the door refused the proxy, when the door had
+  asked for a second hello or sent its own hello alone.
 
 ### Performance
 

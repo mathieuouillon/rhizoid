@@ -10,7 +10,7 @@ all_features = true
 # test can catch them (see CONTRIBUTING.md, "Mutation testing").
 exclude_re = [
     # Debug output.
-    "impl fmt::Debug for",
+    "impl (std::)?fmt::Debug for",
     "impl Debug for",
     # Fast paths for arrays of the element type: the general path writes
     # the same bytes.
@@ -166,9 +166,6 @@ exclude_re = [
     # der 0.8 has no tag for a UniversalString (28): it refuses one, so no
     # tag is universal of number 28, constructed or not.
     "delete ! in string_value",
-    # The rest of the text after a PEM block, or from inside its body: no
-    # block's body holds `-----BEGIN `, so the next block found is the same.
-    "x509\\.rs:\\d+:30: replace \\+ with - in pem_blocks",
     # Whether the door's TLS end, before any data, counts as heard from:
     # a read that ends gives 0 bytes either way, and every later read too.
     "replace > with >= in <impl Read for Tunnel>::read",

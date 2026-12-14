@@ -92,6 +92,12 @@ pub(crate) enum Fault {
     /// The GSI door speaks TLS 1.2 only, where the client's certificate
     /// goes before the handshake ends.
     GsiTls12,
+    /// The GSI door takes keys on the curve P-384 only, which the client
+    /// offers without a key: it asks for a second hello.
+    GsiSecondHello,
+    /// The GSI door's line ends after the first TLS record it sends, its
+    /// hello, the client's answer to it read.
+    GsiHelloOnly,
     /// The GSI door closes the line once it has read the client's n-th
     /// token, without answering it.
     GsiHangUp(usize),
@@ -127,10 +133,10 @@ pub(crate) struct Behaviour {
     pub(crate) raw_answer: Mutex<Option<Vec<u8>>>,
     /// The URL scheme the door serves: `dcap`, or `gsidcap`.
     scheme: &'static str,
-    /// The GSI door's TLS (feature `dcap-gsi`): 1.3, and 1.2 for
-    /// [`Fault::GsiTls12`].
+    /// The GSI door's TLS (feature `dcap-gsi`): 1.3, 1.2 for
+    /// [`Fault::GsiTls12`], and 1.3 for [`Fault::GsiSecondHello`].
     #[cfg(feature = "dcap-gsi")]
-    gsi: Option<[Arc<rustls::ServerConfig>; 2]>,
+    gsi: Option<[Arc<rustls::ServerConfig>; 3]>,
     /// The GSI door refuses the client's certificate.
     pub(crate) refuse_client: Arc<std::sync::atomic::AtomicBool>,
     /// The certificates each GSI client showed, in DER, the first first.
@@ -201,8 +207,13 @@ impl Server {
                 block: AtomicUsize::new(1000),
                 scheme: "gsidcap",
                 gsi: Some(
-                    [&rustls::version::TLS13, &rustls::version::TLS12].map(|version| {
-                        gsi::config(cert_pem, key_pem, Arc::clone(&refuse), version)
+                    [
+                        (&rustls::version::TLS13, false),
+                        (&rustls::version::TLS12, false),
+                        (&rustls::version::TLS13, true),
+                    ]
+                    .map(|(version, p384)| {
+                        gsi::config(cert_pem, key_pem, Arc::clone(&refuse), version, p384)
                     }),
                 ),
                 refuse_client: refuse,
@@ -265,8 +276,14 @@ fn decode(path: &str) -> Option<String> {
 fn door(stream: TcpStream, files: &HashMap<String, Vec<u8>>, b: &Arc<Behaviour>) {
     b.sessions.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "dcap-gsi")]
-    if let Some([tls13, tls12]) = &b.gsi {
-        let config = if b.now(Fault::GsiTls12) { tls12 } else { tls13 };
+    if let Some([tls13, tls12, p384]) = &b.gsi {
+        let config = if b.now(Fault::GsiTls12) {
+            tls12
+        } else if b.now(Fault::GsiSecondHello) {
+            p384
+        } else {
+            tls13
+        };
         if let Some((lines, out)) = gsi::accept(stream, config, b) {
             talk(lines, out, files, b);
         }
@@ -760,18 +777,30 @@ pub(crate) mod gsi {
         key_pem: &str,
         refuse: Arc<AtomicBool>,
         version: &'static rustls::SupportedProtocolVersion,
+        p384: bool,
     ) -> Arc<ServerConfig> {
-        let provider = Arc::new(rustls_graviola::default_provider());
+        let mut provider = rustls_graviola::default_provider();
+        if p384 {
+            provider
+                .kx_groups
+                .retain(|g| g.name() == rustls::NamedGroup::secp384r1);
+        }
+        let provider = Arc::new(provider);
         let certs = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .collect::<Result<Vec<_>, _>>()
             .expect("certificate");
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes()).expect("key");
-        let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
+        let mut config = ServerConfig::builder_with_provider(Arc::clone(&provider))
             .with_protocol_versions(&[version])
             .expect("versions")
             .with_client_cert_verifier(Arc::new(AnyClient(provider, refuse)))
             .with_single_cert(certs, key)
             .expect("server config");
+        // In TLS 1.2 the door's hello and its certificate go in one record:
+        // in short ones, the first holds the hello and not all the rest.
+        if version.version == rustls::ProtocolVersion::TLSv1_2 {
+            config.max_fragment_size = Some(256);
+        }
         Arc::new(config)
     }
 
@@ -962,6 +991,18 @@ pub(crate) mod gsi {
                     let _ = inner.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                     let _ = inner.peek(&mut [0]);
                 }
+                return None;
+            }
+            if b.now(Fault::GsiHelloOnly) {
+                let mut records = Vec::new();
+                while conn.wants_write() {
+                    conn.write_tls(&mut records).expect("records");
+                }
+                // A record: its type, version and length, then its bytes.
+                let len = 5 + usize::from(u16::from_be_bytes([records[3], records[4]]));
+                let hello = format!("enc {}\n", encode(&records[..len]));
+                let _ = out.write_all(hello.as_bytes());
+                close_gently(&out, &mut lines);
                 return None;
             }
             // An alert to the client, or the next flight.

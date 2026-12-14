@@ -1471,16 +1471,39 @@ mod gsi {
                        refused the login; check that the proxy is valid (voms-proxy-info) and \
                        that the door trusts its authority";
         let login = format!("GSI login to the dcap door {door}");
+        let lost = || {
+            format!(
+                "{login}: the door closed the connection during the TLS handshake (after 0 \
+                 retries) for {url}"
+            )
+        };
         let cases = [
-            // On the client's hello.
+            // After the door's hello alone: in TLS 1.3 the client answers
+            // it with a `ChangeCipherSpec`, its second token; in TLS 1.2,
+            // with nothing.
+            (vec![Fault::GsiHelloOnly], ErrorKind::UnexpectedEof, lost()),
             (
-                vec![Fault::GsiHangUp(1)],
+                vec![Fault::GsiTls12, Fault::GsiHelloOnly],
+                ErrorKind::UnexpectedEof,
+                lost(),
+            ),
+            // On the client's second hello, its second token, which does
+            // not show the certificate either.
+            (
+                vec![Fault::GsiSecondHello, Fault::GsiHangUp(2)],
+                ErrorKind::UnexpectedEof,
+                lost(),
+            ),
+            (
+                vec![Fault::GsiSecondHello, Fault::GsiCut(2)],
                 ErrorKind::UnexpectedEof,
                 format!(
-                    "{login}: the door closed the connection during the TLS handshake (after 0 \
+                    "{login}: the door closed the connection inside a GSI token (after 0 \
                      retries) for {url}"
                 ),
             ),
+            // On the client's hello.
+            (vec![Fault::GsiHangUp(1)], ErrorKind::UnexpectedEof, lost()),
             (
                 vec![Fault::GsiCut(1)],
                 ErrorKind::UnexpectedEof,
@@ -1525,6 +1548,19 @@ mod gsi {
                 "{faults:?}"
             );
         }
+
+        // Lost before the certificate was shown, the login is tried again;
+        // a door that asks for a second hello is then logged in to.
+        server.behaviour.fail(Fault::GsiSecondHello, 2);
+        server.behaviour.fail(Fault::GsiHangUp(2), 1);
+        let before = server.behaviour.sessions.load(Ordering::Relaxed);
+        let src = DcapSource::new(&url, options(&pki).retries(1)).expect("tried again");
+        assert_eq!(&src.read_at(at(2..5)).expect("read")[..], b"234");
+        assert_eq!(
+            server.behaviour.sessions.load(Ordering::Relaxed),
+            before + 2
+        );
+        drop(src);
 
         // The door welcomes the client, then hangs up on its `open`.
         *server.behaviour.open_answer.lock().expect("answer") = Some(String::new());
