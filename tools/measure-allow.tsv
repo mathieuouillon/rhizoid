@@ -3,3 +3,4 @@
 # file, kind, path, status, a tab between. Remake it with --write-allow; a run
 # names the lines no longer needed.
 uproot-issue-607.root	key	run;1 [MGTRun]	undecoded
+uproot-issue-861.root	key	Energy/Calibration_0;1 [CalibrationCoefficient]	undecoded

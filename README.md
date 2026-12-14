@@ -325,7 +325,7 @@ Counts of December 2026:
   ([report](tests/cross/rntuple-report.md)) match, in files of ROOT versions
   from 5.23 to 6.38.
 - **Everything in every file:** each key, branch and field of the 225 files
-  of scikit-hep-testdata is read every night; 224 read entirely, and the rest
+  of scikit-hep-testdata is read every night; 223 read entirely, and the rest
   are listed in [an allow list](tools/measure-allow.tsv): anything else not
   read fails the run.
 - **Fresh from each of the six ROOT versions:** histograms, profiles,

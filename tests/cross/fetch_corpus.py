@@ -2,8 +2,8 @@
 
 TTree and RNTuple files, about 48 MB, capped at 56 MB; in DIR/streamers, the
 files of classes with hand-written streamers that `tests/custom_streamers.rs`
-reads (KM3NeT, RooFit, TTime, TMatrixTSym, STAR's StIOEvent, CoMPASS's and
-MGDO's classes; about 2 MB),
+reads (KM3NeT, RooFit, TTime, TMatrixTSym, STAR's StIOEvent, MGDO's
+classes; about 2 MB),
 which uproot does not read whole; and, in DIR/geometries, the geometries
 (`TGeoManager`) that `tests/geometry.rs` reads (nEXO's twice, EDepSim's;
 about 22 MB), whose trees hold classes the files do not describe (nEXO's
@@ -61,8 +61,7 @@ names = [
     "uproot-issue413.root",
     # ROOT 5's TFormula: TString* loops (loops.rs)
     "uproot-issue-181.root",
-    # CoMPASS's histograms, with a TTime and a CalibrationCoefficient
-    # (custom_streamers.rs)
+    # CoMPASS's histograms, with a TTime (custom_streamers.rs)
     "uproot-issue-861.root",
     # Written by Geant4's g4tools: a TList v4 of descriptions, trees of
     # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)

@@ -808,26 +808,6 @@ fn ttime() {
     }
 }
 
-/// `CoMPASS`'s calibration, which the file does not describe: its bytes, as
-/// the file holds them (`streamer/known.rs`).
-#[test]
-fn compass_calibration() {
-    let Some(path) = find("uproot-issue-861.root") else {
-        return;
-    };
-    let file = File::open(path, corpus_options()).expect("open");
-    let c = file.get_dyn("Energy/Calibration_0").expect("a calibration");
-    assert_eq!((c.class(), c.version()), ("CalibrationCoefficient", 5));
-    let coefficients = c
-        .get("coefficients")
-        .and_then(Value::as_array)
-        .expect("coefficients")
-        .to_f64_vec();
-    assert_eq!(coefficients, [0.66093, 0.17152, 3.6e-8]);
-    assert_eq!(text(&c, "unit"), "keV");
-    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
-}
-
 /// MGDO's events, as LEGEND's reader reads them (`LegendUpROOTIO.jl`): each
 /// event's energy is its channels', and its digitizer's time stamp the
 /// whole seconds of its time; the samples are those of the bytes. The run,

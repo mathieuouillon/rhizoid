@@ -85,7 +85,7 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 - `custom_streamers.rs`: classes whose hand-written streamers the file does not
   describe, read by the built-in decoders and by a reader's own; with the corpus, the
   classes of KM3NeT, RooFit, STAR, nEXO and JUNO, against what uproot reads of them, and
-  MGDO's events and CoMPASS's calibration, against their bytes.
+  MGDO's events, against their bytes.
 - `geometry.rs`: geometries (`TGeoManager`), objects that point to one another, from
   ROOT and, with the corpus, nEXO's and EDepSim's.
 - `referenced.rs`: split objects a `TRef` refers to, whose `fBits` carries a process ID.

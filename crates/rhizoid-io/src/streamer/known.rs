@@ -2,9 +2,7 @@
 //! hand-written streamers write what the file's descriptions do not say,
 //! or that files do not describe, each as its own source documents it, at
 //! the versions it documents; or, where no source is public, as an
-//! experiment's own reader reads it (MGDO's), or as the bytes of every
-//! object of it in the test corpus are laid out (`CoMPASS`'s), at the
-//! versions seen.
+//! experiment's own reader reads it (MGDO's), at the versions seen.
 
 use std::sync::Arc;
 
@@ -42,7 +40,6 @@ pub(super) fn decoders() -> Decoders {
         // Its streamer writes no version.
         .register("nEXO::SmartRef", smart_ref)
         .register("JM::SmartRef", smart_ref)
-        .register_versions("CalibrationCoefficient", 5..=5, calibration_coefficient)
         // Every version: they refuse those they do not know, which the
         // descriptions would misread.
         .register("MGTEvent", mgt_event)
@@ -935,32 +932,6 @@ fn smart_ref(r: &mut ObjectReader<'_>) -> Result<Value> {
     // Its own members: `with` would set a referenced base's `fPID` instead.
     o.push_member("fPID", Value::U16(pid));
     o.push_member("m_entry", Value::I64(entry));
-    Ok(object(o))
-}
-
-// ---- CAEN's CoMPASS -------------------------------------------------------------
-//
-// CoMPASS, CAEN's acquisition program, writes a `CalibrationCoefficient`
-// (`Energy/Calibration_0`) in a file of histograms, and no description of
-// it; its source is not public. Read as the bytes of the one in scikit-hep-testdata's
-// `uproot-issue-861.root` are laid out, the whole of them: rootcling's
-// streamer of a class derived from `TObject`.
-
-/// `CalibrationCoefficient`, version 5: a header; its `TObject`; three
-/// `double`s; a `TString`. rhizoid names the `double`s `coefficients` (an
-/// array of three, in the order written) and the string `unit`: the
-/// class's own names are not known. In the corpus they are 0.66093,
-/// 0.17152 and 3.6e-08, and `keV`: the constant, linear and quadratic
-/// terms of a calibration of ADC channels to energy, to all appearances.
-fn calibration_coefficient(r: &mut ObjectReader<'_>) -> Result<Value> {
-    let h = r.read_header()?;
-    let tobject = r.read_object("TObject")?;
-    let coefficients = r.read_array("double", 3)?;
-    let unit = r.read_string()?;
-    r.finish(h)?;
-    let mut o = named(r, h.version).with_base(tobject);
-    o.push_member("coefficients", coefficients);
-    o.push_member("unit", Value::String(unit));
     Ok(object(o))
 }
 

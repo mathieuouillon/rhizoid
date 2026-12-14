@@ -11,9 +11,6 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
-- A built-in decoder of CoMPASS's `CalibrationCoefficient` (version 5),
-  which was kept as its bytes. Its source is not public: `coefficients`
-  (three `double`s, in the order written) and `unit` are rhizoid's names.
 
 ## 2.0.0 — 2026-12-11
 

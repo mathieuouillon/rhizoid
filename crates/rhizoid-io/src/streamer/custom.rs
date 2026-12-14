@@ -235,10 +235,9 @@ impl Decoders {
 
     /// The decoders built in: those of ROOT's classes the file does not
     /// describe as they are written, and of experiments' classes whose
-    /// layouts their own sources or readers document, or, for `CoMPASS`'s
-    /// `CalibrationCoefficient`, the bytes of the files; and of STAR's
-    /// tables, ROOT 5's `TTable`s, by their names (`St_<struct>`) where the
-    /// file does not describe them. Every file is read with them.
+    /// layouts their own sources or readers document; and of STAR's tables,
+    /// ROOT 5's `TTable`s, by their names (`St_<struct>`) where the file does
+    /// not describe them. Every file is read with them.
     pub fn builtin() -> &'static Self {
         static SET: OnceLock<Decoders> = OnceLock::new();
         SET.get_or_init(super::known::decoders)
@@ -1073,37 +1072,7 @@ mod tests {
         );
     }
 
-    // ---- CoMPASS and MGDO ----------------------------------------------------
-
-    /// `CoMPASS`'s `CalibrationCoefficient`, as `uproot-issue-861.root` holds
-    /// it; other versions are kept as bytes.
-    #[test]
-    fn compass_calibration() {
-        let tobject = [0, 1, 0, 0, 0, 0, 2, 0, 0, 0];
-        let body = be(&[
-            &tobject,
-            &0.66093_f64.to_be_bytes(),
-            &0.17152_f64.to_be_bytes(),
-            &3.6e-8_f64.to_be_bytes(),
-            &tstring("keV"),
-        ]);
-        let c = builtin_read(&none(), &framed(5, &body), "CalibrationCoefficient");
-        assert_eq!(c.version(), 5);
-        let coefficients = c.get("coefficients").and_then(Value::as_array);
-        assert_eq!(
-            coefficients.map(Scalars::to_f64_vec),
-            Some(vec![0.66093, 0.17152, 3.6e-8])
-        );
-        assert_eq!(c.get("unit"), Some(&Value::String("keV".to_owned())));
-        let (v, _, _) = read(
-            &Decoders::new(),
-            &none(),
-            OnMismatch::Fail,
-            &framed(4, &body),
-            "CalibrationCoefficient",
-        );
-        assert!(v.is_err(), "{v:?}");
-    }
+    // ---- MGDO ----------------------------------------------------------------
 
     /// `MGTDataObject` as MGDO's files describe it: a `TNamed`.
     fn mgdo_set() -> StreamerSet {

@@ -252,11 +252,9 @@ and `MGTVDigitizerData` (1), as LEGEND's own reader reads them: the trees
 of `MGTEvent`s read, with their waveforms' samples decoded into `fData`.
 Another version of these four is an `Unsupported` error. `tail` is rhizoid's
 name for the byte that ends an `MGTClonesArray`, whose meaning is not known.
-CAEN's CoMPASS writes a `CalibrationCoefficient` (version 5) whose source
-is not public: it reads as its bytes are laid out, a `TObject`, three
-`double`s and a `TString`, which rhizoid names `coefficients` and `unit`.
-MGDO's `MGTRun` has no decoder: its layout is not known well enough, and it
-is kept as its bytes. `THashTable`, `TOrdCollection` and
+MGDO's `MGTRun` and the `CalibrationCoefficient` of CAEN's CoMPASS have no
+decoder: their layouts are not documented, and they are kept as their
+bytes. `THashTable`, `TOrdCollection` and
 `TSortedList` read as the collections they stream as. `TDatime`, `TBits` and
 `TMatrixTSym` are read by rhizoid's own decoding, not by `Decoders`: no
 decoder is needed for them.
