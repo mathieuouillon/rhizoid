@@ -169,19 +169,20 @@ exclude_re = [
     # search from the `]` it skips finds the same `[`, the byte at the end
     # is 0 (not an `e`, a digit or a `]`, a name to `token`, which cuts at
     # the end), and the bytes at a name's own start are not brackets.
-    "replace (\\|\\| with &&|< with (<=|==)) in Text::sub",
+    "replace \\|\\| with && in Text::sub",
+    "formula\\.rs:\\d+:52: replace < with (<=|==) in Text::sub",
     "replace (\\|\\| with &&|< with <=) in Text::replace_all",
     "replace < with <= in Text::token",
     "formula\\.rs:\\d+:30: replace \\+ with \\* in check_brackets",
     "replace (> with >=|< with <=) in Text::is_scientific",
     "formula\\.rs:\\d+:31: replace - with (\\+|/) in Text::is_scientific",
-    "replace (\\|\\| with &&|\\+ with (\\*|-)|< with <=) in Text::is_a_parameter_name",
+    "replace (\\|\\| with &&|\\+ with (\\*|-)) in Text::is_a_parameter_name",
+    "formula\\.rs:\\d+:17: replace < with <= in Text::is_a_parameter_name",
     "formula\\.rs:\\d+:(42: replace - with (\\+|/)|25: replace - with /) in Text::is_a_parameter_name",
     "formula\\.rs:\\d+:25: replace - with (\\+|/) in pol_variable",
-    # The digits of a degree or a number read past their end: `atoi` stops
-    # at the first byte that is not one, and a `)` is not a comma.
+    # The byte at the end of the text is 0, not a digit of a degree nor the
+    # `n` of a shortcut; and the `)` after the arguments is not a comma.
     "formula\\.rs:\\d+:27: replace < with <= in Steps::pol_n",
-    "formula\\.rs:\\d+:(49: replace - with \\+|55: replace - with (\\+|/)) in Steps::pol_n",
     "formula\\.rs:\\d+:59: replace - with / in Steps::pol_n",
     "formula\\.rs:\\d+:25: replace < with <= in Steps::parametrized",
     # The bounds on the turns of `polN` and of the other shortcuts, which no
@@ -198,4 +199,14 @@ exclude_re = [
     # (`x^(`, which the proptest makes) they loop for ever, a timeout,
     # where a test catches the wrong result.
     "formula\\.rs:\\d+:30: replace && with \\|\\| in exponentiation",
+    # The ends of the scans after a `^`: the byte at the end of the text is 0,
+    # not an operator nor a parenthesis, and the power is cut there.
+    "formula\\.rs:\\d+:2[45]: replace < with <= in exponentiation",
+    # What only a formula that is none tells apart (`)x)^2`, `x^(1`, `2^^^3`,
+    # `gaus)`). ROOT crashes on these, loops or does not compile them, so no
+    # test says what they become: they are to be refused (ROADMAP.md).
+    "formula\\.rs:\\d+:38: replace (> with >=|< with <=) in exponentiation",
+    "formula\\.rs:\\d+:18: replace - with / in exponentiation",
+    "formula\\.rs:\\d+:29: replace == with != in exponentiation",
+    "formula\\.rs:\\d+:71: replace \\+ with \\* in Steps::parametrized",
 ]

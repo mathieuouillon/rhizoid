@@ -1004,7 +1004,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
         if temp >= f.len() {
             return Err("ends with `^`: give the power".into());
         }
-        if f.at(temp) == b'(' {
+        let end = if f.at(temp) == b'(' {
             let mut depth = 1;
             temp += 1;
             while depth != 0 && temp < f.len() {
@@ -1016,7 +1016,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                 }
                 temp += 1;
             }
-            temp -= 1;
+            temp - 1
         } else {
             if matches!(f.at(temp), b'-' | b'+') {
                 temp += 1;
@@ -1024,7 +1024,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
             let mut depth = 0;
             while temp < f.len() && (depth > 0 || !is_operator(f.at(temp))) {
                 temp += 1;
-                if temp >= 2 && f.is_scientific(temp) {
+                if f.is_scientific(temp) {
                     temp += 2;
                 }
                 if temp < f.len() && f.at(temp) == b'(' {
@@ -1038,8 +1038,9 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
                     }
                 }
             }
-        }
-        let right = f.sub(caret + 1, (temp - 1) - caret);
+            temp
+        };
+        let right = f.sub(caret + 1, (end - 1) - caret);
         let pattern_len = left.len() + 1 + right.len();
         let (l, r) = (
             String::from_utf8_lossy(&left),
@@ -1400,6 +1401,11 @@ mod tests {
         assert!(alone(&text("2*xgaus"), 2, 5));
         assert!(!alone(&text("axgaus"), 1, 5));
         assert!(!alone(&text("xgausa"), 0, 5));
+        // Each one is checked, not the first only.
+        assert_eq!(
+            parse("xgaus+axgaus", 3),
+            Err(cannot_expand("axgaus", "gaus"))
+        );
     }
 
     #[test]
@@ -1431,21 +1437,19 @@ mod tests {
         // The power ends at an operator, also one after a number's digits.
         assert_eq!(stored("x^12-3", 0), "pow(x,12)-3");
         assert_eq!(stored("x^1e-3*x", 0), "pow(x,1e-3)*x");
-    }
-
-    #[test]
-    fn unbalanced_powers_are_rewritten_as_root_rewrites_them() {
-        // ROOT's scan back over parentheses stops at the first byte, and
-        // its rewriting goes on while there are `^` to take out: a `^`
-        // with nothing before it to raise is left, after one turn.
-        assert_eq!(stored(")x)^2", 0), "TMath::Sq()x))");
-        assert_eq!(stored(")^2", 0), ")^2");
-        assert_eq!(stored("2^^^3", 0), "pow(2,pow(pow(,,3)))");
+        assert_eq!(stored("x*x^1e-3*x+1", 0), "x*pow(x,1e-3)*x+1");
+        // But not at its sign, nor inside the parentheses it opens.
+        assert_eq!(stored("x^-2*x", 0), "pow(x,-2)*x");
+        assert_eq!(stored("x^((1+2)*x)*x", 0), "pow(x,((1+2)*x))*x");
+        assert_eq!(stored("x^sin(exp(x)+1)*x", 0), "pow(x,sin(exp(x)+1))*x");
     }
 
     #[test]
     fn polynomials_are_found_where_root_finds_them() {
         assert_eq!(stored("pol*x", 1), "[p0]*x");
+        // The sign after a `pol` without a degree is not its degree's.
+        assert_eq!(stored("pol+1", 1), "[p0]+1");
+        assert_eq!(stored("2*pol+1", 1), "2*[p0]+1");
         assert_eq!(parse("pol10", 11).map(|f| f.number), Ok(310));
         assert_eq!(stored("pol1(12)", 14), "([p12]+[p13]*x)");
         assert_eq!(stored("max(pol1(0),x)", 2), "max(([p0]+[p1]*x),x)");
@@ -1453,18 +1457,17 @@ mod tests {
         for expression in ["pol1*f(x,0)", "pol1*f(x,)"] {
             assert_eq!(parse(expression, 2), Err(cannot_expand("pol1", "pol")));
         }
+        // A parenthesis never closed holds no number.
+        assert_eq!(parse("pol1(12", 2), Err(cannot_expand("pol1", "pol")));
     }
 
     #[test]
     fn shortcuts_are_numbered_by_name_and_dimension() {
+        // Only the numbers: ROOT also names the parameters of these two
+        // (`Constant`, `MeanX`, `SigmaX`, …), which rhizoid leaves `p0`,
+        // `p1`, … (ROADMAP.md).
         assert_eq!(parse("bigaus[x,x]", 6).map(|f| f.number), Ok(112));
         assert_eq!(parse("gaus[x,x]", 5).map(|f| f.number), Ok(110));
-        // ROOT counts a shortcut alone with one byte after it.
-        let after = parse("gaus)", 3).expect("gaus)");
-        assert_eq!(
-            (after.number, after.names.as_slice()),
-            (100, &["Constant", "Mean", "Sigma"].map(String::from)[..])
-        );
         // A dimension the shortcut does not have.
         assert_eq!(
             parse("breitwigner[x,x]", 3),
