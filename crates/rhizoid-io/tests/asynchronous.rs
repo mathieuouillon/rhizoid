@@ -366,6 +366,96 @@ fn a_column_is_one_request() {
     );
 }
 
+/// So does a part of one: of baskets without entry offsets
+/// (`kGenerateOffsetMap`), what counts their entries is read over the whole
+/// of each, though its own baskets end elsewhere.
+#[test]
+fn a_part_of_a_column_is_one_request() {
+    let mut read = 0;
+    for (name, tree) in [
+        ("root_odd_layout.root", "features"),
+        ("root_odd_objects.root", "pointers"),
+    ] {
+        let bytes = std::fs::read(data(name)).expect("read");
+        let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+        let sync = sync.tree(tree).expect("tree");
+        let source = Counted::new(bytes);
+        let stats = source.stats_handle();
+        let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+        let tree = block_on(file.tree(tree)).expect("tree");
+        for b in tree.readable_branches() {
+            let name = b.unique_name();
+            for first in 0..b.len() {
+                let part = first..b.len().min(first + 3);
+                let before = stats().calls;
+                let column = block_on(tree.read(name, part.clone())).expect("read");
+                let calls = stats().calls - before;
+                assert!(calls <= 1, "{name} {part:?} took {calls} requests");
+                let wanted = sync.read(name, part).expect("read");
+                assert_eq!(format!("{column:?}"), format!("{wanted:?}"), "{name}");
+                read += calls;
+            }
+        }
+    }
+    assert!(read > 100, "{read} requests");
+}
+
+/// Typed rows of objects that split branches make: a batch is one request,
+/// and one taken with `next_cluster` decodes without another.
+#[test]
+fn rows_of_objects_are_one_request_a_batch() {
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "Hit", rename_all = "root")]
+    struct Hit {
+        id: i32,
+        e: [f32; 3],
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    #[root(class = "UserEvent", rename_all = "root")]
+    struct UserEvent {
+        run: i32,
+        pt: Vec<f32>,
+        hit: Hit,
+    }
+    #[derive(Root, Clone, Debug, PartialEq)]
+    struct Row {
+        #[root(rename = "event.")]
+        event: UserEvent,
+        hits: Vec<Hit>,
+    }
+    let bytes = std::fs::read(data("root_user_tree.root")).expect("read");
+    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let sync = sync.tree("t").expect("tree");
+    let source = Counted::new(bytes);
+    let stats = source.stats_handle();
+    let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+    let tree = block_on(file.tree("t")).expect("tree");
+
+    let before = stats().calls;
+    let mut stream = tree.rows::<Row>().expect("rows");
+    let mut rows = 0;
+    for wanted in sync.rows::<Row>().expect("rows") {
+        let row = next(&mut stream).expect("a row").expect("read");
+        assert_eq!(row, wanted.expect("read"));
+        rows += 1;
+    }
+    assert!(next(&mut stream).is_none());
+    assert_eq!((rows, stats().calls - before), (5, 1));
+
+    let size = BatchSize::entries(2);
+    let wanted = sync.reader().with_row::<Row>().batch_size(size);
+    let batches = tree.reader().with_row::<Row>().batch_size(size);
+    let mut batches = batches.build().expect("reader");
+    for (i, wanted) in wanted.build().expect("reader").enumerate() {
+        let before = stats().calls;
+        let batch = block_on(batches.next_cluster()).expect("fetch");
+        let batch = batch.expect("a batch").decode().expect("decoded");
+        assert_eq!(format!("{batch:?}"), format!("{:?}", wanted.expect("read")));
+        assert_eq!(stats().calls - before, 1, "batch {i}");
+    }
+    assert!(block_on(batches.next_cluster()).expect("fetch").is_none());
+}
+
 /// Streams give the sync reader's batches, and so do the cluster readers.
 #[test]
 fn streams_match_the_sync_reader() {

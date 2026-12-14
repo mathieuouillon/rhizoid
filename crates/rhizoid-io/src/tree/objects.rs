@@ -179,8 +179,14 @@ impl Tree {
     ) -> Result<Column> {
         let b = self.objects_branch(name)?;
         let column = self.file.streamer_set().and_then(|set| match &b.element {
-            Some(e) if matches!(e.kind, 3 | 4) => self.collection(b, runs, &set),
-            Some(_) if b.is_group() => self.assemble(b, runs, &set),
+            Some(_) if b.is_collection() || b.is_group() => {
+                self.check_whole(b, runs, &set)?;
+                if b.is_collection() {
+                    self.collection(b, runs, &set)
+                } else {
+                    self.assemble(b, runs, &set)
+                }
+            }
             // Any other branch as it reads (as values, within the file's
             // limits as the others).
             _ => self.read_runs(b, runs),
@@ -259,6 +265,37 @@ impl Tree {
             .ok_or_else(|| Error::unsupported(format!("no member {} in {}", e.id, e.class_name)))
     }
 
+    /// Refuses what cannot be read whole of a split object, a split
+    /// collection or a `TBranchSTL`, as its description says: before any of
+    /// its members is read, or planned to be.
+    pub(super) fn check_whole(
+        &self,
+        b: &Branch,
+        runs: &[Range<u64>],
+        set: &StreamerSet,
+    ) -> Result<()> {
+        // Those left out are not read, whatever they are.
+        for c in b.branches.iter().filter(|c| !switched_off(self, c, runs)) {
+            if b.class == "TBranchSTL" {
+                self.check_whole(c, runs, set)?;
+                continue;
+            }
+            if b.is_collection() && !c.branches.is_empty() {
+                return Err(Error::unsupported(format!(
+                    "`{}`: collections of objects with split members cannot be read whole yet",
+                    b.name
+                )));
+            }
+            Self::member(c, set)?;
+            if c.is_collection() || c.is_group() {
+                self.check_whole(c, runs, set)?;
+            } else if !(c.holds_no_entries() && runs.is_empty()) {
+                c.interpretation()?;
+            }
+        }
+        Ok(())
+    }
+
     /// The records of a split object branch (or of a node of one).
     fn assemble(&self, b: &Branch, runs: &[Range<u64>], set: &StreamerSet) -> Result<Column> {
         let n = usize::try_from(runs.iter().map(|r| r.end - r.start).sum::<u64>())
@@ -276,7 +313,7 @@ impl Tree {
             }
             let (name, code) = Self::member(c, set)?;
             // A split collection in the object: its elements, not their count.
-            if c.element.as_ref().is_some_and(|e| matches!(e.kind, 3 | 4)) {
+            if c.is_collection() {
                 fields.push((name, self.collection(c, runs, set)?));
                 continue;
             }
@@ -315,7 +352,8 @@ impl Tree {
         Ok(())
     }
 
-    /// The lists of records of a split collection.
+    /// The lists of records of a split collection, one that
+    /// [`check_whole`](Self::check_whole) lets be read.
     fn collection(&self, b: &Branch, runs: &[Range<u64>], set: &StreamerSet) -> Result<Column> {
         let e = b
             .element
@@ -344,12 +382,6 @@ impl Tree {
             if switched_off(self, c, runs) {
                 off.push(c.name.as_str());
                 continue;
-            }
-            if !c.branches.is_empty() {
-                return Err(Error::unsupported(format!(
-                    "`{}`: collections of objects with split members cannot be read whole yet",
-                    b.name
-                )));
             }
             let ce = c
                 .element
@@ -414,10 +446,11 @@ impl Tree {
     /// object is in (before which it reads as empty); the branch's own
     /// entries say which holds each pointer, from 1, or 0 for a null one.
     pub(super) fn read_stl(&self, b: &Branch, runs: &[Range<u64>]) -> Result<Column> {
+        let set = self.file.streamer_set()?;
+        self.check_whole(b, runs, &set)?;
         let Column::Objects(indices) = self.read_as(b, runs, None)? else {
             return Err(Error::malformed(format!("`{}`: no indices", b.name)));
         };
-        let set = self.file.streamer_set()?;
         let budget = budget_of(self.file.read_budget());
         let malformed = |what: &str| Error::malformed(format!("`{}`: {what}", b.name));
         // Each class's objects, entry by entry.
@@ -694,6 +727,89 @@ mod tests {
         let nine = left_out_message("o", 98, &names).expect("nine");
         assert!(nine.starts_with("`o`: 9 members hold"), "{nine}");
         assert!(nine.ends_with("m6, m7, …"), "{nine}");
+    }
+
+    /// What cannot be read whole is refused before anything is read, and
+    /// its plan is of nothing; a member left out refuses nothing.
+    #[test]
+    fn refused_objects_are_not_planned() {
+        let first = core::slice::from_ref(&(0..1));
+        let plan = |tree: &Tree, name: &str| {
+            let b = tree.find_branch(name).expect(name);
+            let error = tree.read_objects(name, false, first).err();
+            (tree.plan(b, true, first).len(), error)
+        };
+        let whole = reshaped("root_user_tree", "t", |_| ());
+        for name in ["hits", "event."] {
+            let (planned, error) = plan(&whole, name);
+            assert!(planned > 1 && error.is_none(), "{name}: {error:?}");
+        }
+        let change = |name: &str, change: &dyn Fn(&mut Branch)| {
+            reshaped("root_user_tree", "t", |branches| {
+                change(top(branches, name));
+            })
+        };
+        let split = |b: &mut Branch| {
+            let sub = b.branches[0].clone();
+            b.branches[1].branches.push(sub);
+        };
+        let of_none = |b: &mut Branch| b.branches[1].element = None;
+        let unread = |b: &mut Branch| {
+            let c = b.branches.last_mut().expect("a member");
+            let mut c: &mut Branch = c;
+            while !c.branches.is_empty() {
+                c = c.branches.last_mut().expect("a member");
+            }
+            c.interpretation = Err(super::super::Unread::Why("of no kind".to_owned()));
+        };
+        for (tree, name, why) in [
+            (
+                change("hits", &split),
+                "hits",
+                "split members cannot be read whole",
+            ),
+            (change("hits", &of_none), "hits", "not a split branch"),
+            (change("event.", &of_none), "event.", "not a split branch"),
+            (change("hits", &unread), "hits", "of no kind"),
+            (change("event.", &unread), "event.", "of no kind"),
+        ] {
+            let before = tree.read_stats().requests;
+            let (planned, error) = plan(&tree, name);
+            let error = error.expect("refused").to_string();
+            assert!(error.contains(why), "{name}: {error}");
+            assert_eq!(planned, 0, "{name}: {why}");
+            assert_eq!(tree.read_stats().requests, before, "{name}: {why}");
+        }
+        let left_out = change("hits", &|b| {
+            split(b);
+            b.branches[1].entries = 0;
+            b.branches[1].baskets.clear();
+        });
+        let (planned, error) = plan(&left_out, "hits");
+        assert!(planned > 1 && error.is_none(), "{error:?}");
+        // Through the collections of pointers, each of a class.
+        let of_pointers = |change: &dyn Fn(&mut Branch)| {
+            reshaped("root_unread", "old_styles", |branches| {
+                change(top(branches, "pointers"));
+            })
+        };
+        let read = |tree: &Tree| {
+            let b = tree.find_branch("pointers").expect("pointers");
+            let all = 0..tree.len();
+            (
+                tree.plan(b, false, core::slice::from_ref(&all)).len(),
+                tree.read("pointers", ..),
+            )
+        };
+        let (planned, column) = read(&of_pointers(&|_| ()));
+        assert!(planned > 1 && column.is_ok(), "{column:?}");
+        let (planned, column) = read(&of_pointers(&|b| split(&mut b.branches[0])));
+        assert_eq!(planned, 0);
+        let error = column.expect_err("split members").to_string();
+        assert!(
+            error.contains("split members cannot be read whole"),
+            "{error}"
+        );
     }
 
     /// A member's column holds nothing only when no entry has a value of it.

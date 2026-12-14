@@ -19,11 +19,19 @@ All notable changes, per release.
   (`TBranchSTL`), the objects of a split collection as values, and a leaf
   list that another branch counts take one request, as the other columns
   do: each branch they are made of was fetched on its own, 17 requests for
-  an object of 31 members.
+  an object of 31 members. A batch of them taken with `next_cluster` is
+  decoded: that failed, saying that its plan had not fetched the bytes. So
+  does a part of an array whose baskets have no entry offsets
+  (`kGenerateOffsetMap`), and an object that cannot be read whole is
+  refused before any of its members is fetched.
+- An array that a damaged tree says is counted by itself, or by an array
+  that it counts, is an error that names the branch: reading it overflowed
+  the stack.
 - `StreamerInfo::compute_checksum` gives the checksum ROOT does for members
   described by ROOT's names of C++ types (`Int_t`, hashed as `int`), and by
   `long long` outside a collection (hashed as `Long64_t`); and takes the
-  checksum of a base that it is not given from the description.
+  checksum of a base that it is not given from the description. A
+  `const int` member is not hashed as an enum, and an array of enums is.
 - A `gsidcap://` door that closes the connection during the TLS 1.3
   handshake, before the client has shown its proxy, is tried again: the
   login stopped, saying that the door refused the proxy, when the door had
