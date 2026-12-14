@@ -51,9 +51,18 @@ second way to do something. What rhizoid supports today is in
    not read one on Linux (see the compatibility page). Which versions and
    platforms do is to be checked before this is planned.
 
+9. **Merging classes with 64-bit members written on Linux and on macOS.**
+   ROOT describes a `std::uint64_t` member as `unsigned long` on Linux and
+   `unsigned long long` on macOS (`std::int64_t` likewise), so one class has
+   two checksums at one version, and `merge` and `copy_from` refuse the second
+   file ("described otherwise here already") though the bytes are the same.
+   `ROOT::RNTuple`, the anchor of every `RNTuple`, is taken already. For
+   other classes, which description objects find (by version, or by the
+   checksum they say) must be checked with ROOT on both.
+
 ## Reading: classes the file does not describe
 
-9. **Decoders for the classes of the test corpus that do not read.**
+10. **Decoders for the classes of the test corpus that do not read.**
    Until then they are kept as their bytes, with a diagnostic (the
    branch of `MGTEvent`s is refused); ROOT cannot read them without the
    experiment's library either.
@@ -66,13 +75,13 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-10. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
+11. **The mutants that survive**, about 270 on 2026-12-09: 101 in the
    formula parser, 27 in the X.509 code, 23 in `compact`, 21 in dcap's
    GSI and 15 in `merge`.
 
 ## A viewer
 
-11. **A GUI to explore ROOT files and look at what they hold**, in its own
+12. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and

@@ -473,8 +473,8 @@ fn root_reads_our_ntuple_as_its_own() {
     }
 }
 
-/// An empty `RNTuple`, long strings, and a tree in the same file: ROOT
-/// reads them all.
+/// An empty `RNTuple`, which has no cluster group, long strings, and a tree
+/// in the same file: ROOT reads them all, the empty one with its fields.
 #[test]
 fn root_reads_edge_cases() {
     let Some(root) = std::env::var("RHIZOID_ROOT").ok() else {
@@ -519,6 +519,12 @@ void root_edge(const char *p) {
   auto v = s->GetView<std::string>("s");
   auto f = TFile::Open(p);
   auto t = f->Get<TTree>("tree");
+  const auto &d = e->GetDescriptor();
+  printf("FIELDS");
+  for (const auto &field : d.GetTopLevelFields())
+    printf(" %s:%s", field.GetFieldName().c_str(), field.GetTypeName().c_str());
+  printf(" CLUSTERS %llu GROUPS %llu\n", (unsigned long long)d.GetNClusters(),
+         (unsigned long long)d.GetNClusterGroups());
   printf("EMPTY %llu STRINGS %llu %zu %zu TREE %lld\n", (unsigned long long)e->GetNEntries(),
          (unsigned long long)s->GetNEntries(), v(0).size(), v(1).size(), t->GetEntries());
 }
@@ -537,10 +543,12 @@ void root_edge(const char *p) {
         !stderr.contains("Error") && !stderr.contains("Warning"),
         "{stderr}"
     );
-    assert!(
-        stdout.contains("EMPTY 0 STRINGS 2 300 0 TREE 1"),
-        "{stdout}{stderr}"
-    );
+    for want in [
+        "FIELDS x:float CLUSTERS 0 GROUPS 0\n",
+        "EMPTY 0 STRINGS 2 300 0 TREE 1",
+    ] {
+        assert!(stdout.contains(want), "{stdout}{stderr}");
+    }
 }
 
 /// Many clusters and pages, and parallel compression with `rayon`: ROOT

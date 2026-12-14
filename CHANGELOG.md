@@ -25,8 +25,18 @@ All notable changes, per release.
 
 ### Fixed
 
-- An RNTuple field flagged repetitive with no item, which format 1.1.0.2
-  forbids, is refused, naming the field, instead of read as its item.
+- An RNTuple field of an array or a bitset of no item (`std::array<T, 0>`,
+  `std::bitset<0>`), which ROOT before 6.42 and rhizoid 2.0.0 wrote and
+  format 1.1.0.2 forbids, is refused, naming the field, instead of read as
+  its item. The fields after one, in a record inside a collection, read in
+  every cluster: those after the first said "offsets go backwards".
+- `merge`, and an update that adds entries to an `RNTuple`, leave out the
+  cluster groups of no cluster that rhizoid 2.0.0 and the `hadd` of ROOT
+  before 6.42 wrote for no entry, which format 1.1.0.1 forbids.
+- `merge` and `copy_from` take `RNTuple`s of ROOT on macOS and on Linux, or of
+  rhizoid, together. ROOT describes the anchor's 64-bit members as `unsigned
+  long long` on the one and `unsigned long` on the other, which was refused
+  as another class layout.
 
 ## 2.0.0 — 2026-12-11
 

@@ -1377,7 +1377,7 @@ impl WritableFile {
             }
             let mut ours = self
                 .described(old.as_ref(), info)
-                .filter(|i| i.checksum() != info.checksum())
+                .filter(|i| i.checksum() != info.checksum() && !is_same_anchor(i, info))
                 .peekable();
             if ours.peek().is_none() {
                 continue;
@@ -2058,6 +2058,14 @@ fn empty_tlist() -> Result<Vec<u8>> {
         Ok(())
     })?;
     Ok(w.into_inner())
+}
+
+/// Whether two descriptions are of the `RNTuple` anchor, `ROOT::RNTuple`, and
+/// of the same bytes. ROOT names its 64-bit members `unsigned long` on Linux
+/// and `unsigned long long` on macOS, so the checksums differ where the
+/// anchors do not.
+fn is_same_anchor(a: &StreamerInfo, b: &StreamerInfo) -> bool {
+    a.class_name() == "ROOT::RNTuple" && a.is_same_version(b) && a.is_laid_out_as(b, &|_| true)
 }
 
 /// Whether two descriptions are of one version of a class, to the

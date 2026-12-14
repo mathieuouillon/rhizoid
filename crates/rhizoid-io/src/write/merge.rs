@@ -878,6 +878,12 @@ fn append_clusters(
         let skip = shift.map(|(column, ..)| column);
         let (mut list, clusters) =
             mover.page_list(out, at, (group.page_list, read.checksum), skip, all.max_key)?;
+        // A group of no cluster, as rhizoid 2.0.0 and the `hadd` of ROOT
+        // before 6.42 wrote for no entry, holds nothing, and format 1.1.0.1
+        // forbids it.
+        if clusters.is_empty() && group.num_clusters == 0 {
+            continue;
+        }
         // The header it belongs to, then each cluster's first entry and
         // each column's first element.
         super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
@@ -1377,13 +1383,24 @@ impl WritableFile {
     }
 
     /// Takes the class descriptions of a file whose records are copied.
-    /// One of a class this file has at the same version must be the same.
+    /// One of a class this file has at the same version must be the same,
+    /// but that of the `RNTuple` anchor (see [`is_same_anchor`]), which is
+    /// then not taken.
     pub(super) fn add_descriptions(
         &mut self,
         set: &Arc<crate::streamer::StreamerSet>,
     ) -> Result<()> {
         self.check_copied(set)?;
-        let infos: Vec<_> = set.iter().cloned().collect();
+        let old = self.old_infos()?;
+        let infos: Vec<_> = set
+            .iter()
+            .filter(|i| {
+                !self
+                    .described(old.as_ref(), i)
+                    .any(|ours| super::is_same_anchor(ours, i))
+            })
+            .cloned()
+            .collect();
         self.sources.push(Arc::clone(set));
         self.register_infos(&infos);
         Ok(())

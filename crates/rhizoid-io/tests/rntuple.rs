@@ -677,6 +677,58 @@ fn record_fields_added_later_read() {
     }
 }
 
+/// Arrays and bitsets of no item, as ROOT 6.40 wrote them
+/// (`tests/cross/root_ntuple_no_items.C`): ROOT reads them as empty, and
+/// rhizoid refuses them, naming the field, where they would read as their
+/// item. The fields beside them read, in both clusters, in a vector and in a
+/// variant too.
+#[test]
+fn fields_of_no_item_are_refused_by_name() {
+    let path = data("root_ntuple_no_items.root");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let nt = file.rntuple("t").expect("t");
+    assert_eq!((nt.len(), nt.clusters()), (4, &[0..2, 2..4][..]));
+    let why = |field: &str, class: &str| {
+        format!(
+            "field `{field}` of type `{class}` has no items, so there is nothing to read: ROOT \
+             before 6.42 wrote such fields, and RNTuple format 1.1.0.2 forbids them; read the \
+             other fields"
+        )
+    };
+    let array = why("a", "std::array<float,0>");
+    for (column, want) in [
+        ("a", &array),
+        ("b", &why("b", "std::bitset<0>")),
+        ("s.a", &array),
+        ("v._0.a", &array),
+        ("s", &array),
+        ("v", &array),
+        ("w", &array),
+    ] {
+        let e = nt.read(column, ..).expect_err(column);
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{column}: {e}");
+        assert!(e.to_string().starts_with(want.as_str()), "{column}: {e}");
+    }
+    for column in ["a", "b", "s.a"] {
+        let field = nt.find_field(column).expect(column);
+        assert!(field.field_type().is_err(), "{column}");
+    }
+    let ints = |column: &str| nt.column::<i32>(column).expect(column).read(..);
+    assert_eq!(ints("x").expect("x"), [0, 1, 2, 3]);
+    assert_eq!(ints("s.x").expect("s.x"), [100, 101, 102, 103]);
+    let items = nt.column::<Jagged<i32>>("v._0.x").expect("v._0.x");
+    let items = items.read(..).expect("v._0.x");
+    for (i, at) in (0..4).zip(0..) {
+        assert_eq!(items.get(at).expect("entry"), [10 * i, 10 * i + 1]);
+    }
+    // Of the variant's first alternative, whose record starts with the array.
+    let held = nt.column::<Jagged<i32>>("w._0.x").expect("w._0.x");
+    let held = held.read(..).expect("w._0.x");
+    for (i, at) in (0..4).zip(0..) {
+        assert_eq!(held.get(at).expect("entry"), [1000 + i]);
+    }
+}
+
 /// What ROOT shows of every entry of `RNTuple` `name` in the file at `path`
 /// (`RNTupleReader::Show`), checking page checksums; the macro is written
 /// in `dir`. `None` without `RHIZOID_ROOT`.

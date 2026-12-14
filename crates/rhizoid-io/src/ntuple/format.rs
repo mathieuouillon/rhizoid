@@ -430,6 +430,17 @@ pub(crate) struct FieldRecord {
     pub(crate) checksum: Option<u32>,
 }
 
+impl FieldRecord {
+    /// Whether it is an array or a bitset of no item, which format 1.1.0.2
+    /// forbids. ROOT before 6.42 and rhizoid 2.0.0 stored one without the
+    /// repetitive flag: only its type's name says that it is no scalar and
+    /// no wrapper of its sub-field.
+    pub(crate) fn has_no_item(&self) -> bool {
+        let named = |class: &str| self.role == LEAF && self.type_name.starts_with(class);
+        self.repetition == 0 && (self.repetitive || named("std::array<") || named("std::bitset<"))
+    }
+}
+
 fn field_record(le: &mut Le<'_>) -> Result<FieldRecord> {
     le.u32()?; // field version
     let type_version = le.u32()?;
