@@ -235,7 +235,8 @@ impl Decoders {
 
     /// The decoders built in: those of ROOT's classes the file does not
     /// describe as they are written, and of experiments' classes whose
-    /// layouts their own sources or readers document; and of STAR's
+    /// layouts their own sources or readers document, or, for `CoMPASS`'s
+    /// `CalibrationCoefficient`, the bytes of the files; and of STAR's
     /// tables, ROOT 5's `TTable`s, by their names (`St_<struct>`) where the
     /// file does not describe them. Every file is read with them.
     pub fn builtin() -> &'static Self {
@@ -1070,6 +1071,212 @@ mod tests {
             v.expect_err("version 2").to_string(),
             "no description of class StIOEvent version 2 (in class StIOEvent)"
         );
+    }
+
+    // ---- CoMPASS and MGDO ----------------------------------------------------
+
+    /// `CoMPASS`'s `CalibrationCoefficient`, as `uproot-issue-861.root` holds
+    /// it; other versions are kept as bytes.
+    #[test]
+    fn compass_calibration() {
+        let tobject = [0, 1, 0, 0, 0, 0, 2, 0, 0, 0];
+        let body = be(&[
+            &tobject,
+            &0.66093_f64.to_be_bytes(),
+            &0.17152_f64.to_be_bytes(),
+            &3.6e-8_f64.to_be_bytes(),
+            &tstring("keV"),
+        ]);
+        let c = builtin_read(&none(), &framed(5, &body), "CalibrationCoefficient");
+        assert_eq!(c.version(), 5);
+        let coefficients = c.get("coefficients").and_then(Value::as_array);
+        assert_eq!(
+            coefficients.map(Scalars::to_f64_vec),
+            Some(vec![0.66093, 0.17152, 3.6e-8])
+        );
+        assert_eq!(c.get("unit"), Some(&Value::String("keV".to_owned())));
+        let (v, _, _) = read(
+            &Decoders::new(),
+            &none(),
+            OnMismatch::Fail,
+            &framed(4, &body),
+            "CalibrationCoefficient",
+        );
+        assert!(v.is_err(), "{v:?}");
+    }
+
+    /// `MGTDataObject` as MGDO's files describe it: a `TNamed`.
+    fn mgdo_set() -> StreamerSet {
+        StreamerSet::new(vec![StreamerInfo::new_class(
+            9,
+            "MGTDataObject",
+            2,
+            vec![StreamerElement::new_base("TNamed", 1, "")],
+            |_, _| None,
+        )])
+    }
+
+    /// An `MGTWaveform` of `samples`, encoded by `scheme`.
+    fn waveform(scheme: i32, samples: &[u8], n: u64) -> Vec<u8> {
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let named = framed(1, &be(&[&tobject, &[0, 0]]));
+        let data_object = framed(2, &named);
+        framed(
+            5,
+            &be(&[
+                &data_object,
+                &0.025_f64.to_be_bytes(),
+                &0.0_f64.to_be_bytes(),
+                &3_i32.to_be_bytes(),
+                &n.to_be_bytes(),
+                &scheme.to_be_bytes(),
+                samples,
+                &7_i32.to_be_bytes(),
+            ]),
+        )
+    }
+
+    /// MGDO's waveforms, of each encoding of their samples, in their
+    /// `MGTClonesArray`; as LEGEND's reader (`LegendUpROOTIO.jl`) reads
+    /// them.
+    #[test]
+    fn mgdo_waveforms() {
+        let set = mgdo_set();
+        let samples = |wf: &DynObject| {
+            wf.get("fData")
+                .and_then(Value::as_array)
+                .map(Scalars::to_f64_vec)
+        };
+        // 100, then +1, -2, +300: zigzag 200, 2, 3, 600 (two bytes).
+        let diff = waveform(3, &[0xc8, 0x01, 0x02, 0x03, 0xd8, 0x04], 4);
+        let wf = builtin_read(&set, &diff, "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![100.0, 101.0, 99.0, 399.0]));
+        assert_eq!(wf.get("fID").and_then(Value::as_i64), Some(7));
+        assert_eq!(wf.get("fSampFreq").and_then(Value::as_f64), Some(0.025));
+        let shorts = waveform(2, &[0xff, 0xfe, 0, 5], 2);
+        let wf = builtin_read(&set, &shorts, "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![-2.0, 5.0]));
+        let unsigned = waveform(4, &[0xff, 0xfe], 1);
+        let wf = builtin_read(&set, &unsigned, "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![65534.0]));
+        let doubles = waveform(1, &1.5_f64.to_be_bytes(), 1);
+        let wf = builtin_read(&set, &doubles, "MGTWaveform");
+        assert_eq!(samples(&wf), Some(vec![1.5]));
+        // An unknown encoding, more samples than bytes, a varint past 32
+        // bits: errors, not values.
+        for bad in [
+            waveform(9, &[0], 1),
+            waveform(2, &[0, 1], 2),
+            waveform(3, &[0xff, 0xff, 0xff, 0xff, 0x7f], 1),
+        ] {
+            let (v, _, _) = read(
+                &Decoders::new(),
+                &set,
+                OnMismatch::Fail,
+                &bad,
+                "MGTWaveform",
+            );
+            assert!(v.is_err(), "{v:?}");
+        }
+        // TClonesArray: TObject, name, class, count, lower bound, items
+        // each behind a byte; then MGTClonesArray's own byte.
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let clones = framed(
+            4,
+            &be(&[
+                &tobject,
+                &tstring("MGTWaveforms"),
+                &tstring("MGTWaveform;5"),
+                &1_i32.to_be_bytes(),
+                &0_i32.to_be_bytes(),
+                &[1],
+                &doubles,
+            ]),
+        );
+        let array = builtin_read(&set, &framed(2, &be(&[&clones, &[1]])), "MGTClonesArray");
+        assert_eq!(array.get("tail").and_then(Value::as_i64), Some(1));
+        let items = array
+            .get("fObjects")
+            .and_then(Value::as_list)
+            .expect("items");
+        let wf = items[0].as_object().expect("a waveform");
+        assert_eq!(samples(wf), Some(vec![1.5]));
+    }
+
+    /// An `MGTEvent` of no waveforms, its `fActiveID` written as MGDO's
+    /// streamer writes it; and an `MGTVDigitizerData`, its
+    /// `MGVDigitizerData` without a header.
+    #[test]
+    fn mgdo_event_and_digitizer_data() {
+        let set = mgdo_set();
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let data_object = framed(2, &framed(1, &be(&[&tobject, &[0, 0]])));
+        let active = counted(&be(&[
+            &[0xff; 4],
+            b"vector<bool>\0",
+            &3_i32.to_be_bytes(),
+            &[1, 0, 1],
+        ]));
+        let event = framed(
+            9,
+            &be(&[
+                &data_object,
+                &1_i32.to_be_bytes(),
+                &2.5_f64.to_be_bytes(),
+                &7.0_f64.to_be_bytes(),
+                &[0; 8],
+                &active,
+                &[1],
+                &[0; 4],
+                &42_i32.to_be_bytes(),
+            ]),
+        );
+        let e = builtin_read(&set, &event, "MGTEvent");
+        assert_eq!(e.get("fETotal").and_then(Value::as_f64), Some(2.5));
+        assert_eq!(e.get("fWaveforms"), Some(&Value::Null));
+        assert_eq!(
+            e.get("fActiveID"),
+            Some(&Value::Array(Scalars::Bool(vec![true, false, true])))
+        );
+        assert_eq!(e.get("fUseAuxWaveformArray"), Some(&Value::Bool(true)));
+        assert_eq!(e.get("fEventNumber").and_then(Value::as_i64), Some(42));
+        // A count of items past the vector's byte count: an error.
+        let mut bad = event.clone();
+        let at = bad.len() - 4 - 4 - 1 - 3 - 4;
+        bad[at..at + 4].copy_from_slice(&2_i32.to_be_bytes());
+        let (v, _, _) = read(&Decoders::new(), &set, OnMismatch::Fail, &bad, "MGTEvent");
+        assert!(v.is_err(), "{v:?}");
+        // Another version: refused, though the class were described.
+        for class in [
+            "MGTEvent",
+            "MGTWaveform",
+            "MGTClonesArray",
+            "MGTVDigitizerData",
+        ] {
+            let set = empties(&[(class, 7)]);
+            let bytes = framed(7, &[]);
+            let (v, _, _) = read(&Decoders::new(), &set, OnMismatch::Fail, &bytes, class);
+            let e = v.expect_err("another version");
+            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert!(e.to_string().contains("version 7"), "{e}");
+        }
+        let digitizer = framed(
+            1,
+            &be(&[
+                &data_object,
+                &86.5_f64.to_be_bytes(),
+                &1_440_608_785_u64.to_be_bytes(),
+                &2_u32.to_be_bytes(),
+                &0_u64.to_be_bytes(),
+            ]),
+        );
+        let d = builtin_read(&set, &digitizer, "MGTVDigitizerData");
+        assert_eq!(d.get("fEnergy").and_then(Value::as_f64), Some(86.5));
+        assert_eq!(
+            d.get("fTimeStamp").and_then(Value::as_i64),
+            Some(1_440_608_785)
+        );
+        assert_eq!(d.get("fID").and_then(Value::as_i64), Some(2));
     }
 
     // ---- STAR's trees and ROOT 5's tables ----------------------------------

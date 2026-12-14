@@ -2,7 +2,8 @@
 
 TTree and RNTuple files, about 48 MB, capped at 56 MB; in DIR/streamers, the
 files of classes with hand-written streamers that `tests/custom_streamers.rs`
-reads (KM3NeT, RooFit, TTime, TMatrixTSym, STAR's StIOEvent; about 2 MB),
+reads (KM3NeT, RooFit, TTime, TMatrixTSym, STAR's StIOEvent, CoMPASS's and
+MGDO's classes; about 2 MB),
 which uproot does not read whole; and, in DIR/geometries, the geometries
 (`TGeoManager`) that `tests/geometry.rs` reads (nEXO's twice, EDepSim's;
 about 22 MB), whose trees hold classes the files do not describe (nEXO's
@@ -60,7 +61,8 @@ names = [
     "uproot-issue413.root",
     # ROOT 5's TFormula: TString* loops (loops.rs)
     "uproot-issue-181.root",
-    # Keys of classes the file does not describe (objects.rs)
+    # CoMPASS's histograms, with a TTime and a CalibrationCoefficient
+    # (custom_streamers.rs)
     "uproot-issue-861.root",
     # Written by Geant4's g4tools: a TList v4 of descriptions, trees of
     # ROOT 3's layout (tests/cases/g4tools.toml, update.rs)
@@ -139,6 +141,9 @@ for name in [
     "uproot-issue-1610.root",
     # STAR's StIOEvent
     "uproot-issue-418.root",
+    # MGDO's MGTEvent (custom_streamers.rs) and MGTRun, a key of a class
+    # the file does not describe (objects.rs)
+    "uproot-issue-607.root",
 ]:
     try:
         path = skhep_testdata.data_path(name, cache_dir=streamers)

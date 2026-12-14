@@ -244,9 +244,19 @@ describe as they are written (`TCanvas`, `TChainElement`, `TTime`, `TBtree`,
 `RooRefArray`, `RooWorkspace::CodeRepo`), each at the versions its source
 documents, and of KM3NeT's DAQ classes, with and without their namespace
 (`JDAQPreamble`, `JDAQHit`, `JDAQKeyHit`, `JDAQSnapshotHit`, `JDAQTriggeredHit`,
-`JDAQSummaryFrame`), of STAR's `StIOEvent`, `StTree` and `StBranch`, and of
+`JDAQSummaryFrame`), of STAR's `StIOEvent`, `StTree` and `StBranch`, of
 the `SmartRef` of nEXO's and JUNO's (`nEXO::SmartRef`, `JM::SmartRef`), each
-as the experiment's own source writes it. `THashTable`, `TOrdCollection` and
+as the experiment's own source writes it, and of MGDO's (GERDA's and
+MAJORANA's) `MGTEvent` (version 9), `MGTWaveform` (5), `MGTClonesArray` (2)
+and `MGTVDigitizerData` (1), as LEGEND's own reader reads them: the trees
+of `MGTEvent`s read, with their waveforms' samples decoded into `fData`.
+Another version of these four is an `Unsupported` error. `tail` is rhizoid's
+name for the byte that ends an `MGTClonesArray`, whose meaning is not known.
+CAEN's CoMPASS writes a `CalibrationCoefficient` (version 5) whose source
+is not public: it reads as its bytes are laid out, a `TObject`, three
+`double`s and a `TString`, which rhizoid names `coefficients` and `unit`.
+MGDO's `MGTRun` has no decoder: its layout is not known well enough, and it
+is kept as its bytes. `THashTable`, `TOrdCollection` and
 `TSortedList` read as the collections they stream as. `TDatime`, `TBits` and
 `TMatrixTSym` are read by rhizoid's own decoding, not by `Decoders`: no
 decoder is needed for them.

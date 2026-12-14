@@ -55,16 +55,23 @@ second way to do something. What rhizoid supports today is in
 
 ## Reading: classes the file does not describe
 
-10. **Decoders for the classes of the test corpus that do not read.**
-   Until then they are kept as their bytes, with a diagnostic (the
-   branch of `MGTEvent`s is refused); ROOT cannot read them without the
-   experiment's library either.
-   - `CalibrationCoefficient` (`uproot-issue-861.root`, version 5): CAEN's
-     CoMPASS writes it; its source is not public.
-   - MGDO's `MGTRun` (a key, version 2, not described) and `MGTEvent` (a
-     tree's objects, described at version 9, but its hand-written
-     `Streamer` writes something else) in `uproot-issue-607.root`: MGDO's
-     source is in a private repository (github.com/mppmu/MGDO).
+10. **A decoder of MGDO's `MGTRun`**, the one class of the test corpus
+   that does not read (`uproot-issue-607.root`, a key, version 2, not
+   described): it is kept as its bytes, with a diagnostic. MGDO's source
+   is in a private repository (github.com/mppmu/MGDO), and no public
+   description of it was found: LEGEND's `LegendUpROOTIO.jl` and uproot
+   do not read it, and MAJORANA's public analyses only call its getters
+   (`GetRunNumber`, `GetStartTime`). Its one object, 105 bytes, is a
+   header; an `MGTDataObject` (a `TNamed`, empty); 8 bytes, `0` and
+   `1000` as two `int`s or `1000` as one `Long64_t`; three `TString`s
+   ("No description", "Struck", "MGDO-v01-01 / gelatio-v04-03"); and two
+   8-byte numbers, 1440608642 and 1440609756, the run's start and end in
+   Unix seconds to all appearances (the file's name says 2015-08-26
+   17:04:02 UTC, and its events' times fall between). The run's number,
+   50 in the file's name, is not among them. Missing, to ship it: the
+   members' names, and how the first 8 bytes split into members and
+   types; one object cannot tell. Its `Streamer` would, or objects
+   of other runs.
 
 ## Testing
 
