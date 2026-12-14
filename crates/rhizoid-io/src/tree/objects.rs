@@ -212,7 +212,7 @@ impl Tree {
                 for value in &mut values {
                     super::keep_source(value, &set);
                 }
-                if set.iter().any(|i| set.has_other_layout(i)) {
+                if set.has_two_layouts() {
                     let layouts = Layouts::of_branches(&set, core::slice::from_ref(b));
                     for value in &mut values {
                         layouts.keep(value, &set);

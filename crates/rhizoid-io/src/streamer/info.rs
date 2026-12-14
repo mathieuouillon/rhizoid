@@ -1173,7 +1173,17 @@ fn is_same_type(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
     }
     match (Commas::of(&a), Commas::of(&b)) {
         (Some(a_commas), Some(b_commas)) => {
-            is_same_part((&a, &a_commas), (&b, &b_commas), 0, is_class)
+            let mut left = vec![(a.as_str(), b.as_str(), 0)];
+            // Part by part, not by recursion: names are as deep as the file
+            // makes them.
+            while let Some((a, b, depth)) = left.pop() {
+                let parts = same_outside((a, &a_commas), (b, &b_commas), depth, is_class);
+                let Some((a, b)) = parts else {
+                    return false;
+                };
+                left.extend(a.into_iter().zip(b).map(|(a, b)| (a, b, depth + 1)));
+            }
+            true
         }
         _ => false,
     }
@@ -1186,14 +1196,15 @@ fn is_same_spelling(a: &str, b: &str) -> bool {
         .eq(b.bytes().filter(|&c| c != b' '))
 }
 
-/// [`is_same_type`] of a part of each name, with the commas of the whole
-/// one; the parts are `depth` templates deep.
-fn is_same_part(
-    (a, a_commas): (&str, &Commas),
-    (b, b_commas): (&str, &Commas),
+/// The arguments of two types, parts of names with these commas and `depth`
+/// templates deep, as many of each, that must be streamed alike for the types
+/// to be; `None` if they are not, whatever these are.
+fn same_outside<'t>(
+    (a, a_commas): (&'t str, &Commas),
+    (b, b_commas): (&'t str, &Commas),
     depth: u32,
     is_class: &dyn Fn(&str) -> bool,
-) -> bool {
+) -> Option<(Vec<&'t str>, Vec<&'t str>)> {
     const LISTS: [&str; 9] = [
         "vector",
         "list",
@@ -1210,23 +1221,20 @@ fn is_same_part(
     let (Some((a_class, a_args)), Some((b_class, b_args)), true) =
         (split_template(a), split_template(b), depth < MAX_DEPTH)
     else {
-        return is_same_spelling(a, b) || is_same_name(a, b, is_class);
+        let same = is_same_spelling(a, b) || is_same_name(a, b, is_class);
+        return same.then(Default::default);
     };
     let both = |names: &[&str]| names.contains(&a_class) && names.contains(&b_class);
     if !is_same_spelling(a_class, b_class) && !both(&LISTS) && !both(&MAPS) {
-        return false;
+        return None;
     }
     // What follows the arguments: a pointer, or a class inside.
     let (a_rest, b_rest) = (a.rsplit('>').next(), b.rsplit('>').next());
     if !is_same_spelling(a_rest.unwrap_or_default(), b_rest.unwrap_or_default()) {
-        return false;
+        return None;
     }
     let (a_args, b_args) = (stored_args(a_args, a_commas), stored_args(b_args, b_commas));
-    a_args.len() == b_args.len()
-        && a_args
-            .iter()
-            .zip(&b_args)
-            .all(|(a, b)| is_same_part((a, a_commas), (b, b_commas), depth + 1, is_class))
+    (a_args.len() == b_args.len()).then_some((a_args, b_args))
 }
 
 /// A type without the `const` before it.
@@ -1879,6 +1887,8 @@ fn cannot_tell_layout(
 #[derive(Debug, Default)]
 pub(crate) struct StreamerSet {
     infos: Vec<Arc<StreamerInfo>>,
+    /// Where each description is in `infos`, by its address.
+    places: HashMap<usize, usize>,
     by_class: HashMap<String, Vec<usize>>,
     /// The same, by [`short_name`]: how members may name their classes.
     by_short: HashMap<String, Vec<usize>>,
@@ -1924,6 +1934,8 @@ impl StreamerSet {
                     .filter_map(StreamerElement::enum_name)
                     .map(str::to_owned),
             );
+            let address = Arc::as_ptr(&info).addr();
+            set.places.entry(address).or_insert(set.infos.len());
             set.infos.push(info);
         }
         set
@@ -2076,15 +2088,19 @@ impl StreamerSet {
     /// Whether `info`, of this set, has another layout at its version: what
     /// its objects need to say when they are written.
     pub(crate) fn has_other_layout(&self, info: &StreamerInfo) -> bool {
-        self.indices(info.class_name())
-            .into_iter()
-            .flatten()
-            .find(|&&i| {
-                self.infos
-                    .get(i)
-                    .is_some_and(|own| core::ptr::eq(Arc::as_ptr(own), info))
-            })
+        self.places
+            .get(&core::ptr::from_ref(info).addr())
             .is_some_and(|&i| self.other_layouts().get(i).copied().flatten().is_some())
+    }
+
+    /// Whether a class has two layouts at one version.
+    pub(crate) fn has_two_layouts(&self) -> bool {
+        self.other_layouts().iter().any(Option::is_some)
+    }
+
+    /// Whether `info` is of this set: itself, not another like it.
+    pub(crate) fn holds(&self, info: &StreamerInfo) -> bool {
+        self.places.contains_key(&core::ptr::from_ref(info).addr())
     }
 
     /// Whether `class` is described, at any version.
@@ -2191,6 +2207,14 @@ mod tests {
     /// stack is not overflowed.
     #[test]
     fn types_nested_too_deep_are_alike_only_as_spelled() {
+        // However little of the stack is left.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::streamer::on_small_stack(deep_types_compared);
+        #[cfg(target_arch = "wasm32")]
+        deep_types_compared();
+    }
+
+    fn deep_types_compared() {
         let is_class = |_: &str| false;
         let nested = |levels: usize, of: &str| {
             format!("{}{of}{}", "vector<".repeat(levels), ">".repeat(levels))
@@ -2223,14 +2247,23 @@ mod tests {
             class("A", 1, "vector<float>"),
             class("A", 1, "list<Long64_t>"),
             class("A", 2, "list<double>"),
+            // A third layout: the first other one is the one said.
+            class("A", 1, "vector<short>"),
         ]);
         let other = Some(4);
         assert_eq!(
             set.other_layouts(),
-            [other, other, None, None, other, other, None]
+            [other, other, None, None, other, other, None, other]
         );
         let has: Vec<bool> = set.iter().map(|i| set.has_other_layout(i)).collect();
-        assert_eq!(has, [true, true, false, false, true, true, false]);
+        assert_eq!(has, [true, true, false, false, true, true, false, true]);
+        assert!(set.has_two_layouts());
+        let infos: Vec<_> = set.iter().cloned().collect();
+        assert!(infos.iter().all(|i| set.holds(i)));
+        // Another like it is not it.
+        assert!(!set.holds(&StreamerInfo::clone(&infos[0])));
+        let alike = StreamerSet::from_arcs(infos[..3].to_vec());
+        assert!(!alike.has_two_layouts());
     }
 
     /// A `TList` of version 4, as Geant4's g4tools writes the

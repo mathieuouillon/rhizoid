@@ -1236,10 +1236,21 @@ impl<'s> Decoder<'s> {
                 let start = r.position();
                 let id = self.next_id;
                 self.next_id = id.saturating_add(1);
+                // A collection's streamer writes no header (`vector<int>*`
+                // in a collection).
+                let collection = if class.ends_with('>') {
+                    self.spend(r, class.len())?;
+                    Some(CppType::parse(&class)).filter(CppType::is_collection)
+                } else {
+                    None
+                };
                 let to = ObjectRef::new(id, class.as_str());
                 self.mapped.insert(position, Mapped::Object(to));
                 self.placed.push((id, position));
-                let decoded = self.whole_within(r, &class, end);
+                let decoded = match &collection {
+                    Some(t) => self.tagged_collection(r, &class, t, end),
+                    None => self.whole_within(r, &class, end),
+                };
                 let v = match (decoded, end) {
                     (Ok(Value::Object(mut o)), _) => {
                         o.set_id(Some(id));
@@ -1281,6 +1292,21 @@ impl<'s> Decoder<'s> {
                 self.close_frame(r, end, &class)?;
                 Ok(v)
             }
+        }
+    }
+
+    /// The collection behind a class tag, as a decoder registered for its
+    /// class reads it, or as its type `t` says.
+    fn tagged_collection(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+        t: &CppType<'_>,
+        end: Option<usize>,
+    ) -> Result<Value> {
+        match self.registered(r, class, end)? {
+            Some(v) => Ok(v),
+            None => self.value_of(r, t, false),
         }
     }
 
@@ -1467,7 +1493,10 @@ impl<'s> Decoder<'s> {
     /// object of a class.
     ///
     /// Collections nested in a vector or set have no header; collections
-    /// in a map's keys and values have one (as uproot reads them).
+    /// in a map's keys and values have one (as uproot reads them). Without
+    /// `header` it is an item of a collection, where a pointer to a
+    /// collection is behind a class tag, as one to an object is: a value of
+    /// a column is read by [`in_column`](Self::in_column).
     pub(crate) fn value_of(
         &mut self,
         r: &mut RBuffer<'_>,
@@ -1478,6 +1507,7 @@ impl<'s> Decoder<'s> {
             CppType::Scalar(s) => read_scalar(r, *s),
             CppType::Text(_) => Ok(Value::String(r.read_string()?)),
             CppType::Template(t) if t.container == "pair" => self.pair(r, t),
+            CppType::Template(t) if t.pointee.is_some() && !header => self.object_any(r),
             // A class of a template (`ElementLink<…>`) that the file
             // describes, or of a streamer of its own (`TMatrixTSym<double>`),
             // is an object of it.
@@ -1491,6 +1521,15 @@ impl<'s> Decoder<'s> {
             CppType::Pointer => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
             CppType::TooLong => Err(too_many_arguments()),
+        }
+    }
+
+    /// One of the values of a member of several objects, which share a
+    /// header: a pointer to a collection is the collection alone (kSTLp).
+    fn in_column(&mut self, r: &mut RBuffer<'_>, t: &CppType<'_>) -> Result<Value> {
+        match t {
+            CppType::Template(t) if t.pointee.is_some() => self.template(r, t, false),
+            t => self.value_of(r, t, false),
         }
     }
 
@@ -1843,7 +1882,7 @@ impl<'s> Decoder<'s> {
         let mut out = Vec::with_capacity(n.min(r.remaining()).min(ROOM));
         for _ in 0..n {
             self.spend(r, size_of::<Value>())?;
-            out.push(self.value_of(r, t, false)?);
+            out.push(self.in_column(r, t)?);
         }
         Ok(out)
     }
@@ -1918,7 +1957,7 @@ impl<'s> Decoder<'s> {
         while r.remaining() > 0 {
             self.spend(r, size_of::<Value>())?;
             let before = r.remaining();
-            out.push(self.value_of(r, t, false)?);
+            out.push(self.in_column(r, t)?);
             if r.remaining() == before {
                 return Err(Error::malformed("an item of no bytes"));
             }
@@ -2668,6 +2707,11 @@ pub(crate) struct Template<'t> {
     pub(super) container: &'t str,
     pub(super) args: &'t str,
     pub(super) parts: Vec<CppType<'t>>,
+    /// Its name as the class of a tag, if it is a collection behind a
+    /// pointer (`vector<int>*`). A member's pointer is streamed as the
+    /// collection (kSTLp), and so are those of a column of members; one a
+    /// collection holds is behind a tag, or null (`WriteObjectAny`).
+    pub(super) pointee: Option<&'t str>,
 }
 
 impl<'t> CppType<'t> {
@@ -2696,48 +2740,82 @@ impl<'t> CppType<'t> {
     }
 
     /// The type of a part of a name, `depth` collections deep; `commas` are
-    /// those of the whole name.
+    /// those of the whole name. Not by recursion: a name is as deep as the
+    /// file makes it, and is parsed wherever an object is, however much of
+    /// the stack is left.
     fn nested(name: &'t str, depth: u32, commas: &Commas) -> Self {
-        // A pointer to a class of a template (`BaseHolder<reco::Track>*`)
-        // is a pointer; one to a collection (`vector<Foo>*`, kSTLp) is
-        // streamed as the collection, and so is one to a pointer to it. The
-        // `*`s are taken off in a loop: a name may have 100 000 of them.
+        // The templates around the part being parsed, the outermost first,
+        // each with the parts of it left to parse.
+        let mut around: Vec<Open<'t>> = Vec::new();
+        let mut name = name;
+        loop {
+            let deep = u32::try_from(around.len()).map_or(MAX_DEPTH, |n| depth + n);
+            let mut parsed = match Self::outermost(name, deep, commas) {
+                Ok(whole) => whole,
+                Err(mut open) => {
+                    // There is a first part, if only an empty one.
+                    let Some(first) = open.left.next() else {
+                        return Self::TooLong;
+                    };
+                    around.push(open);
+                    name = first;
+                    continue;
+                }
+            };
+            // The part is the last of as many templates as it ends.
+            loop {
+                let Some(mut open) = around.pop() else {
+                    return parsed;
+                };
+                open.template.parts.push(parsed);
+                if let Some(next) = open.left.next() {
+                    around.push(open);
+                    name = next;
+                    break;
+                }
+                parsed = open.close();
+            }
+        }
+    }
+
+    /// A type that is no template to parse, or the template it is.
+    fn outermost(name: &'t str, depth: u32, commas: &Commas) -> Result<Self, Open<'t>> {
+        // The `*`s are taken off in a loop: a name may have 100 000 of them.
         let mut t = name.trim().trim_start_matches("std::");
         let mut stars = false;
         while let Some(pointee) = t.strip_suffix('*') {
             t = pointee.trim().trim_start_matches("std::");
             stars = true;
         }
-        let named = Self::named(t, depth, commas);
-        if !stars {
-            return named;
+        // A pointer, but to a collection: see `Open::close`.
+        let named = |whole| Ok(if stars { Self::Pointer } else { whole });
+        if let Some(s) = Scalar::from_type_name(t) {
+            return named(Self::Scalar(s));
         }
-        match named {
-            Self::Template(tpl) if tpl.is_collection_kind() && tpl.container != "pair" => {
-                Self::Template(tpl)
+        if matches!(t, "string" | "TString") {
+            return named(Self::Text(t == "string"));
+        }
+        match split_template(t) {
+            // A class in a template (`A<B>::C`) is a class.
+            Some(_) if !t.ends_with('>') => named(Self::Class(t)),
+            Some(_) if depth >= MAX_DEPTH => named(Self::TooDeep),
+            // A tuple is described in the file, as classes are.
+            Some((container, args)) if container != "tuple" => {
+                let (template, parts) = Template::unparsed(container, args, commas);
+                Err(Open {
+                    template,
+                    left: parts.into_iter(),
+                    pointee: stars.then_some(t),
+                })
             }
-            _ => Self::Pointer,
+            _ => named(Self::Class(t)),
         }
     }
 
-    /// [`nested`](Self::nested), of a name that does not end with `*`.
-    fn named(t: &'t str, depth: u32, commas: &Commas) -> Self {
-        if let Some(s) = Scalar::from_type_name(t) {
-            return Self::Scalar(s);
-        }
-        if matches!(t, "string" | "TString") {
-            return Self::Text(t == "string");
-        }
-        // A class in a template (`A<B>::C`) is a class.
-        match split_template(t) {
-            Some(_) if !t.ends_with('>') => Self::Class(t),
-            Some(_) if depth >= MAX_DEPTH => Self::TooDeep,
-            // A tuple is described in the file, as classes are.
-            Some((container, args)) if container != "tuple" => {
-                Self::Template(Template::nested(container, args, depth, commas))
-            }
-            _ => Self::Class(t),
-        }
+    /// Whether it is a pointer to a collection, which a collection holds
+    /// behind a class tag.
+    pub(crate) fn is_pointer_to_collection(&self) -> bool {
+        matches!(self, Self::Template(t) if t.pointee.is_some())
     }
 
     /// Whether values of it, one after the other, share a header.
@@ -2890,12 +2968,15 @@ impl<'t> Template<'t> {
     /// `container<args>`; an error if it has too many arguments to parse.
     pub(super) fn parse(container: &'t str, args: &'t str) -> Result<Self> {
         let commas = Commas::of(args).ok_or_else(too_many_arguments)?;
-        Ok(Self::nested(container, args, 0, &commas))
+        let (mut template, parts) = Self::unparsed(container, args, &commas);
+        let parts = parts.into_iter();
+        template.parts = parts.map(|p| CppType::nested(p, 1, &commas)).collect();
+        Ok(template)
     }
 
-    /// The same, of a part of a name, `depth` collections deep; `commas`
-    /// are those of the whole name.
-    fn nested(container: &'t str, args: &'t str, depth: u32, commas: &Commas) -> Self {
+    /// The template without its parts, and their names; `commas` are those of
+    /// the whole name it is in.
+    fn unparsed(container: &'t str, args: &'t str, commas: &Commas) -> (Self, Vec<&'t str>) {
         let (container, is_sequence) = streamed_container(container);
         let mut parts = commas.split(args);
         let args = match parts.as_slice() {
@@ -2905,14 +2986,42 @@ impl<'t> Template<'t> {
         if is_sequence {
             parts.truncate(1);
         }
-        Self {
+        let template = Self {
             container,
             args,
-            parts: parts
-                .into_iter()
-                .map(|part| CppType::nested(part, depth + 1, commas))
-                .collect(),
+            parts: Vec::with_capacity(parts.len()),
+            pointee: None,
+        };
+        (template, parts)
+    }
+}
+
+/// A template being parsed.
+struct Open<'t> {
+    template: Template<'t>,
+    /// The parts not parsed yet.
+    left: std::vec::IntoIter<&'t str>,
+    /// Its name, if it is behind a pointer.
+    pointee: Option<&'t str>,
+}
+
+impl<'t> Open<'t> {
+    /// The template, its parts parsed. A pointer to a class of a template
+    /// (`BaseHolder<reco::Track>*`) is a pointer; one to a collection
+    /// (`vector<Foo>*`, kSTLp), or to a pointer to it, is the collection,
+    /// which says it is behind one.
+    fn close(self) -> CppType<'t> {
+        let Self {
+            mut template,
+            pointee,
+            ..
+        } = self;
+        let is_collection = template.is_collection_kind() && template.container != "pair";
+        if pointee.is_some() && !is_collection {
+            return CppType::Pointer;
         }
+        template.pointee = pointee;
+        CppType::Template(template)
     }
 }
 
@@ -3343,6 +3452,16 @@ mod tests {
             matches!(inner, Some(CppType::Scalar(Scalar::I32))),
             "{parsed:?}"
         );
+        // What its items are of is named without the rest.
+        let template = Template::parse("vector", "int,allocator<int>").expect("short");
+        assert_eq!(template.args, "int");
+        let template = Template::parse("map", "int,float").expect("short");
+        assert_eq!(template.args, "int,float");
+        assert_eq!(
+            sequence_of("vector", "int,allocator<int>"),
+            ("vector", "int")
+        );
+        assert_eq!(sequence_of("map", "int,float"), ("map", "int,float"));
     }
 
     /// A fixed array of collections of a class in an object, member by
@@ -3693,6 +3812,36 @@ mod tests {
         );
     }
 
+    /// A type as deep as collections may be, and deeper, is parsed and
+    /// dropped on a small stack: what is left of one when an object is read
+    /// may be little.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn deep_types_are_parsed_on_a_small_stack() {
+        crate::streamer::stack::on_small_stack(|| {
+            for levels in [250, 5000] {
+                let t = format!("{}int{}", "map<int,".repeat(levels), ">".repeat(levels));
+                let mut parsed = &CppType::parse(&t);
+                let mut depth = 0;
+                while let CppType::Template(template) = parsed {
+                    assert!(matches!(
+                        template.parts.as_slice(),
+                        [CppType::Scalar(Scalar::I32), _]
+                    ));
+                    parsed = &template.parts[1];
+                    depth += 1;
+                }
+                if levels < 256 {
+                    assert!(matches!(parsed, CppType::Scalar(Scalar::I32)));
+                    assert_eq!(depth, levels);
+                } else {
+                    assert!(matches!(parsed, CppType::TooDeep));
+                    assert_eq!(depth, 256);
+                }
+            }
+        });
+    }
+
     /// A pointer to a template is a pointer, and a class in a template a
     /// class; a pair or a class of a template is not a collection.
     #[test]
@@ -3704,6 +3853,11 @@ mod tests {
         assert!(matches!(
             CppType::parse("A<B>::C"),
             CppType::Class("A<B>::C")
+        ));
+        // A tuple is described as a class.
+        assert!(matches!(
+            CppType::parse("std::tuple<int,int>"),
+            CppType::Class("tuple<int,int>")
         ));
         // A pointer to a collection (kSTLp) is the collection.
         assert!(matches!(
@@ -4656,6 +4810,18 @@ mod tests {
             (Some(&Value::I32(7)), Some(&Value::I16(8)))
         );
         assert_eq!(d.depth, 0);
+        // A pair in one, with a header of its own.
+        let bytes = [
+            &[0x40, 0, 0, 18, 0, 1, 0, 0, 0, 6][..],
+            &[0x40, 0, 0, 8, 0, 1, 0, 0, 0, 7, 0, 8],
+        ];
+        let t = "pair<int,pair<int,short> >";
+        let v = d
+            .value_of_type(&mut RBuffer::new(&bytes.concat(), 0), t, true)
+            .expect("pair");
+        let outer = v.as_object().expect("an object");
+        let inner = outer.get("second").and_then(Value::as_object);
+        assert_eq!(inner.expect("a pair").get("second"), Some(&Value::I16(8)));
     }
 
     /// Objects read member by member have room for their bases and their

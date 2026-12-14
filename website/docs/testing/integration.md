@@ -96,8 +96,9 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
   own, or the reverse, is refused, saying why; descriptions say each base's checksum,
   as ROOT's.
 - `loops.rs`, `member_wise.rs`, `member_wise_arrays.rs`, `object_arrays.rs`: arrays
-  of objects counted by a member, collections streamed member by member, fixed arrays
-  of them, and fixed arrays of objects in a split `TClonesArray`.
+  of objects counted by a member, collections of pointers to collections, collections
+  streamed member by member, fixed arrays of them, and fixed arrays of objects in a
+  split `TClonesArray`.
 - `any_hist.rs`: histograms of any class, read as their own cells or wider ones, and
   written back as that class.
 
@@ -266,6 +267,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_odd_leaves.root`, `root_odd_objects.root`, `root_odd_layout.root` | ROOT, `root_odd.C` | what ROOT's users write and tests seldom do; not compressed |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
+| `root_collection_pointers.root` | ROOT, `root_collection_pointers.C` | pointers to collections that collections, maps and pairs hold, null and repeated; in keys, and in a tree unsplit and split |
 | `root_pointer_loops.root` | ROOT, `root_pointer_loops.C` | arrays of pointers and of strings counted by a member, a pointer repeated; a `TPie`, whose slices point to it |
 | `root_geometry.root` | ROOT, `root_geometry.C` | a geometry (`TGeoManager`): objects referring to one another and to those around them; trees of objects whose entries refer to their own objects, and a circular one whose entries ROOT moved |
 | `root_holders.root` | ROOT, `root_holders.C` | a split object whose member's objects point to the object holding it |

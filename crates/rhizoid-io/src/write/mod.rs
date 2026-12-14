@@ -14,7 +14,7 @@ mod update;
 
 use core::fmt;
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1143,17 +1143,6 @@ impl WritableFile {
         self.dropped.push((dir, name.to_owned()));
     }
 
-    /// The descriptions of the version of the class that `info` is of, those
-    /// of the file as it was first: the first is what objects are read with.
-    fn described<'s>(
-        &'s self,
-        old: Option<&'s Arc<StreamerSet>>,
-        info: &'s StreamerInfo,
-    ) -> impl Iterator<Item = &'s Arc<StreamerInfo>> {
-        let old = old.into_iter().flat_map(|set| set.iter());
-        old.chain(&self.infos).filter(|i| i.is_same_version(info))
-    }
-
     fn old_infos(&self) -> Result<Option<Arc<StreamerSet>>> {
         self.reader().map(crate::File::streamer_set).transpose()
     }
@@ -1183,30 +1172,29 @@ impl WritableFile {
         };
         let source = keys.and_then(|used| used.source.as_ref());
         let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), source.map(AsRef::as_ref), i);
+        let made = self.made_here(old.as_ref(), infos, &read);
+        let alike = |a: &StreamerInfo, b: &StreamerInfo| {
+            core::ptr::eq(a, b) || a.is_laid_out_as(b, &is_class)
+        };
+        let known = self.known(old.as_ref(), infos, &alike);
+        let unsaid = keys.map_or_else(HashSet::new, |used| identities(&used.unsaid));
         for info in infos {
-            self.check_made(old.as_ref(), infos, info, &read)?;
-            let differs = |i: &&Arc<StreamerInfo>| {
-                !Arc::ptr_eq(i, info) && !i.is_laid_out_as(info, &is_class)
-            };
-            let mut others = self
-                .described(old.as_ref(), info)
-                .filter(differs)
-                .peekable();
-            let Some(&first) = others.peek() else {
+            if made.contains(info.class_name()) {
+                self.check_made(old.as_ref(), infos, info, &read)?;
+            }
+            let Some(known) = known.get(&version_of(info)) else {
                 continue;
             };
             // Objects written to keys say the checksum of their layout at
             // version 1 or less (as ROOT writes them), unless written with
-            // a version alone; those of trees never do.
-            let says = |i: &Arc<StreamerInfo>| {
-                keys.is_some_and(|used| !used.unsaid.iter().any(|u| same_description(u, i)))
-            };
-            if info.class_version() <= 1
-                && says(info)
-                && others.all(|other| self.says_its_layout(old.as_ref(), other))
-            {
+            // a version alone; those of trees never do. They go beside
+            // another layout whose objects all say theirs too.
+            let says =
+                keys.is_some() && info.class_version() <= 1 && !unsaid.contains(&identity(info));
+            let others = if says { &known.silent } else { &known.all };
+            let Some(first) = others.iter().find(|i| !alike(i, info)) else {
                 continue;
-            }
+            };
             // Read with one of two layouts of its file.
             let read = source
                 .into_iter()
@@ -1231,14 +1219,66 @@ impl WritableFile {
         source: Option<&StreamerSet>,
         info: &Arc<StreamerInfo>,
     ) -> bool {
-        let builtin = streamer::builtin().iter();
         let old = old.map(AsRef::as_ref);
         let sources = self.sources.iter().map(AsRef::as_ref);
-        let sets = old.into_iter().chain(source).chain(sources);
-        sets.filter(|set| !set.is_made())
-            .flat_map(StreamerSet::iter)
-            .chain(builtin)
-            .any(|i| Arc::ptr_eq(i, info))
+        let mut sets = old.into_iter().chain(source).chain(sources);
+        streamer::builtin().holds(info) || sets.any(|set| !set.is_made() && set.holds(info))
+    }
+
+    /// The classes of which a description was made here, among all those
+    /// of the file and `more`: [`check_made`](Self::check_made) has nothing
+    /// to say of the others.
+    fn made_here<'s>(
+        &'s self,
+        old: Option<&'s Arc<StreamerSet>>,
+        more: &'s [Arc<StreamerInfo>],
+        read: &dyn Fn(&Arc<StreamerInfo>) -> bool,
+    ) -> HashSet<&'s str> {
+        let old = old.into_iter().flat_map(|set| set.iter());
+        old.chain(&self.infos)
+            .chain(&self.records)
+            .chain(more)
+            .filter(|i| !read(i))
+            .map(|i| i.class_name())
+            .collect()
+    }
+
+    /// The layouts this file has of the version of a class each of `infos`
+    /// is of. All are gone over once, not once for each of `infos`: a file
+    /// read may describe a class thousands of times.
+    fn known<'s>(
+        &'s self,
+        old: Option<&'s Arc<StreamerSet>>,
+        infos: impl IntoIterator<Item = &'s Arc<StreamerInfo>>,
+        alike: &dyn Fn(&StreamerInfo, &StreamerInfo) -> bool,
+    ) -> HashMap<(&'s str, i32), Known<'s>> {
+        let mut out: HashMap<_, _> =
+            (infos.into_iter().map(|i| (version_of(i), Known::default()))).collect();
+        let said = identities(&self.said);
+        for info in old
+            .into_iter()
+            .flat_map(|set| set.iter())
+            .chain(&self.infos)
+        {
+            let Some(known) = out.get_mut(&version_of(info)) else {
+                continue;
+            };
+            add_layout(&mut known.all, info, alike);
+            // Whether every object of it here says the checksum of its
+            // layout: those written here, or, of the file as it was, if it
+            // has another layout at that version already (as ROOT writes
+            // them).
+            let says = match old {
+                Some(old) if old.holds(info) => {
+                    info.class_version() <= 1 && old.has_other_layout(info)
+                }
+                _ => said.contains(&identity(info)),
+            };
+            if !says {
+                add_layout(&mut known.silent, info, alike);
+            }
+        }
+        out
     }
 
     /// Refuses a description made here (not read from a file) that ROOT
@@ -1337,22 +1377,11 @@ impl WritableFile {
     pub(crate) fn check_records(&self, infos: &[Arc<StreamerInfo>]) -> Result<()> {
         let old = self.old_infos()?;
         let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), None, i);
-        for info in infos {
+        let made = self.made_here(old.as_ref(), infos, &read);
+        for info in infos.iter().filter(|i| made.contains(i.class_name())) {
             self.check_made(old.as_ref(), infos, info, &read)?;
         }
         Ok(())
-    }
-
-    /// Whether every object of `info` in this file says the checksum of
-    /// its layout: those written here, or, of the file as it was, if it
-    /// has another layout at that version already (as ROOT writes them).
-    fn says_its_layout(&self, old: Option<&Arc<StreamerSet>>, info: &Arc<StreamerInfo>) -> bool {
-        if let Some(old) = old
-            && old.iter().any(|i| Arc::ptr_eq(i, info))
-        {
-            return info.class_version() <= 1 && old.has_other_layout(info);
-        }
-        self.said.iter().any(|i| same_description(i, info))
     }
 
     /// Refuses to copy records described by `set`, of which one is of a
@@ -1365,25 +1394,25 @@ impl WritableFile {
         let old = self.old_infos()?;
         let read = |i: &Arc<StreamerInfo>| self.is_read(old.as_ref(), Some(set), i);
         // What is copied is compared with descriptions made here, if any.
-        let made = self.infos.iter().chain(&self.records).any(|i| !read(i));
-        let theirs: Vec<Arc<StreamerInfo>> = if made {
-            set.iter().cloned().collect()
-        } else {
-            Vec::new()
+        let theirs: Vec<Arc<StreamerInfo>> = set.iter().cloned().collect();
+        let made = self.made_here(old.as_ref(), &[], &read);
+        let alike = |a: &StreamerInfo, b: &StreamerInfo| {
+            a.checksum() == b.checksum() || is_same_anchor(a, b)
         };
-        for info in set.iter() {
-            if made {
+        let known = self.known(old.as_ref(), &theirs, &alike);
+        for info in &theirs {
+            if made.contains(info.class_name()) {
                 self.check_made(old.as_ref(), &theirs, info, &read)?;
             }
-            let mut ours = self
-                .described(old.as_ref(), info)
-                .filter(|i| i.checksum() != info.checksum() && !is_same_anchor(i, info))
-                .peekable();
-            if ours.peek().is_none() {
-                continue;
-            }
             let theirs_say = info.class_version() <= 1 && set.has_other_layout(info);
-            if theirs_say && ours.all(|i| self.says_its_layout(old.as_ref(), i)) {
+            let differs = |ours: &[&Arc<StreamerInfo>]| ours.iter().any(|i| !alike(i, info));
+            if !known.get(&version_of(info)).is_some_and(|known| {
+                differs(if theirs_say {
+                    &known.silent
+                } else {
+                    &known.all
+                })
+            }) {
                 continue;
             }
             return Err(Error::unsupported(format!(
@@ -1407,20 +1436,18 @@ impl WritableFile {
     /// Registers the descriptions of classes written, for the
     /// `StreamerInfo` record. Their objects may say only their version.
     pub(crate) fn register_infos(&mut self, infos: &[Arc<StreamerInfo>]) {
-        self.said
-            .retain(|s| !infos.iter().any(|i| same_description(i, s)));
+        let written = identities(infos);
+        self.said.retain(|s| !written.contains(&identity(s)));
         for i in infos {
             if !self.classes.iter().any(|c| c == i.class_name()) {
                 self.classes.push(i.class_name().to_owned());
             }
-            if !self
-                .infos
-                .iter()
-                .any(|j| j.is_same_version(i) && j.checksum() == i.checksum())
-            {
-                self.infos.push(Arc::clone(i));
-            }
         }
+        let mut there = identities(&self.infos);
+        let new: Vec<_> = (infos.iter().filter(|i| there.insert(identity(i))))
+            .cloned()
+            .collect();
+        self.infos.extend(new);
     }
 
     /// The file's compression.
@@ -1668,13 +1695,12 @@ impl WritableFile {
         self.check_infos(&used.infos, false, Some(&used))
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
         // Those whose every object here says its layout.
-        let said: Vec<Arc<StreamerInfo>> = used
-            .infos
-            .iter()
-            .filter(|i| !used.unsaid.iter().any(|u| same_description(u, i)))
+        let silent = identities(&used.unsaid);
+        let (there, said) = (identities(&self.infos), identities(&self.said));
+        let said: Vec<Arc<StreamerInfo>> = (used.infos.iter())
             .filter(|i| {
-                let registered = self.infos.iter().any(|r| same_description(r, i));
-                !registered || self.said.iter().any(|s| same_description(s, i))
+                let i = identity(i);
+                !silent.contains(&i) && (!there.contains(&i) || said.contains(&i))
             })
             .cloned()
             .collect();
@@ -2068,10 +2094,46 @@ fn is_same_anchor(a: &StreamerInfo, b: &StreamerInfo) -> bool {
     a.class_name() == "ROOT::RNTuple" && a.is_same_version(b) && a.is_laid_out_as(b, &|_| true)
 }
 
-/// Whether two descriptions are of one version of a class, to the
-/// checksum.
-fn same_description(a: &StreamerInfo, b: &StreamerInfo) -> bool {
-    a.is_same_version(b) && a.checksum() == b.checksum()
+/// The version of a class a description is of.
+fn version_of(info: &StreamerInfo) -> (&str, i32) {
+    (info.class_name(), info.class_version())
+}
+
+/// What tells a description from the others: its class, its version and
+/// its checksum.
+fn identity(info: &StreamerInfo) -> (&str, i32, u32) {
+    (info.class_name(), info.class_version(), info.checksum())
+}
+
+fn identities(infos: &[Arc<StreamerInfo>]) -> HashSet<(&str, i32, u32)> {
+    infos.iter().map(|i| identity(i)).collect()
+}
+
+/// The layouts a file has of a version of a class: two at most are kept of
+/// each list ([`add_layout`]).
+#[derive(Default)]
+struct Known<'a> {
+    all: Vec<&'a Arc<StreamerInfo>>,
+    /// Of those of which an object in the file does not say its checksum.
+    silent: Vec<&'a Arc<StreamerInfo>>,
+}
+
+/// Keeps `info` if it is the first of `layouts`, or the first not `alike` the
+/// first. Two are enough to tell whether a description is alike them all:
+/// one that is alike both cannot be, as they are not alike each other.
+fn add_layout<'a>(
+    layouts: &mut Vec<&'a Arc<StreamerInfo>>,
+    info: &'a Arc<StreamerInfo>,
+    alike: &dyn Fn(&StreamerInfo, &StreamerInfo) -> bool,
+) {
+    let another = match layouts.as_slice() {
+        [] => true,
+        [first] => !alike(first, info),
+        _ => false,
+    };
+    if another {
+        layouts.push(info);
+    }
 }
 
 #[cfg(test)]
@@ -2093,6 +2155,46 @@ mod tests {
             Datime::REPRODUCIBLE,
         )
         .expect("key")
+    }
+
+    /// An object that holds objects of thousands of layouts of a class, as
+    /// a file may describe, is written in a time that grows as their
+    /// number: 2000 took 1 s, and 11 s the second time, in a release build,
+    /// eight times as long for twice as many (Apple M4 Pro, 2026-12-14).
+    #[test]
+    fn many_layouts_of_a_class_are_written_in_time() {
+        use crate::streamer::StreamerElement;
+        let infos: Vec<Arc<StreamerInfo>> = (0..3000_u32)
+            .map(|i| {
+                let scalar = |bit: u32| match i >> (2 * bit) & 3 {
+                    0 => streamer::Scalar::I32,
+                    1 => streamer::Scalar::F32,
+                    2 => streamer::Scalar::F64,
+                    _ => streamer::Scalar::I16,
+                };
+                let members = (0..7)
+                    .map(|bit| StreamerElement::new_scalar(&format!("f{bit}"), scalar(bit)))
+                    .collect();
+                Arc::new(StreamerInfo::new_class(9, "T", 1, members, |_, _| None))
+            })
+            .collect();
+        let objects = infos.iter().map(|info| {
+            let mut object = DynObject::new("T");
+            object.set_layout_checksum(info.checksum());
+            Value::Object(Box::new(object))
+        });
+        let mut list = DynObject::new("TList").with("fObjects", Value::List(objects.collect()));
+        list.set_source(Arc::new(StreamerSet::from_arcs(infos)));
+        let path = std::env::temp_dir().join(format!("rhizoid-many-{}.root", std::process::id()));
+        let start = std::time::Instant::now();
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        for name in ["one", "two", "three"] {
+            f.put(name, &list).expect(name);
+        }
+        f.finish().expect("finish");
+        let took = start.elapsed();
+        std::fs::remove_file(&path).ok();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }
 
     /// The anchors of ROOT on Linux and on macOS are one; another version

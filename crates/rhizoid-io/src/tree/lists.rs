@@ -96,11 +96,13 @@ impl Lists {
     }
 
     fn counted(ty: &CppType<'_>) -> Option<Self> {
+        // Pointers to collections are behind class tags, or null.
+        let item = ty.items().filter(|t| !t.is_pointer_to_collection())?;
         Some(Self {
             counted: true,
             headed: true,
             offsets: vec![0],
-            items: Items::of(ty.items()?)?,
+            items: Items::of(item)?,
         })
     }
 
@@ -220,8 +222,11 @@ mod tests {
         ] {
             assert!(lists(class).is_some(), "{class}");
         }
-        // Numbers, pairs, classes, what is no collection.
+        // Numbers, pairs, classes, what is no collection, and pointers to
+        // collections, which may be null.
         for class in [
+            "vector<vector<int>*>",
+            "vector<vector<vector<int>*> >",
             "vector<float>",
             "map<int,float>",
             "vector<Hit>",

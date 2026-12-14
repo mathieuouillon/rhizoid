@@ -216,6 +216,8 @@ All of these were real, in this code, and each has a test:
 | fuzzing (`nested`) | a member's type that nests thousands deep, its name read again at each level, for every object: 25 s for 22 KB of objects and a name of 48 KB | Unreleased |
 | review | a class described twice at one version, with a type that nests thousands deep: comparing the two overflowed the stack | Unreleased |
 | review | a class described many times at one version, each description compared with every other: 4.5 s to read one object with 100 of them | Unreleased |
+| review | objects of many layouts of a class, read from a file that describes it many times, then written: each layout compared with every other, for every other, 11 s for 2000 of them | Unreleased |
+| review | a type nested 250 deep, parsed or compared by recursion, up to 180 KB of the stack beyond what a read may take | Unreleased |
 | review | a type's name of millions of brackets or commas, parsed into about a hundred times its size | Unreleased |
 | review | a collection nested thousands deep, by its type and its value, overflowed the stack when written | Unreleased |
 | fuzzing (`update_ops`) | on Linux, a signal that interrupts the copy of a `copy_on_write` update failed the update (the file was left as it was) | Unreleased |

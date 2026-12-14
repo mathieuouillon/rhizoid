@@ -320,6 +320,83 @@ fn a_file_of_both_layouts_is_updated() {
     std::fs::remove_file(&path).ok();
 }
 
+/// The objects of a file that describes their class once do not say their
+/// layout: one of another layout is not written beside them, and one of
+/// theirs is.
+#[test]
+fn a_file_of_one_layout_takes_no_other() {
+    let path = temp("one");
+    std::fs::copy(data("root_layout_once.root"), &path).expect("copy");
+    let both = File::open(data("root_layouts.root"), ReadOptions::new()).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("again1", &both.get_dyn("track1").expect("track1"))
+        .expect("the same layout");
+    let e = f
+        .put("again2", &both.get_dyn("track2").expect("track2"))
+        .expect_err("another layout");
+    assert!(e.to_string().contains("has two layouts here"), "{e}");
+    f.finish().expect("update");
+    std::fs::remove_file(&path).ok();
+}
+
+/// A file of two layouts takes no object that does not say its own, not
+/// even one of the first.
+#[test]
+fn a_file_of_both_layouts_takes_none_that_does_not_say_its_own() {
+    let path = temp("silent");
+    std::fs::copy(data("root_layouts.root"), &path).expect("copy");
+    let once = File::open(data("root_layout_once.root"), ReadOptions::new()).expect("open");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let e = f
+        .put("silent", &once.get_dyn("track1").expect("track1"))
+        .expect_err("two layouts");
+    assert!(e.to_string().contains("has two layouts"), "{e}");
+    f.abort().expect("abort");
+    std::fs::remove_file(&path).ok();
+}
+
+/// Keys are copied beside objects of another layout of their class when
+/// the objects of both files say theirs, and beside objects of the same
+/// layout always.
+#[test]
+fn objects_that_say_their_layout_are_copied_beside_others() {
+    let open = |name: &str| File::open(data(name), ReadOptions::new()).expect("open");
+    let both = open("root_layouts.root");
+    let once = open("root_layout_once.root");
+    let path = temp("copied");
+    for (written, from, key, copied) in [
+        ("track1", &both, "track2", true),
+        ("track2", &both, "track1", true),
+        ("track1", &once, "track1", true),
+        ("track2", &once, "track1", false),
+    ] {
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        f.put("written", &both.get_dyn(written).expect(written))
+            .expect("put");
+        match f.copy_from(from, key) {
+            Ok(()) => {
+                assert!(copied, "{written} {key}");
+                f.finish().expect("finish");
+                let back = File::open(&path, ReadOptions::new()).expect("open");
+                let mut ours = String::new();
+                for (name, was) in [("written", written), (key, key)] {
+                    line(&mut ours, was, &back.get_dyn(name).expect(name));
+                }
+                assert_eq!(ours, root_lines(&[written.to_owned(), key.to_owned()]));
+            }
+            Err(e) => {
+                assert!(!copied, "{e}");
+                assert!(
+                    e.to_string().contains("described otherwise here already"),
+                    "{e}"
+                );
+                f.abort().expect("abort");
+            }
+        }
+    }
+    std::fs::remove_file(&path).ok();
+}
+
 /// A `Track` of a third layout, which says only its version.
 #[cfg(feature = "derive")]
 #[derive(rhizoid_io::Root)]

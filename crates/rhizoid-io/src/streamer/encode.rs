@@ -848,7 +848,14 @@ impl<'s> Encoder<'s> {
             let start = t.has_header().then(|| begin_object(w, STL_VERSION));
             for pair in pairs {
                 let [first, second] = two(pair)?;
-                self.stl_item(w, t, if at == 0 { first } else { second })?;
+                let v = if at == 0 { first } else { second };
+                match t {
+                    // A pointer to one is the collection alone (kSTLp).
+                    CppType::Template(t) if t.pointee.is_some() => {
+                        self.stl(w, t, Some(v), false)?;
+                    }
+                    t => self.stl_item(w, t, v)?,
+                }
             }
             start.map_or(Ok(()), |s| w.patch_byte_count(s))?;
         }
@@ -905,7 +912,17 @@ impl<'s> Encoder<'s> {
             CppType::Template(t) if t.container == "pair" => {
                 return self.tuple(w, &t.class_name(), v);
             }
-            CppType::Template(t) => return self.stl(w, t, Some(v), false),
+            CppType::Template(t) => {
+                return match (t.pointee, v) {
+                    // A null pointer, or one kept undecoded, which says its
+                    // class.
+                    (Some(_), Value::Null | Value::Opaque { .. }) => self.pointer(w, Some(v)),
+                    (Some(class), v) => {
+                        write_tagged(w, self, class, |w, me| me.stl(w, t, Some(v), false))
+                    }
+                    (None, v) => self.stl(w, t, Some(v), false),
+                };
+            }
             CppType::TooDeep => return Err(too_deep("collections")),
             CppType::TooLong => return Err(too_many_arguments()),
             CppType::Class(class) if class.starts_with("tuple<") => {
@@ -1400,8 +1417,171 @@ mod tests {
         }
     }
 
+    /// Collections side by side are no deeper for being many.
+    #[test]
+    fn many_collections_are_not_nested() {
+        let many = Value::List(vec![Value::List(Vec::new()); 1000]);
+        let bytes = write_holder(&holder_of("vector<vector<int> >"), many).expect("written");
+        assert_eq!(bytes.len(), 6 + 6 + 4 + 4 * 1000);
+    }
+
+    /// A pair in a pair of a collection is an object, as the decoder reads
+    /// it; a tuple is refused as one.
+    #[test]
+    fn pairs_and_tuples_in_collections_are_objects() {
+        use crate::core::buffer::RBuffer;
+        use crate::streamer::Decoder;
+        use crate::streamer::frame::OnMismatch;
+        let pair = |class: &str, second: StreamerElement| {
+            let first = StreamerElement::new_scalar("first", Scalar::I32);
+            StreamerInfo::new_class(9, class, 0, vec![first, second], |_, _| None)
+        };
+        let inner = "pair<int,short>";
+        let outer = "pair<int,pair<int,short> >";
+        let member =
+            StreamerElement::new_stl("f", "vector<pair<int,pair<int,short> > >", 24, (1, 61));
+        let set = StreamerSet::new(vec![
+            StreamerInfo::new_class(9, "Holder", 1, vec![member], |_, _| None),
+            pair(inner, StreamerElement::new_scalar("second", Scalar::I16)),
+            pair(
+                outer,
+                StreamerElement::new_object("second", inner, 8, false),
+            ),
+        ]);
+        let of = |first: i32, second: Value| {
+            let pair = DynObject::new("")
+                .with("first", first)
+                .with("second", second);
+            Value::Object(Box::new(pair))
+        };
+        let value = Value::List(vec![
+            of(1, of(2, Value::I16(3))),
+            of(4, of(5, Value::I16(6))),
+        ]);
+        let bytes = write_holder(&set, value).expect("written");
+        let mut d = Decoder::new(&set, crate::streamer::builtin(), OnMismatch::Fail);
+        let read = d.object(&mut RBuffer::new(&bytes, 100), "Holder");
+        let read = read.expect("read").get("f").expect("f").clone();
+        let last = read
+            .as_list()
+            .and_then(<[Value]>::last)
+            .and_then(Value::as_object);
+        let last = last.expect("a pair");
+        assert_eq!(last.get("first"), Some(&Value::I32(4)));
+        let second = last.get("second").and_then(Value::as_object);
+        assert_eq!(second.expect("a pair").get("second"), Some(&Value::I16(6)));
+
+        let tuple = Value::List(vec![of(1, Value::I32(2))]);
+        let e = write_holder(&holder_of("vector<tuple<int,int> >"), tuple).expect_err("a tuple");
+        assert!(
+            e.to_string()
+                .contains("a tuple<int,int> in an object is not written"),
+            "{e}"
+        );
+    }
+
+    /// Collections as deep as may be are written from a small stack, on
+    /// threads of rhizoid's own if the caller asked; else they stop with an
+    /// error that says how to ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn collections_nested_deep_do_not_overflow_the_stack() {
+        use crate::core::error::ErrorKind;
+        let most = usize::try_from(MAX_DEPTH).expect("small") - 1;
+        let write = move |deep: bool| {
+            let t = format!("{}int{}", "vector<".repeat(most), ">".repeat(most));
+            let mut w = WBuffer::with_origin(100);
+            Encoder::new(&holder_of(&t))
+                .deep(Deep::write(deep))
+                .top(&mut w, &DynObject::new("Holder").with("f", lists(most)))
+                .map(|()| w.len())
+        };
+        let written = crate::streamer::on_small_stack(move || write(true)).expect("on threads");
+        // An object's header, then a collection's, then a count for each.
+        assert_eq!(written, 6 + 6 + 4 * most);
+        // Enough stack for all of it, were it not stopped.
+        let run = std::thread::Builder::new().stack_size(16 << 20);
+        let run = run.spawn(move || write(false)).expect("spawn");
+        match run.join().expect("no panic") {
+            Ok(n) => assert_eq!(n, written),
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+                let said = "set `WriteOptions::deep_threads(true)`";
+                assert!(e.to_string().contains(said), "{e}");
+            }
+        }
+    }
+
+    /// Pointers to collections that a collection holds are behind class
+    /// tags, or null, as ROOT 6.42 writes them with a dictionary. (In pairs
+    /// written member by member, they are the collections alone: see
+    /// `tests/loops.rs`.)
+    #[test]
+    fn pointers_to_collections_are_written_as_root_does() {
+        use crate::core::buffer::RBuffer;
+        use crate::streamer::Decoder;
+        use crate::streamer::frame::OnMismatch;
+        let ints = |v: &[i32]| Value::Array(Scalars::I32(v.to_vec()));
+        let pair = |k: i32, v| {
+            let pair = DynObject::new("pair").with("first", k).with("second", v);
+            Value::Object(Box::new(pair))
+        };
+        // A class tag, with its count; then the same class again, by where
+        // its first tag is (this object starts at 100 in its key).
+        let tag = b"\x40\0\0\x1c\xff\xff\xff\xffvector<int>\0";
+        let first = b"\0\0\0\x02\0\0\0\x01\0\0\0\x02";
+        let lists: &[&[u8]] = &[
+            b"\x40\0\0\x40\0\x01\x40\0\0\x3a\0\x0a\0\0\0\x03",
+            tag,
+            first,
+            b"\x40\0\0\x0c\x80\0\0\x7a\0\0\0\x01\0\0\0\x03",
+            b"\0\0\0\0",
+        ];
+        let maps: &[&[u8]] = &[
+            b"\x40\0\0\x3c\0\x01\x40\0\0\x36\0\x0a\0\0\0\x01\0\0\0\x02\0\0\0\x05",
+            tag,
+            first,
+            b"\0\0\0\x06\0\0\0\0",
+        ];
+        let pairs = |a, b| Value::List(vec![pair(5, a), pair(6, b)]);
+        for (t, value, root) in [
+            (
+                "vector<vector<int>*>",
+                Value::List(vec![ints(&[1, 2]), ints(&[3]), Value::Null]),
+                lists,
+            ),
+            (
+                "vector<map<int,vector<int>*> >",
+                Value::List(vec![pairs(ints(&[1, 2]), Value::Null)]),
+                maps,
+            ),
+        ] {
+            let set = holder_of(t);
+            let root = root.concat();
+            assert_eq!(write_holder(&set, value).expect(t), root, "{t}");
+            let mut d = Decoder::new(&set, crate::streamer::builtin(), OnMismatch::Fail);
+            let read = d.object(&mut RBuffer::new(&root, 100), "Holder").expect(t);
+            let read = read.get("f").expect("f").clone();
+            assert_eq!(write_holder(&set, read).expect(t), root, "{t}");
+        }
+        // One that could not be read is written back as it was.
+        let kept = Value::Opaque {
+            class: "vector<int>".to_owned(),
+            bytes: first.to_vec(),
+        };
+        let written = write_holder(&holder_of("vector<vector<int>*>"), Value::List(vec![kept]));
+        let root = [&[0, 0, 0, 1], tag.as_slice(), first].concat();
+        assert!(written.expect("written").ends_with(&root));
+        let e = write_holder(
+            &holder_of("vector<vector<int>*>"),
+            Value::List(vec![Value::I32(1)]),
+        );
+        let e = e.expect_err("no collection").to_string();
+        assert!(e.contains("expected a collection"), "{e}");
+    }
+
     /// What a collection holds is written as the decoder reads it: a class
-    /// in one of a template, a pointer to a collection, pairs of both.
+    /// in one of a template, and pairs.
     #[test]
     fn items_are_written_as_they_are_read() {
         use crate::core::buffer::RBuffer;
@@ -1415,7 +1595,6 @@ mod tests {
         };
         for (t, value) in [
             ("vector<Box<int>::Hit>", Value::List(vec![hit()])),
-            ("vector<vector<int>*>", Value::List(vec![ints()])),
             ("map<int,vector<int> >", pair(Value::I32(3), ints())),
             (
                 "vector<pair<string,int> >",
@@ -1471,10 +1650,13 @@ mod tests {
         let write = |n: usize| {
             let items = (0..n).map(|i| Value::String(format!("n{i}"))).collect();
             let obj = DynObject::new("Named3").with("fNames", Value::List(items));
-            Encoder::new(&set).top(&mut WBuffer::with_origin(100), &obj)
+            let mut w = WBuffer::with_origin(100);
+            Encoder::new(&set)
+                .top(&mut w, &obj)
+                .map(|()| w.into_inner())
         };
-        assert!(write(3).is_ok());
-        assert!(write(0).is_ok());
+        assert!(write(3).expect("three").ends_with(b"\x02n0\x02n1\x02n2"));
+        assert!(write(0).expect("none").ends_with(&[0; 3]));
         assert_eq!(write(2).expect_err("short").kind(), ErrorKind::InvalidInput);
         assert_eq!(write(4).expect_err("long").kind(), ErrorKind::InvalidInput);
     }
