@@ -232,6 +232,40 @@ mod tests {
         );
     }
 
+    /// The two inputs that timed out on the nightly's runner (10 s, on
+    /// 2026-12-13 and 14): about fifty bytes that make a class its own base
+    /// with a collection whose type nests thousands deep, a name of 48 KB
+    /// and of 16 KB parsed for each object. They stop at a limit, and
+    /// soon: a release build took 3.1 s and 1.5 s, and takes 15 ms at most
+    /// (Apple M4 Pro, 2026-12-14). The bound is for debug builds, as CI
+    /// runs; `nested_types_are_parsed_in_one_pass` is of the time in both.
+    #[test]
+    fn long_nested_types_for_each_object_stop_at_a_limit() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/fuzz/");
+        for (name, limit) in [
+            (
+                "nested-a-long-nested-type-for-each-object.bin",
+                "objects expand too far",
+            ),
+            (
+                "nested-a-long-nested-map-for-each-object.bin",
+                "nested more than 256 deep",
+            ),
+        ] {
+            let data = std::fs::read(format!("{folder}{name}")).expect("read");
+            let Some((0..128, rest)) = data.split_first() else {
+                unreachable!("an input of `nested_objects`")
+            };
+            let start = std::time::Instant::now();
+            let read = crate::streamer::counting_steps(|| crate::streamer::fuzz_nested(rest));
+            let took = start.elapsed();
+            let e = read.expect_err("past a limit");
+            assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded, "{name}: {e}");
+            assert!(e.to_string().contains(limit), "{name}: {e}");
+            assert!(took < std::time::Duration::from_secs(5), "{name}: {took:?}");
+        }
+    }
+
     /// The Zstandard encoder's target, on every run: bytes of little and of
     /// much repetition, at the level their first byte picks.
     #[test]

@@ -369,3 +369,118 @@ fn canonical_ids_make_reads_from_other_places_equal() {
     wrong.set("fPieSlices", Value::List(slices));
     assert_ne!(wrong.with_canonical_ids(), canonical);
 }
+
+fn open_collection_pointers() -> File {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_collection_pointers.root");
+    File::open(path, ReadOptions::new()).expect("open")
+}
+
+/// What is in a value, short: `null`, a number, a list, an object's
+/// members (a pair's, a hit's), after `#` and its id if it has one, or `&`
+/// and the id of the object a reference is to. Ids are numbered from 0 in
+/// the order they are first shown: a read gives them in another order.
+fn shown(v: &Value) -> String {
+    fn show(v: &Value, ids: &mut Vec<u32>) -> String {
+        let mut id = |id: u32| {
+            ids.iter().position(|&i| i == id).unwrap_or_else(|| {
+                ids.push(id);
+                ids.len() - 1
+            })
+        };
+        match v {
+            Value::Null => "null".to_owned(),
+            Value::Array(a) => format!("{:?}", a.to_f64_vec()),
+            Value::List(v) => {
+                let all: Vec<String> = v.iter().map(|v| show(v, ids)).collect();
+                format!("({})", all.join(" "))
+            }
+            Value::Object(o) => {
+                let at = o.id().map_or_else(String::new, |i| format!("#{}", id(i)));
+                let all: Vec<String> = o.members().map(|(_, v)| show(v, ids)).collect();
+                format!("{at}<{}>", all.join(" "))
+            }
+            Value::Ref(to) => format!("&{}", id(to.id())),
+            Value::String(s) => s.clone(),
+            v => v
+                .as_i64()
+                .map_or_else(|| format!("{v:?}"), |n| n.to_string()),
+        }
+    }
+    show(v, &mut Vec::new())
+}
+
+const COLLECTION_POINTERS: [(&str, &str); 9] = [
+    ("fLists", "([1.0, 2.0] [3.0] null)"),
+    ("fMaps", "((<5 [4.0, 5.0]> <6 null>) ())"),
+    ("fCounts", "((<7 8>))"),
+    ("fNames", "((ab c))"),
+    ("fNested", "(([1.0] [2.0, 3.0]))"),
+    ("fHits", "((<9>))"),
+    ("fPointed", "((#0<10> null))"),
+    ("fMap", "(<5 [1.0]> <6 [2.0, 3.0]>)"),
+    ("fPairs", "(<7 [4.0]>)"),
+];
+
+/// Pointers to collections, from ROOT
+/// (`tests/cross/root_collection_pointers.C`): in a collection each is
+/// behind its class tag, or null; in a map or pairs written member by
+/// member, the collections are alone.
+#[test]
+fn pointers_to_collections_are_read() {
+    let file = open_collection_pointers();
+    let once = file.get_dyn("once").expect("once");
+    let tree = file.tree("tree").expect("tree");
+    let whole = tree.column::<Value>("whole").expect("whole").read(..);
+    let whole = whole.expect("whole");
+    for (member, expected) in COLLECTION_POINTERS {
+        assert_eq!(shown(once.get(member).expect(member)), expected);
+        let entry = whole[0].as_object().expect("an object");
+        assert_eq!(shown(entry.get(member).expect(member)), expected);
+        let split = tree.column::<Value>(&format!("split.{member}"));
+        let split = split.expect(member).read(..).expect(member);
+        assert_eq!(shown(&split[0]), expected, "{member}");
+    }
+    assert_eq!(once.get("fAfter").and_then(Value::as_i64), Some(42));
+    // A second pointer to a collection is a copy of it.
+    let twice = file.get_dyn("twice").expect("twice");
+    let lists = "([1.0, 2.0] [3.0] [1.0, 2.0])";
+    assert_eq!(shown(twice.get("fLists").expect("fLists")), lists);
+    let split = tree.column::<Value>("split.fLists").expect("split");
+    assert_eq!(shown(&split.read(..).expect("split")[1]), lists);
+    // A copy of one holding pointers to objects points to them too.
+    let pointed = "((#0<0> #1<10>) (&0 &1) null)";
+    assert_eq!(shown(twice.get("fPointed").expect("fPointed")), pointed);
+    let entry = whole[1].as_object().expect("an object");
+    assert_eq!(shown(entry.get("fPointed").expect("fPointed")), pointed);
+    let split = tree.column::<Value>("split.fPointed").expect("split");
+    assert_eq!(shown(&split.read(..).expect("split")[1]), pointed);
+    assert_eq!(twice.get("fAfter").and_then(Value::as_i64), Some(42));
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// They are written as ROOT writes them: the same bytes, and a collection
+/// pointed to twice, twice.
+#[test]
+fn pointers_to_collections_are_written_back() {
+    let file = open_collection_pointers();
+    let path = std::env::temp_dir().join(format!("rhizoid-pointers-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    for name in ["once", "twice"] {
+        let object = file.get_dyn(name).expect(name);
+        f.put(name, &object).expect(name);
+    }
+    f.finish().expect("finish");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let raw = |f: &File| f.root().read_raw("once").expect("once");
+    assert_eq!(raw(&back), raw(&file));
+    for member in ["fLists", "fPointed"] {
+        let shown = |f: &File| {
+            let twice = f.get_dyn("twice").expect("twice");
+            shown(twice.get(member).expect(member))
+        };
+        assert_eq!(shown(&back), shown(&file), "{member}");
+    }
+    assert!(back.diagnostics().is_empty(), "{:?}", back.diagnostics());
+    std::fs::remove_file(&path).ok();
+}

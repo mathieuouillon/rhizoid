@@ -1390,13 +1390,11 @@ impl WritableFile {
     ) -> Result<()> {
         self.check_copied(set)?;
         let old = self.old_infos()?;
+        let ours = old.iter().flat_map(|set| set.iter()).chain(&self.infos);
+        let anchors: Vec<_> = ours.filter(|i| i.class_name() == "ROOT::RNTuple").collect();
         let infos: Vec<_> = set
             .iter()
-            .filter(|i| {
-                !self
-                    .described(old.as_ref(), i)
-                    .any(|ours| super::is_same_anchor(ours, i))
-            })
+            .filter(|i| !anchors.iter().any(|ours| super::is_same_anchor(ours, i)))
             .cloned()
             .collect();
         self.sources.push(Arc::clone(set));

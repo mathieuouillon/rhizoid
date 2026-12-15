@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_source::{FileOffset, WriteAt};
 
-use super::{DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
+use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
@@ -298,6 +298,26 @@ fn create_copy(copy: &Path, original: &std::fs::File) -> Result<std::fs::File> {
     Ok(sink)
 }
 
+/// Copies what follows the position of `from` to that of `to`. On Linux,
+/// [`std::io::copy`] of a file to a file is the system call
+/// `copy_file_range`, and fails when a signal interrupts it, against its
+/// documentation. Both positions are then past what was copied, and the
+/// next call goes on from there: how many bytes the last one copied is not
+/// the length of the copy.
+fn copy_rest(mut from: &std::fs::File, to: &mut std::fs::File) -> std::io::Result<()> {
+    uninterrupted(|| std::io::copy(&mut from, to).map(drop))
+}
+
+/// Calls `call` again for as long as a signal interrupts it.
+fn uninterrupted<T>(mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    loop {
+        match call() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            done => return done,
+        }
+    }
+}
+
 /// Opens a file read through `source` and written through `sink` for
 /// update: an abort gives it its size back through the sink.
 pub(super) fn open_in(
@@ -377,7 +397,8 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         // Copied through the locked handle (Windows keeps others out).
         let prepared = (|| {
             let mut sink = create_copy(&copy, &original.0)?;
-            let len = std::io::copy(&mut &original.0, &mut sink)?;
+            copy_rest(&original.0, &mut sink)?;
+            let len = sink.metadata()?.len();
             sink.sync_all()?;
             let reader = reader(std::fs::File::open(&copy)?, options.deep_threads)?;
             open_sink(reader, Box::new(sink), options, true).map(|file| (file, len))
@@ -574,7 +595,7 @@ pub(crate) fn open_sink(
         nbytes_name: header.nbytes_name,
         uuid: header.uuid,
         dirs: vec![root],
-        classes: Vec::new(),
+        classes: Classes::default(),
         infos: Vec::new(),
         records: Vec::new(),
         sources: Vec::new(),
@@ -1218,6 +1239,48 @@ mod tests {
         FreeSegment {
             first: FileOffset::new(first),
             last: FileOffset::new(last),
+        }
+    }
+
+    /// A call a signal interrupts is made again, and only such a call.
+    #[test]
+    fn interrupted_calls_are_made_again() {
+        use std::io::ErrorKind::{Interrupted, NotFound};
+
+        let calls = |errors: &[std::io::ErrorKind]| {
+            let mut made = 0;
+            let out = uninterrupted(|| {
+                made += 1;
+                errors.get(made - 1).map_or(Ok(7), |&e| Err(e.into()))
+            });
+            (out.map_err(|e| e.kind()), made)
+        };
+        assert_eq!(calls(&[]), (Ok(7), 1));
+        assert_eq!(calls(&[Interrupted, Interrupted]), (Ok(7), 3));
+        assert_eq!(calls(&[Interrupted, NotFound]), (Err(NotFound), 2));
+    }
+
+    /// A copy goes on from where an interrupted one left both files.
+    #[test]
+    fn a_copy_goes_on_where_it_was() {
+        use std::io::{Read as _, Seek as _};
+
+        let dir = std::env::temp_dir();
+        let name = |what: &str| dir.join(format!("rhizoid-{}-copy-{what}", std::process::id()));
+        let (from, to) = (name("from"), name("to"));
+        std::fs::write(&from, b"0123456789").expect("write");
+        std::fs::write(&to, b"0123").expect("write");
+        let mut original = std::fs::File::open(&from).expect("open");
+        original.read_exact(&mut [0; 4]).expect("read");
+        let mut copy = std::fs::File::options()
+            .write(true)
+            .open(&to)
+            .expect("open");
+        copy.seek(std::io::SeekFrom::Start(4)).expect("seek");
+        copy_rest(&original, &mut copy).expect("copy");
+        assert_eq!(std::fs::read(&to).expect("read"), b"0123456789");
+        for path in [from, to] {
+            std::fs::remove_file(path).expect("remove");
         }
     }
 

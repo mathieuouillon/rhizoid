@@ -34,6 +34,7 @@ file's size does not justify.
 |---|---|---|
 | A decompressed object | 1 GiB, or 64 MiB with `ReadLimits::untrusted()`; settable | `ReadLimits` |
 | Nested objects and collections | 256 deep (64 on `wasm32`); past 256 KiB of the caller's stack, `LimitExceeded`; with `deep_threads`, past 64 KiB of it, recursion continues on a thread of 16 MiB of its own (`rhizoid-deep`), and again past 12 MiB of that one | object decoder, encoder, merging trees |
+| A type's name | 4096 `<`, `>` and `,`, not counting those nested deeper than collections may be | object decoder, encoder |
 | Threads started to read one object, with `deep_threads` | 131 072, or 4096 with `ReadLimits::untrusted()`; settable (writes have none) | `ReadLimits` |
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
@@ -169,6 +170,13 @@ measured, as a frame may be large; but without threads, a step more than
 each size in a region of its own, a region away from the others, and no
 frame of rhizoid's is that large.
 
+That proof shows at one read or another, by where the sanitizer puts the locals: before
+it, objects nested deep read, and after it, the same ones are refused. So the nightly
+fuzzes with `ASAN_OPTIONS=detect_stack_use_after_return=0`, on a stack as programs have
+it, and so should a fuzzer run by hand on Linux. rhizoid has no unsafe code of its own;
+what the option would find, a local of a dependency used after its function returned,
+is not looked for. The other checks of AddressSanitizer are.
+
 ## Cycles
 
 Structures can point to themselves: a class that is its own base, a directory whose
@@ -203,8 +211,16 @@ All of these were real, in this code, and each has a test:
 | fuzzing (`streamer_infos`, `edited_files`) | a pointed-to object whose byte count ended inside its own class tag, kept as its bytes, ending before it started | 1.7.0 |
 | review | `rhizoid-object-store`'s `from_url` on an environment variable whose name or value is not Unicode: `std::env::vars` panics on it | 1.7.0 |
 | review | a panic inside a codec, another crate's, ended the program; it is caught and returned as an error | 1.7.0 |
-| fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | Unreleased |
-| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | Unreleased |
+| fuzzing (`nested`) | under AddressSanitizer, 60 000 values of a collection each decoded on a thread of its own, the sanitizer's fake stack taken for a deep recursion: 13 s for 11 bytes on the nightly's runner | 2.0.0 |
+| fuzzing (`sources_agree`) | a tree whose branches each read past their byte count into the next: each level read twice, 60 ms for each read of a file of 97 KB whose objects' buffer is 15 KB, seconds under the fuzzer | 2.0.0 |
+| fuzzing (`nested`) | a member's type that nests thousands deep, its name read again at each level, for every object: 25 s for 22 KB of objects and a name of 48 KB | Unreleased |
+| review | a class described twice at one version, with a type that nests thousands deep: comparing the two overflowed the stack | Unreleased |
+| review | a class described many times at one version, each description compared with every other: 4.5 s to read one object with 100 of them | Unreleased |
+| review | objects of many layouts of a class, read from a file that describes it many times, then written: each layout compared with every other, for every other, 11 s for 2000 of them | Unreleased |
+| review | a type nested 250 deep, parsed or compared by recursion, up to 180 KB of the stack beyond what a read may take | Unreleased |
+| review | a type's name of millions of brackets or commas, parsed into about a hundred times its size | Unreleased |
+| review | a collection nested thousands deep, by its type and its value, overflowed the stack when written | Unreleased |
+| fuzzing (`update_ops`) | on Linux, a signal that interrupts the copy of a `copy_on_write` update failed the update (the file was left as it was) | Unreleased |
 | review | objects read by decoders, each behind a pointer of the one around it, whose stack was not counted: 250 deep overflowed a thread of 512 KiB | Unreleased |
 | review | many objects whose decoders read pointers, each going through all the objects read before it | Unreleased |
 

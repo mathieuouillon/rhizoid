@@ -98,6 +98,52 @@ All notable changes, per release.
 - Reading many objects whose decoders read pointers, or that are kept as
   their bytes, no longer takes time that grows as the square of their
   number.
+- A type that nests deep is parsed in one pass over its name. Each level
+  read the rest of the name twice, up to 256 levels, and the type of a
+  member is parsed for each object: 1400 small objects of a class with one
+  empty collection, whose type has a name of 48 KB, took 25 s in a release
+  build (Apple M4 Pro, 2026-12-14). Writing parses it once too: 50 objects
+  of a type 60 deep around a name of 60 KB took 288 ms to write, and 6 ms
+  to read.
+- A class described twice at one version, with a type that nests thousands
+  deep, no longer overflows the stack when an object of it is read, which
+  ended the program. Types nested past the limit of collections (256) are
+  the same only if spelled the same; else the class has two layouts, and
+  its objects are refused, as before.
+- An object of a class described many times at one version is read in a time
+  that grows with the number of descriptions, not with its square, and so
+  are the values of a split branch: one object took 4.5 s with 100
+  descriptions of types 250 deep.
+- A type with more than 4096 `<`, `>` and `,` in its name is refused
+  (`LimitExceeded`): parsing one took up to about a hundred times the
+  memory of its name. Those nested deeper than 256 are not counted.
+- Writing a collection nested deeper than 256 is refused, as reading it
+  is (`LimitExceeded`): it overflowed the stack. Past 256 KiB of the
+  caller's stack it needs `deep_threads`, as nested objects do.
+- A type is parsed, and two are compared, without recursion: one nested 250
+  deep took up to 180 KB of the stack, over the 256 KiB of it a read may
+  take.
+- Writing objects of many layouts of a class, read from a file that
+  describes it many times, takes a time that grows as the square of their
+  number at most, not as its cube: an object that holds one of each of 2000
+  layouts took 11 s to write a second time into a file.
+- Pointers to collections that a collection holds (`vector<vector<int>*>`)
+  are read: ROOT writes a class tag before each, or 0 for a null one, and
+  the tag was taken for the collection, an error. They are written as ROOT
+  writes them, where they were refused; one pointed to twice is read, and
+  written, as two, and the objects it points to (`vector<vector<Hit*>*>`)
+  are the same objects in both.
+- Collections of a class inside a template (`vector<A<B>::C>`) are written
+  as they are read. They were refused.
+- On Linux, a `copy_on_write` update goes on when a signal interrupts the
+  copy of the file. It failed with "Interrupted system call", and left the
+  file as it was: `std::io::copy` does not call Linux's `copy_file_range`
+  again, against its documentation.
+- **Project:** the nightly fuzzes with AddressSanitizer's
+  `detect_stack_use_after_return` off. With it, locals live on the heap,
+  rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
+  65 deep read through one source and refused through the next. The `crash`
+  job also runs an update whose copy is interrupted (`strace`).
 
 ## 2.0.0 — 2026-12-11
 
