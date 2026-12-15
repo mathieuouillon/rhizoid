@@ -636,9 +636,9 @@ pub trait SyncReadable: Readable {
     fn runs_of(&self, _name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
         selection.resolve(self.num_entries_())
     }
-    /// The byte ranges reading `name` over `runs` fetches.
+    /// The byte ranges reading `name` as `wanted` over `runs` fetches.
     #[doc(hidden)]
-    fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>>;
+    fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>>;
     /// The size of the file.
     #[doc(hidden)]
     fn file_len(&self) -> u64;
@@ -716,9 +716,16 @@ impl SyncReadable for Tree {
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Tree::with_source(self, source)
     }
-    fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        self.find_branch(name)
-            .map(|b| Tree::plan(self, b, runs))
+    fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
+        // As `read_column` reads it.
+        let whole = wanted != Wanted::Own || self.reads_whole(name);
+        let branch = if whole {
+            self.objects_branch(name).ok()
+        } else {
+            self.find_branch(name)
+        };
+        branch
+            .map(|b| Tree::plan(self, b, whole, runs))
             .unwrap_or_default()
     }
     fn file_len(&self) -> u64 {

@@ -3,10 +3,11 @@
 //! `RHIZOID_CORPUS`, in the corpus.
 //!
 //! ROOT stores its dictionary's checksum (`TClass::GetCheckSum`); ours is
-//! computed from the description (`TStreamerInfo::GetCheckSum`). The two
-//! agree but for classes whose members are `std::unique_ptr` (hashed under
-//! that name by the dictionary, as a pointer in the description). ROOT 5
-//! files used older variants of the checksum.
+//! computed from the description. The two agree but for what a description
+//! does not give: members that are a `std::unique_ptr` (described as a
+//! pointer) or a `std::array` (as a C array), and classes ROOT reads as
+//! collections (one element, `This`). ROOT 5 files used older variants of
+//! the checksum.
 
 use std::path::{Path, PathBuf};
 
@@ -46,37 +47,26 @@ fn checksums_are_root_s() {
         ("TArrayF", 0x5a0b_f6f1),
         ("TArrayD", 0x7139_ef34),
     ];
-    /// Where the two checksums differ, and why:
+    /// The descriptions whose checksum is not what ROOT stored, by class
+    /// and the checksum stored:
     /// - `TF1`: members held by `std::unique_ptr`;
-    /// - `TObjArray`, `TRefTable`: abstract bases whose dictionary
-    ///   checksums no file stores;
-    /// - ATLAS `xAOD` templates: names the dictionary resolves through
-    ///   typedefs.
-    const EXCEPTIONS: [&str; 6] = [
-        "TF1",
-        "TObjArray",
-        "TRefTable",
-        "DataVector<xAOD::TriggerMenuJson_v1>",
-        "DataVector<xAOD::TruthMetaData_v1>",
-        "xAOD::CutBookkeeperContainer_v1",
+    /// - the others: a member that is a `std::array<T, N>`, which the
+    ///   dictionary hashes as `array<T,N>` and the description gives as
+    ///   `T[N]`.
+    const EXCEPTIONS: [(&str, u32); 4] = [
+        ("TF1", 0x7223_ffd8),
+        ("mu2e::CrvHitInfoReco", 0x28b4_05fb),
+        ("AnalysisTree::EventHeader", 0xbe0f_ff4b),
+        ("ExampleFail", 0xa015_597b),
     ];
-    /// Collections are checksummed through ROOT's collection proxy, not
-    /// from members; this crate never writes their descriptions. ROOT
-    /// stores one checksum for every `pair` (of a map's entries).
-    fn is_collection(class: &str) -> bool {
-        [
-            "pair<",
-            "vector<",
-            "list<",
-            "deque<",
-            "set<",
-            "multiset<",
-            "map<",
-            "multimap<",
-            "unordered_",
-        ]
-        .iter()
-        .any(|p| class.trim_start_matches("std::").starts_with(p))
+    /// Classes ROOT reads as collections, described by one element, `This`:
+    /// it checksums them by their names (and, for some of ATLAS's
+    /// `DataVector`s, bases the description does not give), not from that
+    /// element; this crate never writes their descriptions. ROOT stores one
+    /// checksum for every `pair` (of a map's entries).
+    fn is_collection(info: &StreamerInfo) -> bool {
+        info.class_name().starts_with("pair<")
+            || matches!(info.elements(), [only] if only.name() == "This")
     }
     let (mut checked, mut differ) = (0, Vec::new());
     let files: Vec<(PathBuf, Vec<StreamerInfo>)> = files()
@@ -107,18 +97,15 @@ fn checksums_are_root_s() {
         };
         for info in infos {
             // Classes ROOT writes without a computed checksum.
-            if info.checksum() == 0
-                || info.class_version() <= 0
-                || EXCEPTIONS.contains(&info.class_name())
-                || is_collection(info.class_name())
-            {
+            if info.checksum() == 0 || info.class_version() <= 0 || is_collection(info) {
                 continue;
             }
             checked += 1;
             let ours = info.compute_checksum(base);
-            if ours != info.checksum() {
+            let excepted = EXCEPTIONS.contains(&(info.class_name(), info.checksum()));
+            if (ours == info.checksum()) == excepted {
                 differ.push(format!(
-                    "{}: {} v{} stored {:#010x}, computed {ours:#010x}",
+                    "{}: {} v{} stored {:#010x}, computed {ours:#010x} (excepted: {excepted})",
                     path.file_name().expect("name").to_string_lossy(),
                     info.class_name(),
                     info.class_version(),
@@ -131,7 +118,7 @@ fn checksums_are_root_s() {
     differ.dedup();
     assert!(
         differ.is_empty(),
-        "{checked} checked, {} differ:\n{}",
+        "{checked} checked, {} are not as expected:\n{}",
         differ.len(),
         differ.join("\n")
     );

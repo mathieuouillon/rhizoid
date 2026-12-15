@@ -55,7 +55,8 @@ makes the installed ROOT write the file afresh.
 - `codecs.rs`: one file from ROOT with every codec; every codec rhizoid writes; updates
   keep a file's codec.
 - `checksum.rs`: our class checksums against the ones ROOT stored, for every description
-  in every ROOT 6 file at hand.
+  in every ROOT 6 file at hand, but those that do not give it (`std::array` and
+  `std::unique_ptr` members, classes read as collections).
 
 ### `cases.rs`: data-driven {#cases}
 
