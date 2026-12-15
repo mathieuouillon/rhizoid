@@ -1196,32 +1196,6 @@ mod tests {
                 )
             );
         }
-        // ROOT takes one sign at most into a power, and skips a `(` just
-        // after it: `x^!x` is `pow(x,)!x` to it, `x^--x` is `pow(x,-)-x`,
-        // and `x^-(x+1)` is `pow(x,-(x)+1)`.
-        for (expression, around) in [
-            ("x^!x", "x^!x"),
-            ("2**!x", "2^!x"),
-            ("x^--x", "x^--x"),
-            ("x^- -x", "x^--x"),
-            ("x^+-2", "x^+-2"),
-            ("x^-+2", "x^-+2"),
-            ("x^-!x", "x^-!x"),
-            ("x^-(x+1)", "x^-(x+1)"),
-            ("x^+(x*2)", "x^+(x*2)"),
-            ("x^-(-x)", "x^-(-x)"),
-            ("x^-()", "x^-()"),
-        ] {
-            assert_eq!(
-                refused(expression, 0),
-                format!(
-                    "the formula `{expression}` has a power that starts with `!`, with two \
-                     signs or with a sign and `(`, in `{around}`, where ROOT 6.42 ends the \
-                     power too early (`x^-(x+1)` is `pow(x,-(x)+1)` to it): put the whole \
-                     power in parentheses, as `x^(-(x+1))`"
-                )
-            );
-        }
         assert_eq!(
             refused("x!", 0),
             "the formula `x!` has `!` after a value, in `x!`: `!` comes before what it negates"
@@ -1286,6 +1260,38 @@ mod tests {
         ] {
             let f = Function1::new("f", expression, 0.0, 1.0, vec![]).expect(expression);
             assert_eq!(f.formula(), formula);
+        }
+    }
+
+    /// Powers that ROOT 6.42 ends too early, and builds into another
+    /// function or none.
+    #[test]
+    fn powers_root_cuts_short_are_refused() {
+        // ROOT takes one sign at most into a power, and skips a `(` just
+        // after it: `x^!x` is `pow(x,)!x` to it, `x^--x` is `pow(x,-)-x`,
+        // and `x^-(x+1)` is `pow(x,-(x)+1)`.
+        for (expression, around) in [
+            ("x^!x", "x^!x"),
+            ("2**!x", "2^!x"),
+            ("x^--x", "x^--x"),
+            ("x^- -x", "x^--x"),
+            ("x^+-2", "x^+-2"),
+            ("x^-+2", "x^-+2"),
+            ("x^-!x", "x^-!x"),
+            ("x^-(x+1)", "x^-(x+1)"),
+            ("x^+(x*2)", "x^+(x*2)"),
+            ("x^-(-x)", "x^-(-x)"),
+            ("x^-()", "x^-()"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has a power that starts with `!`, with two \
+                     signs or with a sign and `(`, in `{around}`, where ROOT 6.42 ends the \
+                     power too early (`x^-(x+1)` is `pow(x,-(x)+1)` to it): put the whole \
+                     power in parentheses, as `x^(-(x+1))`"
+                )
+            );
         }
     }
 
