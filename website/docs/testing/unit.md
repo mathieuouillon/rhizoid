@@ -15,8 +15,8 @@ provoke.
 | `tree` | 33 | branches: names and paths, string headers, twins, counts by reference, baskets in the tree object, depth |
 | `streamer::info` | 24 | classification of elements, checksums, odd type names, two layouts of a class |
 | `compress` | 22 | each codec, block limits, damaged blocks, a codec's panic |
+| `objects::function` | 21 | `TF1`s built from formulas and points, written as ROOT writes them; what ROOT would expand wrongly, crash on or rewrite into something else (brackets that do not match, operators without values, a power beside a comma), refused |
 | `io::xrootd_gsi` | 18 | GSI: the wire layout, a recorded server's answer, chains, revocation lists, hosts, Diffie-Hellman, against OpenSSL |
-| `objects::function` | 17 | `TF1`s built from formulas and points, written as ROOT writes them; what ROOT would expand wrongly, refused |
 | `ntuple::format` | 16 | envelopes, frames, schema extensions, what is refused |
 | `streamer::stack` | 15 | deep recursion: the caller's stack, threads of rhizoid's own and their limit, a sanitizer's fake stack |
 | `write::update` | 15 | commit order, free space, sinks refused, interrupted copies |

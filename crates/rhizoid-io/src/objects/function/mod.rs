@@ -127,8 +127,10 @@ impl Function1 {
     /// `breitwigner`, `chebN` (0 to 10), `polN`, normalized with an `n`
     /// (`gausn`, `landaun`, `crystalballn`), the first of their parameters
     /// numbered in parentheses (`gaus(0)+expo(3)`), as `xgaus` or
-    /// `gaus[x]`. A shortcut alone names its parameters as ROOT does
-    /// (`Constant`, `Mean`, `Sigma`). Linear parts, `x++sin(x)`, are a sum
+    /// `gaus[x]`, or of x twice (`gaus[x,x]`, `bigaus[x,x]`). A shortcut
+    /// alone names its parameters as ROOT does (`Constant`, `Mean`,
+    /// `Sigma`; `Constant`, `MeanX`, `SigmaX`, `MeanY`, `SigmaY` for
+    /// `gaus[x,x]`, and `Rho` for `bigaus[x,x]`). Linear parts, `x++sin(x)`, are a sum
     /// of the parts each multiplied by a parameter, kept as ROOT keeps them
     /// for linear fits. `CONV(f,g)` is the convolution of two functions,
     /// each an expression of its own, which ROOT computes when it evaluates
@@ -161,8 +163,14 @@ impl Function1 {
     /// (`x++`); `NSUM(…)`, whose terms ROOT normalizes by integrals that
     /// only evaluating them gives; `CONV` with other than two non-empty
     /// functions, or `CONV` or `NSUM` inside an expression; a lambda
-    /// expression (`[](…)`); a `[` or `"` left open; `^` with nothing on
-    /// one side; a parameter name with `**`, `--`, `++`, `^` or `@` (which
+    /// expression (`[](…)`); brackets that do not match (`gaus)`, `(x`,
+    /// `{(x})`, counted in strings too), on which ROOT crashes or which it
+    /// does not compile, or `++` inside brackets (`sin(x++1)`); an operator
+    /// without a value where it needs one (`x+`, `*x`, `2^^^3`, `x!`), an
+    /// empty argument (`max(x,)`) or empty brackets (`x*()`); a power
+    /// beside a comma or the `:` of `?:` (`max(x^2,3)`), which ROOT takes
+    /// into the power (`max(pow(x,2,3))`), to be written in parentheses
+    /// (`max((x^2),3)`); a parameter name with `**`, `--`, `++`, `^` or `@` (which
     /// ROOT rewrites); or a parameter numbered with a leading zero (`[01]`)
     /// or beyond 2147483647.
     pub fn new(
@@ -1010,6 +1018,244 @@ mod tests {
         }
     }
 
+    /// Brackets that do not match, which ROOT 6.42 crashes on or does not
+    /// compile, when it builds the function and when it reads it.
+    #[test]
+    fn brackets_that_do_not_match_are_refused() {
+        for (expression, closing, opening) in [
+            ("gaus)", ")", "("),
+            (")x)^2", ")", "("),
+            ("x)", ")", "("),
+            ("sin(x))", ")", "("),
+            ("x+[0])", ")", "("),
+            ("x]", "]", "["),
+            ("x}", "}", "{"),
+        ] {
+            assert_eq!(
+                refused(expression, 3),
+                format!(
+                    "the formula `{expression}` has a `{closing}` that closes nothing, in \
+                     `{expression}`, on which ROOT 6.42 crashes: remove it, or open it with \
+                     `{opening}`"
+                )
+            );
+        }
+        for (expression, open, closing, rest) in [
+            ("(x", "(", ")", "(x"),
+            ("sin(x", "(", ")", "(x"),
+            ("((x)", "(", ")", "((x)"),
+            ("[0]*(x+1", "(", ")", "(x+1"),
+            ("{x", "{", "}", "{x"),
+            ("gaus[x", "[", "]", "[x"),
+        ] {
+            assert_eq!(
+                refused(expression, 1),
+                format!(
+                    "the formula `{expression}` has a `{open}` not closed by `{closing}`: `{rest}`"
+                )
+            );
+        }
+        assert_eq!(
+            refused("{(x})", 0),
+            "the formula `{(x})` has a `}` where the `(` of `{(x})` is still open: close \
+             brackets in the order they are opened"
+        );
+        // ROOT counts brackets in strings.
+        assert_eq!(
+            refused("x+\"a)\"", 0),
+            "the formula `x+\"a)\"` has a `)` where the `\"` of `x+\"a)\"` is still open: \
+             close brackets in the order they are opened (ROOT counts brackets in strings too)"
+        );
+        // A long expression is quoted around where it goes wrong.
+        assert_eq!(
+            refused("[0]*x+[1]*x*x+[2]*x*x*x)+[3]", 4),
+            "the formula `[0]*x+[1]*x*x+[2]*x*x*x)+[3]` has a `)` that closes nothing, in \
+             `*x+[2]*x*x*x)+[3]`, on which ROOT 6.42 crashes: remove it, or open it with `(`"
+        );
+        // `++` splits the expression where it is, brackets or not.
+        for expression in ["(x++x)", "sin(x++1)"] {
+            assert_eq!(
+                refused(expression, 2),
+                format!(
+                    "the formula `{expression}` has linear parts (`++`) inside brackets: ROOT \
+                     splits the whole expression at each `++`, so that one part opens what \
+                     another closes, and crashes on it: write `++` only between whole parts, \
+                     as `x++(x+1)`"
+                )
+            );
+        }
+        assert_eq!(names("x++(x+1)", 2), ["p0", "p1"]);
+    }
+
+    /// Operators without a value where they need one, and empty brackets
+    /// or arguments: C++ does not compile them, and ROOT rewrites some
+    /// into something else (`2^^^3` is `pow(2,pow(pow(,,3)))` to it).
+    #[test]
+    fn operators_without_their_values_are_refused() {
+        for (expression, operator, around) in [
+            ("2^^^3", "`^` (or `**`)", "2^^^3"),
+            ("x^^2", "`^` (or `**`)", "x^^2"),
+            ("x**^2", "`^` (or `**`)", "x^^2"),
+            ("^x", "`^` (or `**`)", "^x"),
+            ("*x", "`*`", "*x"),
+            ("x+*2", "`*`", "x+*2"),
+            ("x**/2", "`/`", "x^/2"),
+            ("x//2", "`/`", "x//2"),
+            ("x*(/2)", "`/`", "x*(/2)"),
+            ("x?*1", "`*`", "x?*1"),
+            ("x&&||1", "`||`", "x&&||1"),
+            ("x++*2", "`*`", "x++*2"),
+            ("max(x,*2)", "`*`", "max(x,*2)"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has {operator} with no value before it, in \
+                     `{around}`: give what it applies to"
+                )
+            );
+        }
+        for (expression, operator) in [("sin(x*)", "`*`"), ("max(x+,1)", "`+`"), ("x<(x-)", "`-`")]
+        {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has {operator} with no value after it, in \
+                     `{expression}`: give what it applies to"
+                )
+            );
+        }
+        for (expression, operator) in [
+            ("x+", "`+`"),
+            ("x-", "`-`"),
+            ("x**", "`^` (or `**`)"),
+            ("x^", "`^` (or `**`)"),
+            ("x>0?", "`?`"),
+            ("!", "`!`"),
+            ("x,", "`,`"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` ends with {operator}, with no value after it: \
+                     give what it applies to"
+                )
+            );
+        }
+        for expression in ["max(x,)", "sin(,x)", "f(x,,1)"] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has an empty argument, in `{expression}`: give \
+                     each argument, or none"
+                )
+            );
+        }
+        for (expression, empty) in [("x*()", "()"), ("()", "()"), ("{}", "{}"), ("x+{}", "{}")] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has `{empty}` with nothing in it, in \
+                     `{expression}`: give what goes inside"
+                )
+            );
+        }
+        assert_eq!(
+            refused("x!", 0),
+            "the formula `x!` has `!` after a value, in `x!`: `!` comes before what it negates"
+        );
+        for expression in ["x++", "++x", "x++++x", "sin(x++)"] {
+            assert!(
+                refused(expression, 2).ends_with(
+                    "has an empty linear part (`++` at an end, or twice): give each part, as \
+                     `x++x*x`"
+                ),
+                "{expression}"
+            );
+        }
+    }
+
+    /// What ROOT 6.42 reads: signs, `!`, `::`, `?:` (`a?:b` too), calls
+    /// without arguments, numbers with an exponent.
+    #[test]
+    fn operators_with_their_values_are_taken() {
+        for expression in [
+            "-x",
+            "x*-2",
+            "x- -[0]",
+            "x--2",
+            "-x^-2",
+            "!x",
+            "x!=1&&!(x>2)",
+            "x<-1",
+            "x>=1||x<=-1",
+            "x>0?x:1",
+            "x?:1",
+            "TMath::Pi()*x",
+            "1e-3*x+2E+4",
+            "x[0]*[0]",
+            "+x",
+        ] {
+            let values = usize::from(expression.contains("[0]"));
+            Function1::new("f", expression, 0.0, 1.0, vec![0.0; values]).expect(expression);
+        }
+    }
+
+    /// A power beside a comma or the `:` of `?:`: ROOT takes the comma
+    /// into the power (`max(x^2,3)` is `max(pow(x,2,3))` to it), and reads
+    /// it with the power in parentheses, as written.
+    #[test]
+    fn a_power_beside_a_comma_is_refused() {
+        for (expression, power, root, written) in [
+            ("max(x^2,3)", "x^2,3", "pow(x,2,3)", "x^2"),
+            ("max(x^3,3.)", "x^3,3.", "pow(x,3,3.)", "x^3"),
+            ("max(3,x^3)", "3,x^3", "pow(3,x,3)", "x^3"),
+            ("pow(x^2,2)", "x^2,2", "pow(x,2,2)", "x^2"),
+            ("TMath::Max(x,2**x)", "x,2^x", "pow(x,2,x)", "2^x"),
+            ("max(x^2,x^3)", "2,x^3", "pow(2,x,3)", "x^3"),
+            ("max(max(x^3,1),2)", "x^3,1", "pow(x,3,1)", "x^3"),
+            ("max(1,x^-2)", "1,x^-2", "pow(1,x,-2)", "x^-2"),
+            ("x^2,3", "x^2,3", "pow(x,2,3)", "x^2"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has a power beside a comma, `{power}`, which \
+                     ROOT 6.42 reads as one power, `{root}`, as a comma does not end what it \
+                     raises: put the power in parentheses, as `({written})`"
+                )
+            );
+        }
+        for (expression, power, root, written) in [
+            ("x>0?x^2:1", "x^2:1", "pow(x,2:1)", "x^2"),
+            ("x>0?1:x^2", "1:x^2", "TMath::Sq(1:x)", "x^2"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has a power beside the `:` of `?:`, \
+                     `{power}`, which ROOT 6.42 reads as one power, `{root}`, as the `:` of \
+                     `?:` does not end what it raises: put the power in parentheses, as \
+                     `({written})`"
+                )
+            );
+        }
+        // In parentheses, or with what is raised or the power in them.
+        for (expression, formula) in [
+            ("max((x^3),3.)", "max((pow(x,3)),3.)"),
+            ("x>0?(x^2):1", "x>0?(TMath::Sq(x)):1"),
+            ("max(x^(1+1),3)", "max(pow(x,(1+1)),3)"),
+            ("x^max(1,2)", "pow(x,max(1,2))"),
+            ("max(1,2)^x", "pow(max(1,2),x)"),
+            ("TMath::Pi()^x", "pow(TMath::Pi(),x)"),
+            ("x^TMath::Pi()", "pow(x,TMath::Pi())"),
+            ("x>0?x:(x[0]^2)", "x>0?x:(TMath::Sq(x[0]))"),
+        ] {
+            let f = Function1::new("f", expression, 0.0, 1.0, vec![]).expect(expression);
+            assert_eq!(f.formula(), formula);
+        }
+    }
+
     #[test]
     fn what_rhizoid_cannot_count_is_refused() {
         assert_eq!(
@@ -1189,7 +1435,6 @@ mod tests {
             ("xgausn", 3, "xgausn", "gaus"),
             ("[xgaus]*x", 1, "[xgaus]", "gaus"),
             ("mygaus(x)", 0, "mygaus(x)", "gaus"),
-            ("gaus[x", 3, "gaus[x", "gaus"),
             ("gaus[x[0]]", 3, "gaus[x[0]]", "gaus"),
             ("gaus[gaus[gaus[x]]]", 3, "gaus[gaus[gaus[x]]]", "gaus"),
         ] {
@@ -1297,11 +1542,13 @@ mod tests {
         );
         assert_eq!(
             refused("x^", 0),
-            "the formula `x^` ends with `^`: give the power"
+            "the formula `x^` ends with `^` (or `**`), with no value after it: give what it \
+             applies to"
         );
         assert_eq!(
             refused("^x", 0),
-            "the formula `^x` starts with `^`: give what is raised to the power"
+            "the formula `^x` has `^` (or `**`) with no value before it, in `^x`: give what \
+             it applies to"
         );
     }
 
@@ -1650,7 +1897,7 @@ mod tests {
             }
             seen += 1;
         }
-        assert_eq!(seen, 39);
+        assert_eq!(seen, 47);
         assert!(differ.is_empty(), "{}", differ.join("\n"));
     }
 

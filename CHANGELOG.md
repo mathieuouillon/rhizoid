@@ -36,6 +36,18 @@ All notable changes, per release.
 
 ### Fixed
 
+- `Function1::new` refuses, saying why, the formulas ROOT 6.42 crashes on
+  or does not compile, or rewrites into something it cannot compile, when
+  it builds the function and when it reads the file: brackets that do not match
+  (`gaus)`, `)x)^2`, `(x`, `x]`, counted in strings too as ROOT counts
+  them) and `++` inside brackets (`sin(x++1)`); an operator without a value
+  where it needs one (`x+`, `*x`, `2^^^3`, `x!`), an empty argument
+  (`max(x,)`) or empty brackets (`x*()`); and a power beside a comma or the
+  `:` of `?:` (`max(x^2,3)`, which ROOT makes `max(pow(x,2,3))`), which the
+  error says to put in parentheses, `max((x^2),3)`, as ROOT reads it.
+- The parameters of `gaus[x,x]`, `gaus[x,x,x]` and `bigaus[x,x]` alone are
+  named as ROOT names them (`Constant`, `MeanX`, `SigmaX`, `MeanY`,
+  `SigmaY`, then `MeanZ`, `SigmaZ` or `Rho`), not `p0`, `p1`, ….
 - Pointers to `std::string` that collections hold (`std::vector<std::string*>`,
   a list, a set, a map's keys or values, a vector of vectors of them) are
   read and written as ROOT 6.42 writes them: the string alone, a null one
