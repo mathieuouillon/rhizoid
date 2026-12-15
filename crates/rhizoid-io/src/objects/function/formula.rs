@@ -41,12 +41,16 @@ pub(super) struct Formula {
     pub(super) linear_parts: Vec<(String, Formula)>,
 }
 
+/// Why an expression is refused: it is empty (or `{}`, which ROOT takes
+/// as no formula).
+const EMPTY: &str = "is empty: a function needs an expression, such as `[0]*x+[1]`";
+
 /// What ROOT reads in an expression: the formula it stores, or why
 /// rhizoid refuses it (to follow "the formula `…`"). `count` is the number
 /// of values given, which bounds the parameters a shortcut or `[N]` makes.
 pub(super) fn parse(expression: &str, count: usize) -> Result<Formula, String> {
     if expression.bytes().all(|b| b == b' ') {
-        return Err("is empty: a function needs an expression, such as `[0]*x+[1]`".into());
+        return Err(EMPTY.into());
     }
     balanced(expression)?;
     check_brackets(expression)?;
@@ -56,6 +60,7 @@ pub(super) fn parse(expression: &str, count: usize) -> Result<Formula, String> {
     f.replace_all(b"**", b"^");
     f.replace_all(b"++", b"@");
     f.replace_all(b" ", b"");
+    braces(&f)?;
     operators(&f)?;
     steps.pol_n(&mut f, count)?;
     steps.parametrized(&mut f, count)?;
@@ -121,6 +126,10 @@ fn order_key(name: &str) -> (bool, u64, &[u8]) {
     }
 }
 
+/// Why `[]` is refused.
+const EMPTY_NAME: &str = "has an empty parameter name `[]` (a lambda expression?): rhizoid \
+                          writes formulas only; name each parameter, as `[0]` or `[name]`";
+
 /// Refuses parameters ROOT would rewrite before it reads them: names with
 /// what ROOT rewrites everywhere (`**`, `--`, `++`) or reads as a power,
 /// and ranges of parameters, which ROOT writes out (`[0..2]`).
@@ -129,12 +138,16 @@ fn check_brackets(expression: &str) -> Result<(), String> {
     let mut rest = expression;
     while let Some(open) = rest.find('[') {
         let after = rest.get(open + 1..).unwrap_or_default();
-        // An unclosed `[` is refused when the parameters are found.
+        // `balanced` has refused a `[` left open.
         let Some(len) = after.find(']') else {
             return Ok(());
         };
         let raw = after.get(..len).unwrap_or_default();
         let name: String = raw.chars().filter(|&c| c != ' ').collect();
+        // Before `braces`, which a lambda's body would meet first.
+        if name.is_empty() {
+            return Err(EMPTY_NAME.into());
+        }
         if let Some((lo, hi)) = name.split_once("..")
             && digits(lo)
             && digits(hi)
@@ -217,7 +230,15 @@ fn balanced(expression: &str) -> Result<(), String> {
             _ => {}
         }
     }
-    match open.last() {
+    // A bracket in a string that is closed (`x+"("`) leaves the closing
+    // `"` on top: what is not closed is the bracket under it.
+    let in_string = open.iter().any(|&(o, _)| o == '"');
+    let unclosed = open
+        .iter()
+        .rev()
+        .find(|&&(o, _)| o != '"')
+        .or_else(|| open.last());
+    match unclosed {
         None => Ok(()),
         Some(&(o, at)) => {
             let rest: String = expression
@@ -234,9 +255,74 @@ fn balanced(expression: &str) -> Result<(), String> {
                 '[' => ']',
                 _ => '}',
             };
-            Err(format!("has a `{o}` not closed by `{closing}`: `{rest}`"))
+            let strings = if in_string {
+                " (ROOT counts brackets in strings too)"
+            } else {
+                ""
+            };
+            Err(format!(
+                "has a `{o}` not closed by `{closing}`: `{rest}`{strings}"
+            ))
         }
     }
+}
+
+/// Refuses braces anywhere but around the whole expression (`{x*2}`,
+/// `{{x}}`), and a comma at the top of those. ROOT 6.42 compiles the
+/// braces as C++ when it builds the function (`{x}+1` is not C++, nor is
+/// `{x,1}` a number), and stores the formula without them, so that what it
+/// reads from the file is another formula (`x+1`, `x,1`). `f` is the
+/// formula without spaces, its brackets balanced.
+fn braces(f: &Text) -> Result<(), String> {
+    let bytes = f.0.as_slice();
+    // Where each bracket closes, by depth: the outer braces are those whose
+    // `{` closes at the end.
+    let closes_at_end = |s: &[u8]| {
+        let mut depth: usize = 0;
+        for (i, &b) in s.iter().enumerate() {
+            match b {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return i + 1 == s.len();
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    };
+    let mut inner = bytes;
+    while inner.first() == Some(&b'{') && closes_at_end(inner) {
+        inner = inner
+            .get(1..inner.len().saturating_sub(1))
+            .unwrap_or_default();
+    }
+    let outer = (bytes.len() - inner.len()) / 2;
+    let text = String::from_utf8_lossy(bytes);
+    if let Some(i) = inner.iter().position(|&b| b == b'{' || b == b'}') {
+        return Err(format!(
+            "has braces inside the expression, in `{}`: ROOT 6.42 compiles them as C++ when \
+             it builds the function, and stores the formula without them, so that it reads \
+             another formula from the file: write parentheses, or nothing, in their place",
+            around(&text, outer + i)
+        ));
+    }
+    if inner.is_empty() {
+        return Err(EMPTY.into());
+    }
+    if outer > 0
+        && separators(inner)
+            .iter()
+            .any(|&i| inner.get(i) == Some(&b','))
+    {
+        return Err(format!(
+            "has a comma in the braces around it, `{text}`, which ROOT 6.42 does not compile, \
+             and reads from the file without them, as another formula: write it without braces"
+        ));
+    }
+    Ok(())
 }
 
 /// Why linear parts are refused: one is empty.
@@ -290,6 +376,18 @@ fn nothing_after(after: &str, context: &str) -> String {
     }
 }
 
+/// Why a power is refused that starts with `!`, with two signs or with a
+/// sign and `(`: ROOT takes one sign at most into a power, then ends it at
+/// the next operator, and skips a `(` just after the sign. `context` is
+/// where, quoted.
+fn power_cut(context: &str) -> String {
+    format!(
+        "has a power that starts with `!`, with two signs or with a sign and `(`, in \
+         `{context}`, where ROOT 6.42 ends the power too early (`x^-(x+1)` is `pow(x,-(x)+1)` \
+         to it): put the whole power in parentheses, as `x^(-(x+1))`"
+    )
+}
+
 /// Refuses an operator without a value on each side it needs one, and an
 /// empty argument or pair of parentheses: what C++ does not compile
 /// (`x+`, `*x`, `x+*2`, `max(x,)`, `x*()`), and what ROOT rewrites into
@@ -310,33 +408,34 @@ fn operators(f: &Text) -> Result<(), String> {
     // Whether a value is expected next, and the operator, comma or
     // bracket that makes it so.
     let mut expect: Option<&str> = Some("");
+    // Whether the last operator is a sign just after `^`.
+    let mut power_sign = false;
     let mut i: isize = 0;
     while i < f.len() {
         let c = f.at(i);
+        let after_power_sign = std::mem::take(&mut power_sign);
         if c == b'"' || c == b'[' {
             // A string, or a parameter name or index: one value.
             let close = if c == b'"' { b'"' } else { b']' };
             let end = f.find(close, i + 1);
             i = if end == NPOS { f.len() } else { end + 1 };
             expect = None;
-        } else if c == b'(' || c == b'{' {
-            let closing = if c == b'(' { b')' } else { b'}' };
-            if f.at(i + 1) == closing {
-                // `f()`, a call without arguments, is a value.
-                if c == b'{' || expect.is_some() {
-                    return Err(format!(
-                        "has `{}{}` with nothing in it, in `{}`: give what goes inside",
-                        char::from(c),
-                        char::from(closing),
-                        at(i)
-                    ));
-                }
-                i += 2;
-                expect = None;
-            } else {
-                i += 1;
-                expect = Some("(");
+        } else if c == b'(' && after_power_sign {
+            return Err(power_cut(&at(i)));
+        } else if c == b'(' && f.at(i + 1) == b')' {
+            // `f()`, a call without arguments, is a value; `{}` is refused
+            // by `braces`.
+            if expect.is_some() {
+                return Err(format!(
+                    "has `()` with nothing in it, in `{}`: give what goes inside",
+                    at(i)
+                ));
             }
+            i += 2;
+            expect = None;
+        } else if c == b'(' || c == b'{' {
+            i += 1;
+            expect = Some("(");
         } else if c == b')' || c == b'}' || c == b',' {
             if let Some(after) = expect {
                 return Err(nothing_after(after, &at(i)));
@@ -350,6 +449,10 @@ fn operators(f: &Text) -> Result<(), String> {
                 isize::try_from(op.len()).unwrap_or(1)
             };
             match expect {
+                // `x^!x` is `pow(x,)!x` to ROOT, and `x^--x` is
+                // `pow(x,-)-x`.
+                Some("^") if op == "!" => return Err(power_cut(&at(i))),
+                Some(_) if unary && after_power_sign => return Err(power_cut(&at(i))),
                 // `-x`, `x*-2`, `!x`.
                 Some(_) if unary => {}
                 Some(_) if op == "++" => return Err(EMPTY_LINEAR_PART.into()),
@@ -368,6 +471,7 @@ fn operators(f: &Text) -> Result<(), String> {
                 }
                 None => {}
             }
+            power_sign = expect == Some("^") && matches!(op, "+" | "-");
             i += len;
             expect = Some(op);
         } else {
@@ -1207,8 +1311,10 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
             break;
         }
         turns -= 1;
+        // `operators` has refused a `^` at either end, and no expansion
+        // puts one there.
         if caret == 0 {
-            return Err("starts with `^`: give what is raised to the power".into());
+            break;
         }
         // What is raised: back to an operator or a bracket, over `(…)`.
         let mut temp = caret - 1;
@@ -1240,7 +1346,7 @@ fn exponentiation(f: &mut Text) -> Result<(), String> {
         // The power: to an operator, over `(…)`.
         temp = caret + 1;
         if temp >= f.len() {
-            return Err("ends with `^`: give the power".into());
+            break;
         }
         let end = if f.at(temp) == b'(' {
             let mut depth = 1;
@@ -1336,8 +1442,9 @@ fn separators(s: &[u8]) -> Vec<usize> {
     let mut i = 0;
     while let Some(&c) = s.get(i) {
         match c {
-            b'(' | b'{' => depth += 1,
-            b')' | b'}' => depth = depth.saturating_sub(1),
+            // Not braces: ROOT stores the formula without them.
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
             b'[' | b'"' => {
                 let close = if c == b'[' { b']' } else { b'"' };
                 i += s
@@ -1589,11 +1696,7 @@ fn parameter(raw: &str, count: usize) -> Result<Param, String> {
             .ok_or_else(|| format!("numbers a parameter `[{raw}]` beyond ROOT's 2147483647"))
     };
     if raw.is_empty() {
-        return Err(
-            "has an empty parameter name `[]` (a lambda expression?): rhizoid writes formulas \
-             only; name each parameter, as `[0]` or `[name]`"
-                .into(),
-        );
+        return Err(EMPTY_NAME.into());
     }
     if digits(raw) {
         let n = number("", raw)?;

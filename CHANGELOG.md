@@ -36,15 +36,24 @@ All notable changes, per release.
 
 ### Fixed
 
-- `Function1::new` refuses, saying why, the formulas ROOT 6.42 crashes on
-  or does not compile, or rewrites into something it cannot compile, when
-  it builds the function and when it reads the file: brackets that do not match
-  (`gaus)`, `)x)^2`, `(x`, `x]`, counted in strings too as ROOT counts
-  them) and `++` inside brackets (`sin(x++1)`); an operator without a value
-  where it needs one (`x+`, `*x`, `2^^^3`, `x!`), an empty argument
-  (`max(x,)`) or empty brackets (`x*()`); and a power beside a comma or the
-  `:` of `?:` (`max(x^2,3)`, which ROOT makes `max(pow(x,2,3))`), which the
-  error says to put in parentheses, `max((x^2),3)`, as ROOT reads it.
+- `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
+  says why. ROOT crashes on these, or does not compile them, when it builds
+  the function or reads the file:
+  - brackets that do not match (`gaus)`, `)x)^2`, `(x`, `x]`). ROOT counts
+    brackets in strings too, and so does rhizoid.
+  - `++` inside brackets (`sin(x++1)`).
+  - an operator without a value (`x+`, `*x`, `2^^^3`, `x!`), an empty
+    argument (`max(x,)`) or empty parentheses (`x*()`).
+  - a power beside a comma or the `:` of `?:`. ROOT makes
+    `max(pow(x,2,3))` of `max(x^2,3)`. Put the power in parentheses:
+    `max((x^2),3)`.
+  - a power that starts with `!`, two signs, or a sign and `(` (`x^!x`,
+    `x^--x`). ROOT makes `pow(x,-(x)+1)` of `x^-(x+1)`, a different
+    function. Write `x^(-(x+1))`.
+  - braces inside the expression (`{x}+1`, `std::max({x,1.0})`). ROOT
+    compiles them, then stores the formula without them, so the file holds
+    another formula. Braces around the whole expression (`{x*2}`) are
+    still taken.
 - The parameters of `gaus[x,x]`, `gaus[x,x,x]` and `bigaus[x,x]` alone are
   named as ROOT names them (`Constant`, `MeanX`, `SigmaX`, `MeanY`,
   `SigmaY`, then `MeanZ`, `SigmaZ` or `Rho`), not `p0`, `p1`, ….

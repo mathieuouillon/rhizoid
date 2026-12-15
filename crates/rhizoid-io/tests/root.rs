@@ -1051,45 +1051,71 @@ fn root_builds(root: &str, dir: &Path, expression: &str) -> Option<String> {
 }
 
 /// Expressions rhizoid refuses, and ROOT does not make a function of
-/// either (it crashes, loops, or does not compile what it rewrote), each
-/// in a ROOT of its own; and the same written as rhizoid says, which ROOT
-/// builds, to the formula rhizoid writes from 6.42 on (rhizoid rewrites
-/// powers as 6.42 does).
+/// either (it crashes or does not compile what it rewrote; a ROOT still
+/// running after a minute is stopped, though none was seen to loop), each
+/// in a ROOT of its own; one ROOT makes into another function; and the
+/// same written as rhizoid says, which ROOT builds, to the formula rhizoid
+/// writes from 6.42 on (rhizoid rewrites powers as 6.42 does).
 #[test]
 fn what_rhizoid_refuses_root_cannot_build() {
     let Some(root) = root() else { return };
     let rewrites_as_ours = root_version(&root) >= 6_42_00;
     let dir = TempDir::new("formulas");
-    for expression in [
-        "gaus)",
-        ")x)^2",
-        "(x",
-        "x)",
-        "x]",
-        "{x",
-        "{(x})",
-        "(x++x)",
-        "2^^^3",
-        "x^^2",
-        "x**",
-        "x+",
-        "*x",
-        "x+*2",
-        "x!",
-        "max(x,)",
-        "x*()",
-        "max(x^2,3)",
-        "max(3,x^3)",
-        "max(x^2,x^3)",
-        "x>0?x^2:1",
-        "x>0?1:x^2",
+    // Each with as many values as it has parameters, so that it is refused
+    // for its formula, not for its values.
+    for (expression, values) in [
+        ("gaus)", 3),
+        (")x)^2", 0),
+        ("(x", 0),
+        ("x)", 0),
+        ("x]", 0),
+        ("{x", 0),
+        ("{(x})", 0),
+        ("x+\"(\"", 0),
+        ("(x++x)", 2),
+        ("2^^^3", 0),
+        ("x^^2", 0),
+        ("x**", 0),
+        ("x+", 0),
+        ("*x", 0),
+        ("x+*2", 0),
+        ("x!", 0),
+        ("max(x,)", 0),
+        ("x*()", 0),
+        ("x^!x", 0),
+        ("x^--x", 0),
+        ("x^+-2", 0),
+        ("{x}+1", 0),
+        ("x*{1}", 0),
+        ("{x,1}", 0),
+        ("x^{2,3}", 0),
+        ("max(x^2,3)", 0),
+        ("max(3,x^3)", 0),
+        ("max(x^2,x^3)", 0),
+        ("x>0?x^2:1", 0),
+        ("x>0?1:x^2", 0),
     ] {
-        let refused = Function1::new("f", expression, -1.0, 1.0, vec![0.5; 3]);
-        assert!(refused.is_err(), "rhizoid builds `{expression}`");
+        let refused = Function1::new("f", expression, -1.0, 1.0, vec![0.5; values])
+            .expect_err(expression)
+            .to_string();
+        assert!(
+            refused.starts_with(&format!("the formula `{expression}` "))
+                && !refused.contains("one value per parameter"),
+            "{refused}"
+        );
         assert_eq!(
             root_builds(&root, &dir.0, expression),
             None,
             "ROOT builds `{expression}`"
+        );
+    }
+    // A power that starts with a sign and `(`: ROOT ends it at the first
+    // operator inside, and builds another function.
+    assert!(Function1::new("f", "x^-(x+1)", -1.0, 1.0, vec![]).is_err());
+    if rewrites_as_ours {
+        assert_eq!(
+            root_builds(&root, &dir.0, "x^-(x+1)").as_deref(),
+            Some("pow(x,-(x)+1)")
         );
     }
     for expression in [
@@ -1098,6 +1124,9 @@ fn what_rhizoid_refuses_root_cannot_build() {
         "x>0?(x^2):1",
         "x>0?1:(x^2)",
         "x^max(1.,x)",
+        "x^(!x)",
+        "x^(-(x+1))",
+        "{x*2}",
     ] {
         let built = Function1::new("f", expression, -1.0, 1.0, vec![]).expect(expression);
         let theirs = root_builds(&root, &dir.0, expression);

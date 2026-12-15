@@ -218,15 +218,23 @@ assert_eq!(smeared.par_names(), ["Constant", "Slope", "Mean", "Sigma"]);
 rhizoid rewrites the expression as ROOT does, without compiling it, and
 refuses, saying why:
 
-- an empty expression;
+- an empty expression, or `{}` (which ROOT takes as no formula);
 - brackets that do not match (`gaus)`, `(x`, `{(x})`), counted in strings
   too as ROOT counts them: ROOT 6.42 crashes on a bracket that closes
   nothing, when it builds the function and when it reads it; and `++` inside
   brackets (`sin(x++1)`), as ROOT splits the expression at each `++`;
 - an operator without a value where it needs one (`x+`, `*x`, `x+*2`,
-  `2^^^3`, `x!`), an empty argument (`max(x,)`) or empty brackets (`x*()`,
-  `{}`): C++ does not compile them, and ROOT rewrites `2^^^3` into
+  `2^^^3`, `x!`), an empty argument (`max(x,)`) or empty parentheses
+  (`x*()`): C++ does not compile them, and ROOT rewrites `2^^^3` into
   `pow(2,pow(pow(,,3)))`;
+- a power that starts with `!`, with two signs, or with a sign and `(`
+  (`x^!x`, `x^--x`, `x^-(x+1)`): ROOT 6.42 ends the power too early, and
+  makes `pow(x,)!x`, `pow(x,-)-x` and `pow(x,-(x)+1)` of them. Write the
+  whole power in parentheses, `x^(-(x+1))`;
+- braces anywhere but around the whole expression (`{x}+1`,
+  `std::max({x,1.0})`), or a comma in those (`{x,1}`): ROOT compiles the
+  braces as C++ when it builds the function, and stores the formula without
+  them, so that it reads another formula from the file;
 - a power beside a comma or the `:` of `?:` (`max(x^2,3)`, `c?1:x^2`): ROOT
   6.42 does not end the power there, and makes `max(pow(x,2,3))` of it. With
   the power in parentheses, `max((x^2),3)`, ROOT reads it, and so does

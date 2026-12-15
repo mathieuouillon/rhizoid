@@ -170,7 +170,11 @@ impl Function1 {
     /// empty argument (`max(x,)`) or empty brackets (`x*()`); a power
     /// beside a comma or the `:` of `?:` (`max(x^2,3)`), which ROOT takes
     /// into the power (`max(pow(x,2,3))`), to be written in parentheses
-    /// (`max((x^2),3)`); a parameter name with `**`, `--`, `++`, `^` or `@` (which
+    /// (`max((x^2),3)`); a power that starts with `!`, two signs or a sign
+    /// and `(` (`x^-(x+1)`, which ROOT makes `pow(x,-(x)+1)`), to be
+    /// written in parentheses (`x^(-(x+1))`); braces anywhere but around
+    /// the whole expression (`{x}+1`), which ROOT compiles but does not
+    /// store; a parameter name with `**`, `--`, `++`, `^` or `@` (which
     /// ROOT rewrites); or a parameter numbered with a leading zero (`[01]`)
     /// or beyond 2147483647.
     pub fn new(
@@ -1060,7 +1064,16 @@ mod tests {
             "the formula `{(x})` has a `}` where the `(` of `{(x})` is still open: close \
              brackets in the order they are opened"
         );
-        // ROOT counts brackets in strings.
+        // ROOT counts brackets in strings, closed or not.
+        assert_eq!(
+            refused("x+\"(\"", 0),
+            "the formula `x+\"(\"` has a `(` not closed by `)`: `(\"` (ROOT counts brackets \
+             in strings too)"
+        );
+        assert_eq!(
+            refused("x+\"a", 0),
+            "the formula `x+\"a` has a `\"` not closed: `\"a`"
+        );
         assert_eq!(
             refused("x+\"a)\"", 0),
             "the formula `x+\"a)\"` has a `)` where the `\"` of `x+\"a)\"` is still open: \
@@ -1151,12 +1164,48 @@ mod tests {
                 )
             );
         }
-        for (expression, empty) in [("x*()", "()"), ("()", "()"), ("{}", "{}"), ("x+{}", "{}")] {
+        for expression in ["x*()", "()"] {
             assert_eq!(
                 refused(expression, 0),
                 format!(
-                    "the formula `{expression}` has `{empty}` with nothing in it, in \
+                    "the formula `{expression}` has `()` with nothing in it, in \
                      `{expression}`: give what goes inside"
+                )
+            );
+        }
+        // ROOT takes `{}` as no formula.
+        for expression in ["{}", "{ {} }"] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` is empty: a function needs an expression, \
+                     such as `[0]*x+[1]`"
+                )
+            );
+        }
+        // ROOT takes one sign at most into a power, and skips a `(` just
+        // after it: `x^!x` is `pow(x,)!x` to it, `x^--x` is `pow(x,-)-x`,
+        // and `x^-(x+1)` is `pow(x,-(x)+1)`.
+        for (expression, around) in [
+            ("x^!x", "x^!x"),
+            ("2**!x", "2^!x"),
+            ("x^--x", "x^--x"),
+            ("x^- -x", "x^--x"),
+            ("x^+-2", "x^+-2"),
+            ("x^-+2", "x^-+2"),
+            ("x^-!x", "x^-!x"),
+            ("x^-(x+1)", "x^-(x+1)"),
+            ("x^+(x*2)", "x^+(x*2)"),
+            ("x^-(-x)", "x^-(-x)"),
+            ("x^-()", "x^-()"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has a power that starts with `!`, with two \
+                     signs or with a sign and `(`, in `{around}`, where ROOT 6.42 ends the \
+                     power too early (`x^-(x+1)` is `pow(x,-(x)+1)` to it): put the whole \
+                     power in parentheses, as `x^(-(x+1))`"
                 )
             );
         }
@@ -1175,6 +1224,56 @@ mod tests {
         }
     }
 
+    /// Braces anywhere but around the whole expression: ROOT 6.42
+    /// compiles them as C++, and stores the formula without them, so that
+    /// it reads another formula than it builds (`{x}+1` is `x+1`).
+    #[test]
+    fn braces_inside_the_expression_are_refused() {
+        for (expression, around) in [
+            ("{x}+1", "{x}+1"),
+            ("x*{1}", "x*{1}"),
+            ("({x})", "({x})"),
+            ("{x}^2", "{x}^2"),
+            ("x?1:{2}", "x?1:{2}"),
+            ("x^{2,3}", "x^{2,3}"),
+            ("max(x,{1,2})", "max(x,{1,2})"),
+            ("{1,2}^x", "{1,2}^x"),
+            ("std::max({x, 1.0})", "std::max({x,1.0})"),
+            ("{x}{1}", "{x}{1}"),
+            ("x+\"{}\"", "x+\"{}\""),
+            ("{ {x}+1 }", "{{x}+1}"),
+        ] {
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has braces inside the expression, in \
+                     `{around}`: ROOT 6.42 compiles them as C++ when it builds the function, \
+                     and stores the formula without them, so that it reads another formula \
+                     from the file: write parentheses, or nothing, in their place"
+                )
+            );
+        }
+        for expression in ["{x,1}", "{{x^2,3}}"] {
+            let text = expression.to_owned();
+            assert_eq!(
+                refused(expression, 0),
+                format!(
+                    "the formula `{expression}` has a comma in the braces around it, `{text}`, \
+                     which ROOT 6.42 does not compile, and reads from the file without them, \
+                     as another formula: write it without braces"
+                )
+            );
+        }
+        for (expression, formula) in [
+            ("{x}", "x"),
+            ("{(x)*2}", "(x)*2"),
+            ("{max(x,1)}", "max(x,1)"),
+        ] {
+            let f = Function1::new("f", expression, 0.0, 1.0, vec![]).expect(expression);
+            assert_eq!(f.formula(), formula);
+        }
+    }
+
     /// What ROOT 6.42 reads: signs, `!`, `::`, `?:` (`a?:b` too), calls
     /// without arguments, numbers with an exponent.
     #[test]
@@ -1185,6 +1284,12 @@ mod tests {
             "x- -[0]",
             "x--2",
             "-x^-2",
+            "x^-x",
+            "x^+x",
+            "x^(-(-x))",
+            "x^(!x)",
+            "x^-2*3",
+            "x,1",
             "!x",
             "x!=1&&!(x>2)",
             "x<-1",
@@ -1407,8 +1512,9 @@ mod tests {
             "[a]*TMath::Sq(x)+pow(x,3)-pow((x+1),0.5)"
         );
         assert_eq!(f("x - -[0]", 1).formula(), "x- -[p0]");
-        // ROOT stores the formula without braces.
-        assert_eq!(f("std::max({x, 1.0})", 0).formula(), "std::max(x,1.0)");
+        // ROOT stores the formula without braces, which are only taken
+        // around the whole expression.
+        assert_eq!(f("{ {x * 2} }", 0).formula(), "x*2");
     }
 
     #[test]
