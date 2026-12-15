@@ -1357,6 +1357,27 @@ impl Branch {
     fn has_leaf(&self, leaf: &str) -> bool {
         self.leaves.iter().any(|l| l.name == leaf)
     }
+
+    /// Whether it is a split collection (a `TClonesArray` or a standard
+    /// one), its sub-branches the members of its objects.
+    fn is_collection(&self) -> bool {
+        let kind = self.element.as_ref().map(|e| e.kind);
+        matches!(kind, Some(3 | 4))
+    }
+
+    /// Whether a leaf of its leaf list is counted by one of another branch.
+    fn is_counted_outside(&self) -> bool {
+        matches!(&self.codec, Codec::LeafList(fields)
+            if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })))
+    }
+
+    /// Its baskets that some of `runs` (sorted, disjoint) touch.
+    fn touched<'b>(&'b self, runs: &'b [Range<u64>]) -> impl Iterator<Item = &'b BasketRef> {
+        self.baskets.iter().filter(|b| {
+            runs.get(runs.partition_point(|r| r.end <= b.entries.start))
+                .is_some_and(|r| r.start < b.entries.end)
+        })
+    }
 }
 
 impl Tree {
@@ -1497,42 +1518,103 @@ impl Tree {
         &self.file
     }
 
-    /// The byte ranges reading `branch` over `runs` fetches: its baskets
-    /// that some run touches, and those of the branches its decoding reads
-    /// (element counts, the counter of a jagged leaf).
-    pub(crate) fn plan(&self, branch: &Branch, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
-        let mut out = Vec::new();
-        let mut add = |b: &Branch| {
-            // Those in another file are read from it, when they are.
-            if b.file_name.is_some() {
-                return;
-            }
-            for bk in &b.baskets {
-                if let Loc::Disk { seek, bytes } = bk.loc
-                    && runs
-                        .iter()
-                        .any(|r| r.start < bk.entries.end && r.end > bk.entries.start)
-                    && let Some(end) = seek.checked_add(u64::from(bytes))
-                {
-                    out.push(seek..end);
-                }
-            }
+    /// The byte ranges reading `branch` over `runs` fetches: the baskets
+    /// that some run touches, its own and those of the branches its reading
+    /// reads. With `whole`, it is read as the objects its sub-branches make.
+    /// None, when that is refused.
+    pub(crate) fn plan(
+        &self,
+        branch: &Branch,
+        whole: bool,
+        runs: &[Range<u64>],
+    ) -> Vec<Range<FileOffset>> {
+        let disk = |k: &BasketRef| match k.loc {
+            Loc::Disk { seek, bytes } => Some(seek..seek.checked_add(u64::from(bytes))?),
+            Loc::Embedded(_) => None,
         };
-        add(branch);
-        if let Codec::NestedVar { counts, .. }
-        | Codec::NestedLoop { counts, .. }
-        | Codec::NestedBase { counts, .. } = &branch.codec
-            && let Some(c) = self.find_branch(counts)
-        {
-            add(c);
-        }
-        if matches!(branch.codec, Codec::Plain { header: 0 })
-            && let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref())
-            && let Some(c) = self.counter(branch, count, |b| b.has_leaf(count))
-        {
-            add(c);
+        let mut out = Vec::new();
+        for need in self.reads(branch, whole, runs) {
+            // Those in another file are read from it, when they are.
+            if need.branch.file_name.is_some() {
+                continue;
+            }
+            if need.more.is_empty() {
+                out.extend(need.branch.touched(runs).filter_map(disk));
+                continue;
+            }
+            let mut over = need.more;
+            if need.read {
+                over.extend_from_slice(runs);
+            }
+            let over = union(over);
+            out.extend(need.branch.touched(&over).filter_map(disk));
         }
         out
+    }
+
+    /// The branches reading `branch` over `runs` reads, and over what:
+    /// itself, those that count its values, and, of one read `whole`, its
+    /// members, as [`read_objects`](Self::read_objects) puts them together.
+    /// None, when it is refused before anything is read
+    /// ([`check_whole`](Self::check_whole)).
+    fn reads<'t>(&'t self, branch: &'t Branch, whole: bool, runs: &[Range<u64>]) -> Vec<Need<'t>> {
+        let made = branch.class == "TBranchSTL"
+            || (whole && (branch.is_collection() || branch.is_group()));
+        if made
+            && let Ok(set) = self.file.streamer_set()
+            && self.check_whole(branch, runs, &set).is_err()
+        {
+            return Vec::new();
+        }
+        // Each once, however many it counts.
+        let mut out = HashMap::new();
+        let need = |branch| Need {
+            branch,
+            read: false,
+            more: Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        let mut left = vec![(branch, whole)];
+        while let Some((branch, whole)) = left.pop() {
+            if !seen.insert((core::ptr::from_ref(branch), whole)) {
+                continue;
+            }
+            let at = core::ptr::from_ref(branch);
+            out.entry(at).or_insert_with(|| need(branch)).read = true;
+            let collection = branch.is_collection();
+            if branch.class == "TBranchSTL" {
+                left.extend(branch.branches.iter().map(|b| (b, true)));
+            } else if whole && (collection || branch.is_group()) {
+                // Those of a collection's objects are read as they are.
+                left.extend(branch.branches.iter().map(|b| (b, !collection)));
+            }
+            match &branch.codec {
+                Codec::NestedVar { counts, .. } | Codec::NestedLoop { counts, .. } => {
+                    left.extend(self.element_counter(counts).ok().map(|b| (b, false)));
+                }
+                Codec::NestedBase { counts, .. } => {
+                    left.extend(self.entry_counter(counts).ok().map(|b| (b, false)));
+                }
+                // Whether the baskets have offsets, only they say.
+                Codec::Plain { .. } => {
+                    if let Ok(Some(counter)) = self.offsets_counter(branch) {
+                        let at = core::ptr::from_ref(counter);
+                        let more = &mut out.entry(at).or_insert_with(|| need(counter)).more;
+                        more.extend(branch.touched(runs).map(|k| k.entries.clone()));
+                    }
+                }
+                Codec::LeafList(fields) => {
+                    left.extend(fields.iter().filter_map(|f| match f {
+                        LeafField::Outside { counter, .. } => {
+                            Some((self.counter(branch, counter)?, false))
+                        }
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        out.into_values().collect()
     }
 
     /// The tree's name.
@@ -1592,7 +1674,7 @@ impl Tree {
     /// siblings share it.
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
         let top = self.inner.branches.as_slice();
-        let names = self.inner.names.get_or_init(|| Names::of(top));
+        let names = self.names();
         let (top_only, name) = match name.strip_prefix('/') {
             Some(rest) => (true, rest),
             None => (false, name),
@@ -1642,15 +1724,16 @@ impl Tree {
         }
     }
 
+    /// Where each name is, found at the first look.
+    fn names(&self) -> &Names {
+        let top = self.inner.branches.as_slice();
+        self.inner.names.get_or_init(|| Names::of(top))
+    }
+
     /// The branch of the leaf `count` that counts `reading`'s leaves (see
-    /// [`counter_of`]).
-    pub(crate) fn counter(
-        &self,
-        reading: &Branch,
-        count: &str,
-        holds: impl Fn(&Branch) -> bool,
-    ) -> Option<&Branch> {
-        counter_of(&self.inner.branches, reading, count, &holds)
+    /// [`Names::counter`]).
+    fn counter(&self, reading: &Branch, count: &str) -> Option<&Branch> {
+        self.names().counter(&self.inner.branches, reading, count)
     }
 
     pub(crate) fn branch_or_err(&self, name: &str) -> Result<&Branch> {
@@ -1844,11 +1927,7 @@ impl Tree {
                     )));
                 }
             }
-            let touches = |b: &BasketRef| {
-                runs.iter()
-                    .any(|r| r.start < b.entries.end && r.end > b.entries.start)
-            };
-            let baskets: Vec<&BasketRef> = branch.baskets.iter().filter(|b| touches(b)).collect();
+            let baskets: Vec<&BasketRef> = branch.touched(runs).collect();
             let mut records = self.fetch(&self.file_of(branch)?, &baskets)?;
             let mut cx = DecodeCx {
                 set: if matches!(
@@ -1966,25 +2045,16 @@ impl Tree {
         Ok(())
     }
 
-    /// What leaf `name` holds over `runs`, as counts: the leaf that counts
-    /// `reading`'s (see [`Tree::counter`]), of a branch other than
-    /// `reading` whose own leaves are not counted from outside. `None` if
-    /// there is none.
+    /// What leaf `name` holds over `runs`, as counts: those of the branch
+    /// [`counter`](Self::counter) finds. `None` if there is none.
     fn leaf_counts(
         &self,
         reading: &Branch,
         name: &str,
         runs: &[Range<u64>],
     ) -> Result<Option<VecDeque<usize>>> {
-        let holds = |b: &Branch| {
-            let counted_outside = matches!(&b.codec, Codec::LeafList(fields)
-                if fields.iter().any(|f| matches!(f, LeafField::Outside { .. })));
-            !core::ptr::eq(b, reading)
-                && !counted_outside
-                && b.leaves.iter().any(|l| l.name == name)
-        };
         let bad = || Error::malformed(format!("bad count in `{name}`"));
-        let Some(owner) = self.counter(reading, name, holds) else {
+        let Some(owner) = self.counter(reading, name) else {
             return Ok(None);
         };
         let count = |v: Option<i64>| v.and_then(|n| usize::try_from(n).ok()).ok_or_else(bad);
@@ -2006,12 +2076,57 @@ impl Tree {
         }))
     }
 
-    /// How many elements the split collection of branch `name` has in
-    /// each entry over `runs`, each alone.
-    fn entry_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
+    /// The branch `name`, which counts the values of another, if it `is` of
+    /// what counts are. Any other may, in a damaged file, be counted by the
+    /// branch it counts, or by itself, and be read without end.
+    fn counting(&self, name: &str, is: fn(&Interpretation) -> bool, what: &str) -> Result<&Branch> {
         let branch = self
             .find_branch(name)
             .ok_or_else(|| Error::malformed(format!("no count branch `{name}`")))?;
+        if !is(branch.interpretation()?) {
+            return Err(Error::malformed(format!("count branch `{name}` {what}")));
+        }
+        Ok(branch)
+    }
+
+    /// The branch `name` of how many elements a split collection has.
+    fn entry_counter(&self, name: &str) -> Result<&Branch> {
+        self.counting(name, is_number, "is not a number an entry")
+    }
+
+    /// The branch `name` of a number for each element of a split collection.
+    fn element_counter(&self, name: &str) -> Result<&Branch> {
+        let jagged = |i: &Interpretation| matches!(i, Interpretation::Jagged { .. });
+        self.counting(name, jagged, "is not jagged")
+    }
+
+    /// The branch that says the offsets of the entries of `branch`, one of
+    /// [`Codec::Plain`], in its baskets without them: that of its count leaf. `None` if its entries
+    /// are not arrays counted by a leaf.
+    fn offsets_counter(&self, branch: &Branch) -> Result<Option<&Branch>> {
+        if !matches!(branch.interpretation, Ok(Interpretation::Jagged { .. })) {
+            return Ok(None);
+        }
+        let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref()) else {
+            return Ok(None);
+        };
+        let counter = self.counter(branch, count).ok_or_else(|| {
+            Error::malformed(format!("no branch holds the counter leaf `{count}`"))
+        })?;
+        // One that is itself counted would be read without end.
+        if !is_number(counter.interpretation()?) {
+            return Err(Error::malformed(format!(
+                "`{}`, which holds the counter leaf `{count}`, is not a number an entry",
+                counter.unique_name()
+            )));
+        }
+        Ok(Some(counter))
+    }
+
+    /// How many elements the split collection of branch `name` has in
+    /// each entry over `runs`, each alone.
+    fn entry_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
+        let branch = self.entry_counter(name)?;
         let Column::Values(values) = self.read_runs(branch, runs)? else {
             return Err(Error::malformed(format!("`{name}` holds no counts")));
         };
@@ -2030,9 +2145,7 @@ impl Tree {
     /// The per-element counts of a split collection, entry by entry, from
     /// the branch `name` (a jagged column of integers).
     fn element_counts(&self, name: &str, runs: &[Range<u64>]) -> Result<VecDeque<Vec<usize>>> {
-        let branch = self
-            .find_branch(name)
-            .ok_or_else(|| Error::malformed(format!("no count branch `{name}`")))?;
+        let branch = self.element_counter(name)?;
         let Column::Jagged { offsets, values } = self.read_runs(branch, runs)? else {
             return Err(Error::malformed(format!(
                 "count branch `{name}` is not jagged"
@@ -2053,6 +2166,36 @@ impl Tree {
             })
             .collect()
     }
+}
+
+/// A branch that a read reads, and over what.
+struct Need<'t> {
+    branch: &'t Branch,
+    /// Over the entries the read is of.
+    read: bool,
+    /// Over these too: the whole baskets of those whose values it counts.
+    more: Vec<Range<u64>>,
+}
+
+/// The entries in any of `runs`, sorted and disjoint.
+fn union(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    runs.sort_unstable_by_key(|r| r.start);
+    runs.dedup_by(|next, run| {
+        let meet = next.start <= run.end;
+        if meet {
+            run.end = run.end.max(next.end);
+        }
+        meet
+    });
+    runs
+}
+
+/// Whether a column of it is of a number an entry, which no other counts.
+fn is_number(i: &Interpretation) -> bool {
+    matches!(
+        i,
+        Interpretation::Primitive(_) | Interpretation::FixedArray { .. }
+    )
 }
 
 /// A basket decoded, with its position when it has one.
@@ -2254,14 +2397,10 @@ impl Tree {
         else {
             return Ok(());
         };
-        let Some(count) = branch.leaves.first().and_then(|l| l.count.as_deref()) else {
+        let Some(counter) = self.offsets_counter(branch)? else {
             return Ok(());
         };
-        let counter = self
-            .counter(branch, count, |b| b.has_leaf(count))
-            .ok_or_else(|| {
-                Error::malformed(format!("no branch holds the counter leaf `{count}`"))
-            })?;
+        let count = counter.unique_name();
         let Column::Values(counts) = self.read_runs(counter, core::slice::from_ref(entries))?
         else {
             return Err(Error::malformed(format!(
@@ -3574,11 +3713,14 @@ fn numbers(paths: usize, taken: usize) -> usize {
 
 /// Where each branch is, by its unique name and by its path: of a path two
 /// siblings share, the first; a branch named as another's path (`b/fX`)
-/// gives way to it.
+/// gives way to it. And where the leaves that count others are, by name:
+/// of a collection of thousands of members each names one.
 #[derive(Debug, Default)]
 struct Names {
     unique: HashMap<String, Vec<usize>>,
     paths: HashMap<String, Vec<usize>>,
+    /// The branches of each, in lookup order.
+    counters: HashMap<String, Vec<Vec<usize>>>,
 }
 
 impl Names {
@@ -3590,6 +3732,22 @@ impl Names {
                 out.unique
                     .entry(b.unique_name().to_owned())
                     .or_insert_with(|| at.clone());
+            }
+        }
+        let all = order.iter().filter_map(|at| branch_at(branches, at));
+        for count in all.flat_map(|b| &b.leaves).filter_map(|l| l.count.as_ref()) {
+            if !out.counters.contains_key(count) {
+                out.counters.insert(count.clone(), Vec::new());
+            }
+        }
+        for at in &order {
+            let leaves = branch_at(branches, at).filter(|b| !b.is_counted_outside());
+            for l in leaves.into_iter().flat_map(|b| &b.leaves) {
+                if let Some(found) = out.counters.get_mut(&l.name)
+                    && found.last() != Some(at)
+                {
+                    found.push(at.clone());
+                }
             }
         }
         // Paths of names with `/` last: those of names without come first.
@@ -3606,6 +3764,58 @@ impl Names {
         }
         out
     }
+
+    /// The branch of the leaf `count` that counts `reading`'s leaves, one
+    /// other than `reading` whose own leaves are not counted from outside:
+    /// the one ROOT refers to (see [`resolve_counts`]), if it is such, else
+    /// none; or, without a reference, the [nearest](Self::nearest_leaf).
+    fn counter<'b>(
+        &self,
+        branches: &'b [Branch],
+        reading: &Branch,
+        count: &str,
+    ) -> Option<&'b Branch> {
+        let referred = reading
+            .leaves
+            .iter()
+            .filter(|l| l.count.as_deref() == Some(count))
+            .find_map(|l| l.refs.count_branch.as_deref());
+        match referred {
+            Some(at) => branch_at(branches, at)
+                .filter(|b| at != reading.index && !b.is_counted_outside() && b.has_leaf(count)),
+            None => branch_at(branches, self.nearest_leaf(&reading.index, count)?),
+        }
+    }
+
+    /// Where the leaf `count` nearest to the branch at `from` is, as
+    /// [`nearest`] finds it, but `from` itself.
+    fn nearest_leaf(&self, from: &[usize], count: &str) -> Option<&[usize]> {
+        let found = self.counters.get(count)?;
+        (0..from.len().max(1)).rev().find_map(|depth| {
+            // What is under a branch follows itself in lookup order.
+            let above = from.get(..depth).unwrap_or_default();
+            let first = [above, &[0]].concat();
+            let start = found.partition_point(|at| in_lookup_order(at, &first).is_lt());
+            found
+                .get(start..)?
+                .iter()
+                .map(Vec::as_slice)
+                .take_while(|at| at.starts_with(above))
+                .find(|at| *at != from)
+        })
+    }
+}
+
+/// Which of two branches comes first in [`lookup_order`], by where they are.
+fn in_lookup_order(a: &[usize], b: &[usize]) -> core::cmp::Ordering {
+    let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (a, b) = (
+        a.get(same..).unwrap_or_default(),
+        b.get(same..).unwrap_or_default(),
+    );
+    // Of what is under one branch, its own sub-branches first, then what is
+    // in each.
+    (a.len() > 1, a.first()).cmp(&(b.len() > 1, b.first()))
 }
 
 /// Whether the branch at `at`, or one above it, has a name with `/`.
@@ -3768,26 +3978,6 @@ fn resolve_counts(branches: &mut [Branch]) {
         if let (Some(c), Codec::NestedVar { counts, .. }) = (array, &mut b.codec) {
             *counts = c;
         }
-    }
-}
-
-/// The branch of the leaf `count` that counts `reading`'s leaves: the one
-/// ROOT refers to (see [`resolve_counts`]), if it `holds`, else none; or,
-/// without a reference, the nearest that `holds`.
-fn counter_of<'b>(
-    branches: &'b [Branch],
-    reading: &Branch,
-    count: &str,
-    holds: &dyn Fn(&Branch) -> bool,
-) -> Option<&'b Branch> {
-    let referred = reading
-        .leaves
-        .iter()
-        .filter(|l| l.count.as_deref() == Some(count))
-        .find_map(|l| l.refs.count_branch.as_deref());
-    match referred {
-        Some(at) => branch_at(branches, at).filter(|b| holds(b)),
-        None => nearest(branches, &reading.index, holds),
     }
 }
 
@@ -4717,6 +4907,57 @@ mod tests {
         assert_eq!(count(&branches[0]).as_deref(), Some("a/n"));
     }
 
+    /// The index of count leaves finds what a walk of the branches does,
+    /// from every branch: but the branch asked for itself, and those whose
+    /// own leaves are counted from outside.
+    #[test]
+    fn indexed_counters_are_the_nearest() {
+        fn tree(depth: usize, next: &mut usize) -> Vec<Branch> {
+            (0..3)
+                .map(|i| {
+                    *next += 1;
+                    let subs = if depth > 0 && i != 1 {
+                        tree(depth - 1, next)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut b = holding(&format!("b{next}"), subs);
+                    if *next % 4 == 2 {
+                        b.leaves = with_leaf("n", 0, None).leaves;
+                        b.leaves.extend(with_leaf("n", 0, None).leaves);
+                    }
+                    if *next % 8 == 2 {
+                        b.codec = Codec::LeafList(vec![LeafField::Outside {
+                            name: "y".to_owned(),
+                            scalar: Scalar::F32,
+                            inner: 1,
+                            counter: "m".to_owned(),
+                        }]);
+                    }
+                    b
+                })
+                .collect()
+        }
+        let mut branches = tree(3, &mut 0);
+        branches.push(with_leaf("x", 1, Some(99)));
+        name_branches(&mut branches, &mut Vec::new());
+        let names = Names::of(&branches);
+        let order = lookup_order(&branches);
+        assert!(order.is_sorted_by(|a, b| in_lookup_order(a, b).is_lt()));
+        assert!(names.counters["n"].len() > 5);
+        let mut own = 0;
+        for at in &order {
+            let from = branch_at(&branches, at).expect("there");
+            let holds =
+                |b: &Branch| !core::ptr::eq(b, from) && !b.is_counted_outside() && b.has_leaf("n");
+            let walked = nearest(&branches, at, &holds).map(|b| b.index.as_slice());
+            assert_eq!(names.nearest_leaf(at, "n"), walked, "{}", from.path);
+            own += usize::from(walked.is_some_and(|w| w.len() == at.len() && w.len() > 1));
+        }
+        assert!(own > 5, "{own} of a sibling");
+        assert_eq!(names.nearest_leaf(&[0], "no such leaf"), None);
+    }
+
     /// A branch with one leaf `name`, read at `at`, counted by the leaf
     /// read at `count_at` if any.
     fn with_leaf(name: &str, at: u32, count_at: Option<u32>) -> Branch {
@@ -4751,12 +4992,20 @@ mod tests {
             holding("b", vec![with_leaf("n", 7, None)]),
         ];
         name_branches(&mut branches, &mut Vec::new());
-        let x = &branches[0].branches[1];
-        let any = |c: &Branch| c.has_leaf("n");
-        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
-        assert_eq!(found, Some("b/n"));
-        let not_b = |c: &Branch| c.path() != "b/n";
-        assert!(counter_of(&branches, x, "n", &not_b).is_none());
+        let found = |branches: &[Branch]| {
+            let x = &branches[0].branches[1];
+            let found = Names::of(branches).counter(branches, x, "n");
+            found.map(|b| b.path().to_owned())
+        };
+        assert_eq!(found(&branches).as_deref(), Some("b/n"));
+        let mut refused = branches.clone();
+        refused[1].branches[0].codec = Codec::LeafList(vec![LeafField::Outside {
+            name: "n".to_owned(),
+            scalar: Scalar::I32,
+            inner: 1,
+            counter: "m".to_owned(),
+        }]);
+        assert_eq!(found(&refused), None);
         // A split object's leaf refers to the first of the name (as
         // `TTree::GetLeaf` finds it): not followed, the nearest is.
         let mut x = with_leaf("x", 2, Some(7));
@@ -4771,12 +5020,159 @@ mod tests {
         });
         branches[0].branches[1] = x;
         name_branches(&mut branches, &mut Vec::new());
-        let x = &branches[0].branches[1];
-        let found = counter_of(&branches, x, "n", &any).map(Branch::path);
-        assert_eq!(found, Some("a/n"));
+        assert_eq!(found(&branches).as_deref(), Some("a/n"));
         // Without where it is, the whole tree.
+        let any = |c: &Branch| c.has_leaf("n");
         let found = nearest(&branches, &[], &any).map(Branch::path);
         assert_eq!(found, Some("a/n"));
+    }
+
+    /// How many branches reading the first entry of the branch `name` reads.
+    fn reads_of(tree: &Tree, name: &str) -> usize {
+        let first = core::slice::from_ref(&(0..1));
+        let branch = tree.find_branch(name).expect(name);
+        tree.reads(branch, false, first).len()
+    }
+
+    /// A counter that is itself counted, by itself or in a ring, is an
+    /// error that names it: it was read for its own counts without end.
+    #[test]
+    fn counters_counted_are_refused() {
+        let error = |tree: &Tree, name: &str| {
+            let error = tree.read(name, 0..1).expect_err("no end of counts");
+            assert_eq!(error.kind(), ErrorKind::Malformed, "{error}");
+            error.to_string()
+        };
+        // Baskets without offsets, `y[n]/F`, counted by its own leaf.
+        let names_y = |l: &mut Leaf| l.refs.count_branch = Some(vec![2]);
+        let own = reshaped("root_odd_layout", "features", |branches| {
+            let y = top(branches, "y");
+            assert_eq!(y.index, [2]);
+            y.leaves[0].count = Some("y".to_owned());
+            names_y(&mut y.leaves[0]);
+        });
+        let said = error(&own, "y");
+        assert!(
+            said.contains("no branch holds the counter leaf `y`"),
+            "{said}"
+        );
+        // By `n`, counted by `y`.
+        let ring = reshaped("root_odd_layout", "features", |branches| {
+            let like = top(branches, "y").clone();
+            let n = top(branches, "n");
+            n.interpretation = like.interpretation;
+            n.leaves[0].count = Some("y".to_owned());
+            names_y(&mut n.leaves[0]);
+        });
+        let said = error(&ring, "y");
+        assert!(
+            said.contains("`n`, which holds the counter leaf `n`, is not a number an entry"),
+            "{said}"
+        );
+        // An array of a split item, counted by itself, and each kind of
+        // member counted by the branch of another kind.
+        for kind in 0..3 {
+            let tree = reshaped("root_twin_names", "t", |branches| {
+                for b in branches {
+                    every(b, &mut |b| {
+                        if b.name == "fHits.fW"
+                            && let Codec::NestedVar { counts, .. } = &mut b.codec
+                        {
+                            "fHits.fW".clone_into(counts);
+                            let counts = counts.clone();
+                            match kind {
+                                0 => {}
+                                1 => {
+                                    b.codec = Codec::NestedLoop {
+                                        element: Box::new(streamer::StreamerElement::new_scalar(
+                                            "x",
+                                            Scalar::I32,
+                                        )),
+                                        counts,
+                                    }
+                                }
+                                _ => {
+                                    b.codec = Codec::NestedBase {
+                                        class: "Hit".to_owned(),
+                                        version: 1,
+                                        said: Said::Nothing,
+                                        counts,
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            let said = error(&tree, "fHits.fW");
+            assert!(said.contains("count branch `fHits.fW` is not"), "{said}");
+            assert_eq!(reads_of(&tree, "fHits.fW"), 1);
+        }
+    }
+
+    /// A base of each item of a split collection is read with the
+    /// collection's branch, which says how many there are.
+    #[test]
+    fn bases_of_items_are_planned_with_their_collection() {
+        let tree = reshaped("root_user_tree", "t", |branches| {
+            let hits = top(branches, "hits");
+            let counts = hits.name.clone();
+            hits.branches[0].codec = Codec::NestedBase {
+                class: "Hit".to_owned(),
+                version: 1,
+                said: Said::Nothing,
+                counts,
+            };
+        });
+        let hits = tree.find_branch("hits").expect("hits");
+        let base = &hits.branches[0];
+        let all = 0..tree.len();
+        let reads = tree.reads(base, false, core::slice::from_ref(&all));
+        let mut names: Vec<_> = reads.iter().map(|n| n.branch.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["hits", base.name.as_str()]);
+    }
+
+    /// What a read plans: the baskets touched, those of what counts them,
+    /// over the whole baskets it counts, and each once.
+    #[test]
+    fn counters_are_planned_over_whole_baskets() {
+        assert_eq!(union(vec![5..7, 0..2, 2..3, 6..9, 1..2]), [0..3, 5..9]);
+        assert_eq!(union(vec![]), []);
+        let tree = reshaped("root_odd_layout", "features", |_| ());
+        let (y, n) = (
+            tree.find_branch("y").expect("y"),
+            tree.find_branch("n").expect("n"),
+        );
+        let mut cut = 0;
+        for e in 0..tree.len() {
+            let one = e..e + 1;
+            let one = core::slice::from_ref(&one);
+            let of_y = y.touched(one).next().expect("a basket");
+            let over = core::slice::from_ref(&of_y.entries);
+            let wanted = 1 + n.touched(over).count();
+            cut += usize::from(wanted > 1 + n.touched(one).count());
+            assert_eq!(tree.plan(y, false, one).len(), wanted, "{e}");
+        }
+        assert!(cut > 0, "the baskets of both have the same entries");
+        // Each side of a run.
+        assert_eq!(y.touched(&[]).count(), 0);
+        let first = y.baskets[0].entries.clone();
+        let touched = |run: Range<u64>| y.touched(core::slice::from_ref(&run)).count();
+        assert_eq!(touched(first.clone()), 1);
+        assert_eq!(touched(first.end..first.end + 1), 1);
+        assert_eq!(touched(first.end - 1..first.end + 1), 2);
+        assert_eq!(y.touched(&[0..1, tree.len() - 1..tree.len()]).count(), 2);
+    }
+
+    /// An array behind a pointer of a split object (`//[fN]`, a byte before
+    /// its values) is read with what counts it, and a `vector` alone.
+    #[test]
+    fn arrays_behind_pointers_are_planned_with_their_counts() {
+        let tree = reshaped("root_odd_objects", "pointers", |_| ());
+        assert_eq!((reads_of(&tree, "cc.fA"), reads_of(&tree, "cc.fN")), (2, 1));
+        let tree = reshaped("root_odd_layout", "features", |_| ());
+        assert_eq!((reads_of(&tree, "y"), reads_of(&tree, "vf")), (2, 1));
     }
 
     /// An array's counts are the branch `fBranchCount2` refers to, though a

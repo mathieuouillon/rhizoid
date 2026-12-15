@@ -391,6 +391,46 @@ pub struct StreamerElement {
     kind: ElementKind,
 }
 
+/// `t` with ROOT's own names of C++ types (`Int_t`) as the types they stand
+/// for, the same on every platform (not `Longptr_t`). `Long64_t` and
+/// `ULong64_t` are hashed under these names, and `Double32_t` and
+/// `Float16_t` are types of their own to ROOT. `const Option_t`, twice
+/// const, is `const char`.
+fn resolve_typedefs(t: &str) -> String {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(t.len());
+    // Each name with the character after it, or that alone.
+    for piece in t.split_inclusive(|c| !word(c)) {
+        let name = piece.trim_end_matches(|c| !word(c));
+        // Another scope's is another type.
+        let scoped = out.ends_with("::");
+        let is_const = out
+            .strip_suffix("const ")
+            .is_some_and(|before| !before.ends_with(word));
+        out.push_str(match name {
+            _ if scoped => name,
+            "Bool_t" => "bool",
+            "Char_t" | "Text_t" => "char",
+            "UChar_t" | "Byte_t" => "unsigned char",
+            "Short_t" | "Version_t" | "Font_t" | "Style_t" | "Marker_t" | "Width_t" | "Color_t"
+            | "SCoord_t" => "short",
+            "UShort_t" => "unsigned short",
+            "Int_t" | "Seek_t" | "Ssiz_t" => "int",
+            "UInt_t" => "unsigned int",
+            "Long_t" => "long",
+            "ULong_t" => "unsigned long",
+            "Float_t" | "Real_t" | "Angle_t" | "Size_t" => "float",
+            "Double_t" | "Axis_t" | "Stat_t" | "Coord_t" => "double",
+            "LongDouble_t" => "long double",
+            "Option_t" if is_const => "char",
+            "Option_t" => "const char",
+            name => name,
+        });
+        out.push_str(piece.strip_prefix(name).unwrap_or_default());
+    }
+    out
+}
+
 impl StreamerElement {
     /// The member's name (for a base class, the base class's name).
     pub fn name(&self) -> &str {
@@ -448,18 +488,21 @@ impl StreamerElement {
         }
     }
 
-    /// Whether ROOT takes this `int` member for an enum: type code 3 under
-    /// a type name that is not a known integer type.
+    /// Whether ROOT's dictionary has this member as an enum, or an array of
+    /// enums: the type code of an `int` (3), or of an array of them (23),
+    /// under a type name that is not of an integer.
     fn is_enum(&self) -> bool {
-        self.type_code == 3
+        let t = self.type_name.trim();
+        matches!(self.type_code, 3 | 23)
             && !matches!(
-                self.type_name.as_str(),
+                t.strip_prefix("const ").unwrap_or(t),
                 "int" | "Int_t" | "Ssiz_t" | "Seek_t" | "signed int" | "unsigned int"
             )
     }
 
-    /// The type name ROOT hashes: collections without `std::` and default
-    /// arguments, `long long` as `Long64_t`.
+    /// The type name ROOT hashes: its own names of C++ types (`Int_t`) as
+    /// the types they stand for, `long long` as `Long64_t`, collections
+    /// without `std::` and default arguments.
     fn checksum_type_name(&self) -> String {
         let t = self.type_name.trim();
         let is_stl = matches!(self.class, ElementClass::Stl | ElementClass::StlString)
@@ -474,13 +517,10 @@ impl StreamerElement {
             ]
             .iter()
             .any(|p| t.trim_start_matches("std::").starts_with(p));
-        if is_stl {
-            t.replace("std::", "")
-                .replace("unsigned long long", "ULong64_t")
-                .replace("long long", "Long64_t")
-        } else {
-            t.to_owned()
-        }
+        let t = resolve_typedefs(t)
+            .replace("unsigned long long", "ULong64_t")
+            .replace("long long", "Long64_t");
+        if is_stl { t.replace("std::", "") } else { t }
     }
 
     /// The class named by an object, pointer or base member, without `*`.
@@ -1416,16 +1456,23 @@ impl StreamerInfo {
             })
     }
 
-    /// The class checksum as ROOT computes it from a description
-    /// (`TStreamerInfo::GetCheckSum`, latest variant), given the checksums
-    /// of the base classes (`base_checksum(name, version)`; a base without
-    /// one counts as 0).
+    /// The class checksum as ROOT's dictionary has it
+    /// (`TClass::GetCheckSum`, latest variant), computed from the
+    /// description, given the checksums
+    /// of the base classes (`base_checksum(name, version)`; for `None`, the
+    /// one this description says the base had, else 0).
     ///
     /// It hashes, with `id = 3·id + c`: the class name; each base's name
     /// and checksum; then each member's name, an extra 1 for enums, its
     /// type name, its array dimensions, and the counter of a `//[fN]`
     /// array. ROOT compares it with the checksum of its own dictionary
     /// before trusting a description.
+    ///
+    /// The checksum a file holds is the dictionary's, which a description
+    /// does not always give: a `std::array` member is described as a C
+    /// array, a `std::unique_ptr` as a pointer, and a class ROOT reads as a
+    /// collection (`DataVector<T>`) by one element, `This`, that the
+    /// dictionary does not count.
     pub fn compute_checksum(&self, base_checksum: impl Fn(&str, i32) -> Option<u32>) -> u32 {
         fn hash(id: u32, s: &str) -> u32 {
             // ROOT hashes `char`s, which are signed.
@@ -1452,7 +1499,9 @@ impl StreamerInfo {
             for el in self.elements.iter().filter(|e| e.is_base()) {
                 id = hash(id, el.name());
                 if el.class == ElementClass::Base {
-                    let sum = base_checksum(el.name(), el.base_version).unwrap_or(0);
+                    let sum = base_checksum(el.name(), el.base_version)
+                        .or_else(|| el.base_checksum())
+                        .unwrap_or(0);
                     id = id.wrapping_mul(3).wrapping_add(sum);
                 }
             }
@@ -2616,7 +2665,8 @@ mod tests {
     }
 
     /// Collections are hashed without `std::`, `long long` as `Long64_t`,
-    /// whatever the element's class; other types as they are.
+    /// and ROOT's names of C++ types as what they stand for, whatever the
+    /// element's class; as ROOT 6.42 resolves each.
     #[test]
     fn checksums_hash_collections_as_root_names_them() {
         let name = |class, t| element(class, 62, "m", t).checksum_type_name();
@@ -2629,9 +2679,94 @@ mod tests {
             "pair<ULong64_t,int>"
         );
         assert_eq!(
-            name(ElementClass::ObjectAny, "std::long long"),
-            "std::long long"
+            name(ElementClass::ObjectAny, "std::bitset<8>"),
+            "std::bitset<8>"
         );
+        for (types, resolved) in [
+            ("Bool_t", "bool"),
+            ("Char_t Text_t", "char"),
+            ("UChar_t Byte_t", "unsigned char"),
+            (
+                "Short_t Version_t Font_t Style_t Marker_t Width_t Color_t SCoord_t",
+                "short",
+            ),
+            ("UShort_t", "unsigned short"),
+            ("Int_t Seek_t Ssiz_t", "int"),
+            ("UInt_t", "unsigned int"),
+            ("Long_t", "long"),
+            ("ULong_t", "unsigned long"),
+            ("Float_t Real_t Angle_t Size_t", "float"),
+            ("Double_t Axis_t Stat_t Coord_t", "double"),
+            ("LongDouble_t", "long double"),
+            ("Option_t", "const char"),
+            ("Long64_t", "Long64_t"),
+            ("ULong64_t", "ULong64_t"),
+            ("Double32_t", "Double32_t"),
+            ("Float16_t", "Float16_t"),
+        ] {
+            for t in types.split(' ') {
+                assert_eq!(name(ElementClass::BasicType, t), resolved, "{t}");
+            }
+        }
+        for (t, resolved) in [
+            ("long long", "Long64_t"),
+            ("unsigned long long*", "ULong64_t*"),
+            ("Int_t*", "int*"),
+            ("Foo<Int_t>", "Foo<int>"),
+            ("Foo<long long,UInt_t>", "Foo<Long64_t,unsigned int>"),
+            ("MyInt_t", "MyInt_t"),
+            ("Foo::Int_t", "Foo::Int_t"),
+            ("const Option_t*", "const char*"),
+            ("Foo<const Option_t*>", "Foo<const char*>"),
+            (
+                "Foo<Option_t*,const Option_t*>",
+                "Foo<const char*,const char*>",
+            ),
+            ("myconst Option_t", "myconst const char"),
+            ("", ""),
+        ] {
+            assert_eq!(name(ElementClass::ObjectAny, t), resolved, "{t}");
+        }
+    }
+
+    /// A base whose checksum is not given takes the one the description
+    /// says: `RooUniformBinning` of `uproot-issue-350.root`, whose base the
+    /// file does not describe.
+    #[test]
+    fn a_base_s_checksum_is_the_one_the_description_says() {
+        let mut base = element(ElementClass::Base, 0, "RooAbsBinning", "BASE");
+        base.max_index[1] = 0x74ea_f448;
+        let members = [("_xlo", "double"), ("_xhi", "double"), ("_nbins", "int")];
+        let mut elements = vec![base];
+        for (name, t) in members.into_iter().chain([("_binw", "double")]) {
+            let code = if t == "int" { 3 } else { 8 };
+            elements.push(element(ElementClass::BasicType, code, name, t));
+        }
+        let info =
+            |elements| StreamerInfo::new_class(9, "RooUniformBinning", 1, elements, |_, _| None);
+        assert_eq!(info(elements.clone()).checksum(), 0xe345_f542);
+        let given = |sum| info(elements.clone()).compute_checksum(|_, _| Some(sum));
+        assert_eq!(given(0x74ea_f448), 0xe345_f542);
+        assert_ne!(given(1), 0xe345_f542);
+    }
+
+    /// An extra 1 for each enum, and each array of them, but not for a
+    /// `const int`: the checksums ROOT 6.42's dictionary has of
+    /// `struct CI { const int m; }`, `struct EA { E m[3]; }`,
+    /// `struct E1 { E m; }` and `struct CE { const E m; }`, of `enum E`.
+    #[test]
+    fn enums_are_hashed_as_the_dictionary_does() {
+        let sum = |class, code, t: &str, dim: Option<i32>| {
+            let mut m = element(ElementClass::BasicType, code, "m", t);
+            if let Some(len) = dim {
+                (m.array_dim, m.array_length, m.max_index[0]) = (1, len, len);
+            }
+            StreamerInfo::new_class(9, class, 1, vec![m], |_, _| None).checksum()
+        };
+        assert_eq!(sum("CI", 3, "const int", None), 0x0127_0efb);
+        assert_eq!(sum("EA", 23, "E", Some(3)), 0x0000_5ad2);
+        assert_eq!(sum("E1", 3, "E", None), 0x0000_1c95);
+        assert_eq!(sum("CE", 3, "const E", None), 0x0056_8b2a);
     }
 
     /// How members are read, by element class and type code.

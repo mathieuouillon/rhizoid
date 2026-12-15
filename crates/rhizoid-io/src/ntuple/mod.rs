@@ -650,7 +650,7 @@ impl SyncReadable for RNTuple {
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
-    fn plan(&self, name: &str, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
+    fn plan(&self, name: &str, _: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         self.target(name)
             .map(|t| RNTuple::plan(self, &t, runs))
             .unwrap_or_default()

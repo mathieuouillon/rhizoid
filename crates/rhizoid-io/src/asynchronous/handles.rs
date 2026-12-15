@@ -13,8 +13,8 @@ use crate::core::error::Result;
 use crate::element::{Row, TupleRow};
 use crate::ntuple::{Field, RNTuple};
 use crate::read::{
-    ColumnReader, EntrySelection, Readable, ReaderBuilder, SyncReadable, check_columns, sealed,
-    wanted_of,
+    ColumnReader, EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, check_columns,
+    sealed, wanted_of,
 };
 use crate::tree::{Branch, ReadStats, Tree};
 
@@ -24,11 +24,12 @@ async fn read_column<H: SyncReadable, S: AsyncSource>(
     handle: &H,
     source: &S,
     name: &str,
+    wanted: Wanted,
     selection: EntrySelection,
     read: impl Fn(&H, &str, EntrySelection) -> Result<Column>,
 ) -> Result<Column> {
     let runs = selection.resolve(handle.num_entries_()).unwrap_or_default();
-    let first = handle.plan(name, &runs);
+    let first = handle.plan(name, wanted, &runs);
     drive(source, handle.file_len(), first, |s| {
         read(&handle.with_source(s), name, selection.clone())
     })
@@ -46,11 +47,12 @@ async fn read_columns<H: SyncReadable, S: AsyncSource, T: ColumnTypes>(
     check_columns::<H, T>(handle, names)?;
     let mut columns = Vec::with_capacity(names.len());
     for (name, (_, _, values)) in names.iter().zip(T::each()) {
+        let wanted = wanted_of(values);
         let read = |h: &H, n: &str, s: EntrySelection| {
             let runs = s.resolve(h.num_entries_())?;
-            h.read_column(n, wanted_of(values), &runs)
+            h.read_column(n, wanted, &runs)
         };
-        columns.push(read_column(handle, source, name, selection.clone(), read).await?);
+        columns.push(read_column(handle, source, name, wanted, selection.clone(), read).await?);
     }
     T::from_columns(columns)
 }
@@ -151,6 +153,7 @@ impl<S: AsyncSource> AsyncTree<S> {
             &self.tree,
             &self.source,
             name,
+            Wanted::Own,
             selection.into(),
             |t: &Tree, n: &str, s: EntrySelection| t.read(n, s),
         )
@@ -235,7 +238,7 @@ impl<S: AsyncSource> Readable for AsyncTree<S> {
     fn interpretation_of(
         &self,
         name: &str,
-        wanted: crate::read::Wanted,
+        wanted: Wanted,
     ) -> Result<crate::columnar::Interpretation> {
         self.tree.interpretation_of(name, wanted)
     }
@@ -336,6 +339,7 @@ impl<S: AsyncSource> AsyncRNTuple<S> {
             &self.ntuple,
             &self.source,
             path,
+            Wanted::Own,
             selection.into(),
             |n: &RNTuple, p: &str, s: EntrySelection| n.read(p, s),
         )
@@ -421,7 +425,7 @@ impl<S: AsyncSource> Readable for AsyncRNTuple<S> {
     fn interpretation_of(
         &self,
         name: &str,
-        wanted: crate::read::Wanted,
+        wanted: Wanted,
     ) -> Result<crate::columnar::Interpretation> {
         self.ntuple.interpretation_of(name, wanted)
     }
