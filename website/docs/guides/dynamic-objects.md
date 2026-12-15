@@ -380,6 +380,11 @@ for node in index.items(top, "fNodes")? {
 # Ok::<(), rhizoid_io::Error>(())
 ```
 
+A `TString` behind a pointer (`TString*`, `std::vector<TString*>`) is read
+as its string, a `Value::String`, without an id. Two pointers to the same
+`TString` are two equal strings, and are written back as two `TString`s:
+ROOT reads the same strings, but the pointers no longer share one.
+
 `Value::Ref` is a pointer within one key, by id. A `TRef` is something
 else: a reference across keys, by the object's `fUniqueID`, which
 [`File::references`](#references) follows.

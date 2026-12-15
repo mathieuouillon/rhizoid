@@ -510,7 +510,7 @@ impl<'s> Encoder<'s> {
             },
             ElementKind::ObjectPointer => {
                 let v = self.lookup(name, chain);
-                self.pointer(w, v)
+                self.pointer(w, v, el.class_name())
             }
             // A std::string streamed as an STL member: byte count and
             // version around it, as ROOT writes it.
@@ -617,13 +617,8 @@ impl<'s> Encoder<'s> {
                 let items = LoopItems::of(el);
                 for object in objects {
                     match (items, object) {
-                        // A `TString**`'s strings, each behind a tag.
-                        (LoopItems::Pointers, Value::String(s)) => {
-                            write_tagged(w, self, "TString", |w, _| w.write_string(s))?;
-                            continue;
-                        }
                         (LoopItems::Pointers, v) => {
-                            self.pointer(w, Some(v))?;
+                            self.pointer(w, Some(v), el.class_name())?;
                             continue;
                         }
                         (LoopItems::Strings, Value::String(s)) => {
@@ -685,7 +680,7 @@ impl<'s> Encoder<'s> {
                 self.object(w, o, &[])
             }
             // `T* fX[n]`: each pointer behind its class tag, null ones too.
-            (ElementKind::ObjectPointer, v) => self.pointer(w, v),
+            (ElementKind::ObjectPointer, v) => self.pointer(w, v, el.class_name()),
             (_, Some(Value::Opaque { bytes, .. })) => {
                 w.write_bytes(bytes);
                 Ok(())
@@ -908,7 +903,7 @@ impl<'s> Encoder<'s> {
                     ))),
                 };
             }
-            CppType::Pointer => return self.pointer(w, Some(v)),
+            CppType::Pointer(class) => return self.pointer(w, Some(v), class),
             CppType::Template(t) if t.container == "pair" => {
                 return self.tuple(w, &t.class_name(), v);
             }
@@ -916,7 +911,9 @@ impl<'s> Encoder<'s> {
                 return match (t.pointee, v) {
                     // A null pointer, or one kept undecoded, which says its
                     // class.
-                    (Some(_), Value::Null | Value::Opaque { .. }) => self.pointer(w, Some(v)),
+                    (Some(class), Value::Null | Value::Opaque { .. }) => {
+                        self.pointer(w, Some(v), class)
+                    }
                     (Some(class), v) => {
                         write_tagged(w, self, class, |w, me| me.stl(w, t, Some(v), false))
                     }
@@ -943,12 +940,19 @@ impl<'s> Encoder<'s> {
         }
     }
 
-    /// A pointer member or collection entry: null, or a tagged object.
-    fn pointer(&mut self, w: &mut WBuffer, v: Option<&Value>) -> Result<()> {
+    /// A pointer to a `class` (a member, an item of a collection or of an
+    /// array): null, or a tagged object. A pointer to a `TString` is a
+    /// string, the string alone behind its tag, as the decoder reads one;
+    /// a string anywhere else is refused, as ROOT would not read it.
+    fn pointer(&mut self, w: &mut WBuffer, v: Option<&Value>, class: &str) -> Result<()> {
+        let tstring = class == "TString";
         match v {
             None | Some(Value::Null) => {
                 w.write_u32(0);
                 Ok(())
+            }
+            Some(Value::String(s)) if tstring => {
+                write_tagged(w, self, "TString", |w, _| w.write_string(s))
             }
             // Built in code, without ids: the same object twice is one.
             Some(Value::Object(o)) if is_shared(o.class()) && o.id().is_none() => {
@@ -1036,6 +1040,10 @@ impl<'s> Encoder<'s> {
                 w.write_bytes(bytes);
                 Ok(())
             }),
+            Some(v) if tstring => Err(Error::invalid_input(format!(
+                "expected a string or null, found {}",
+                v.type_name()
+            ))),
             Some(v) => Err(Error::invalid_input(format!(
                 "expected an object or null, found {}",
                 v.type_name()
@@ -1125,7 +1133,7 @@ impl<'s> Encoder<'s> {
             .and_then(Value::as_list)
             .unwrap_or_default();
         for (i, item) in items.iter().enumerate() {
-            self.pointer(w, Some(item))?;
+            self.pointer(w, Some(item), "TObject")?;
             if !is_array {
                 let option = options.get(i).and_then(Value::as_str).unwrap_or_default();
                 w.write_string(option)?;

@@ -1034,13 +1034,17 @@ impl Branch {
                 plain(1),
             ),
             (ElementKind::TString, false) => (Interpretation::Strings, plain(0)),
+            // A string of a collection's, or behind a pointer (kSTLp, 71),
+            // has a header.
             (ElementKind::StdString, false) => (
                 Interpretation::Strings,
-                plain(if el.type_code() == 300 || e.streamer_type == 300 {
-                    6
-                } else {
-                    0
-                }),
+                plain(
+                    if el.type_code() == 300 || matches!(e.streamer_type, 300 | 71) {
+                        6
+                    } else {
+                        0
+                    },
+                ),
             ),
             (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0, Said::Nothing),
             (ElementKind::Object | ElementKind::ObjectAny | ElementKind::Base { .. }, false) => {
@@ -4683,6 +4687,31 @@ mod tests {
             .and_then(Value::as_i64);
         assert_eq!(second, Some(2));
         assert!(entry("Thing", &[0x40, 0, 0, 6, 0, 1, 0, 0, 0, 7]).is_err());
+    }
+
+    /// The branch of a `std::string` member: behind a header as an STL
+    /// member (300) or behind a pointer (kSTLp, 71), the string alone as
+    /// `kSTLstring` (365).
+    #[test]
+    fn strings_of_members_have_a_header_as_written() {
+        let header = |el: &streamer::StreamerElement, streamer_type| {
+            let e = ElementInfo {
+                streamer_type,
+                ..element(0, 0)
+            };
+            let (interpretation, codec) = bare("s", "TBranchElement")
+                .interpret_member(&e, el)
+                .expect("a string");
+            assert!(matches!(interpretation, Interpretation::Strings));
+            codec
+        };
+        let at = |header| Codec::Plain { header };
+        let stl = streamer::StreamerElement::new_std_string("fS");
+        assert_eq!(header(&stl, 300), at(6));
+        let pointer = streamer::StreamerElement::new_string_pointer("fS");
+        assert_eq!(header(&pointer, 71), at(6));
+        let alone = streamer::StreamerElement::new_pair_string("fS");
+        assert_eq!(header(&alone, 365), at(0));
     }
 
     /// Twins read by their paths; siblings of one name, whose paths are
