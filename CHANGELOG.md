@@ -44,8 +44,11 @@ All notable changes, per release.
   rhizoid wrote back was too short for ROOT to read. A `TString*` stays a
   pointer to an object, behind a class tag, as ROOT writes it, and is now
   written too where a collection or a member holds one: it was refused,
-  saying it expected an object. A split branch of a `std::string*` member
-  reads: its header was read as the string's length.
+  saying it expected an object; a string is still refused where the
+  pointer is to any other class (a `TObject*`, the items of a `TList`),
+  as ROOT would not read it. Two pointers to one `TString` are written
+  as two. A split branch of a `std::string*` member reads: its header
+  was read as the string's length.
 - Read asynchronously, a split object, a collection of pointers
   (`TBranchSTL`), the objects of a split collection as values, and a leaf
   list that another branch counts take one request, as the other columns

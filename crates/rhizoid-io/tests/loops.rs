@@ -586,3 +586,85 @@ fn pointers_to_strings_are_written_back() {
     assert!(back.diagnostics().is_empty(), "{:?}", back.diagnostics());
     std::fs::remove_file(&path).ok();
 }
+
+/// The message of the error writing `object` gives, which is
+/// `InvalidInput`.
+fn refused(object: &DynObject) -> String {
+    let path = std::env::temp_dir().join(format!(
+        "rhizoid-refused-{}-{}.root",
+        std::process::id(),
+        object.class()
+    ));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let e = f.put("refused", object).expect_err("refused");
+    f.abort().expect("abort");
+    std::fs::remove_file(&path).ok();
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
+    e.to_string()
+}
+
+/// `object` with its member `member` set to `value`.
+fn with(object: &DynObject, member: &str, value: Value) -> DynObject {
+    let mut object = object.clone();
+    object.set(member, value);
+    object
+}
+
+/// A string is a pointer to a `TString` only: where the pointer is to
+/// another class (a member, an item of an array, of a collection or of a
+/// list), it is refused, as ROOT would not read it. Where it is to a
+/// `TString`, anything but a string or null is refused, saying so.
+#[test]
+fn strings_are_pointers_to_tstrings_only() {
+    let string = || Value::String("x".into());
+    let not_object = "expected an object or null, found string";
+    // An item of a list.
+    let list = DynObject::new("TList").with("fObjects", Value::List(vec![string()]));
+    assert!(refused(&list).contains(not_object));
+    let loops = open_pointer_loops();
+    // A `TPie*` member, of an item of a `TPieSlice**` array.
+    let pie = loops.get_dyn("pie").expect("pie");
+    let mut slices = pie
+        .get("fPieSlices")
+        .and_then(Value::as_list)
+        .expect("slices")
+        .to_vec();
+    let slice = slices[0].as_object().expect("a slice");
+    slices[0] = with(slice, "fPie", string()).into();
+    let e = refused(&with(&pie, "fPieSlices", Value::List(slices)));
+    assert!(e.contains(not_object), "{e}");
+    // An item of a `TNamed**` array; of a `TString**` one, a string.
+    let object = loops.get_dyn("loops").expect("loops");
+    let mut named = object
+        .get("fNamed")
+        .and_then(Value::as_list)
+        .expect("fNamed")
+        .to_vec();
+    named[1] = string();
+    let e = refused(&with(&object, "fNamed", Value::List(named)));
+    assert!(e.contains(not_object), "{e}");
+    let mut labels = object
+        .get("fLabels")
+        .and_then(Value::as_list)
+        .expect("fLabels")
+        .to_vec();
+    labels[0] = Value::I32(1);
+    let e = refused(&with(&object, "fLabels", Value::List(labels)));
+    assert!(e.contains("expected a string or null, found i32"), "{e}");
+    // An item of a `vector<PointedHit*>`.
+    let pointers = open_collection_pointers().get_dyn("twice").expect("twice");
+    let pointed = Value::List(vec![Value::List(vec![string()])]);
+    let e = refused(&with(&pointers, "fPointed", pointed));
+    assert!(e.contains(not_object), "{e}");
+    // A `TString*` member, and an item of a `vector<TString*>` or the value
+    // of a `map<int,TString*>`.
+    let strings = open_string_pointers().get_dyn("full").expect("full");
+    let e = refused(&with(&strings, "fTString", Value::I32(1)));
+    assert!(e.contains("expected a string or null, found i32"), "{e}");
+    let e = refused(&with(
+        &strings,
+        "fTStrings",
+        Value::List(vec![Value::I32(1)]),
+    ));
+    assert!(e.contains("expected a string or null, found i32"), "{e}");
+}

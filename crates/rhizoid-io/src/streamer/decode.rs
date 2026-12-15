@@ -1547,7 +1547,7 @@ impl<'s> Decoder<'s> {
             // An enum: its value, an `int`.
             CppType::Class(class) if self.is_enum(class) => read_scalar(r, Scalar::I32),
             CppType::Class(class) => self.object_value(r, class),
-            CppType::Pointer => self.object_any(r),
+            CppType::Pointer(_) => self.object_any(r),
             CppType::TooDeep => Err(too_deep("collections")),
             CppType::TooLong => Err(too_many_arguments()),
         }
@@ -2721,9 +2721,9 @@ pub(crate) enum CppType<'t> {
     Text(bool),
     Template(Template<'t>),
     Class(&'t str),
-    /// A pointer to an object of a class: a class tag, then the object, or
-    /// null.
-    Pointer,
+    /// A pointer to an object of a class (the class it names): a class
+    /// tag, then the object, or null.
+    Pointer(&'t str),
     /// Nested deeper than collections may be.
     TooDeep,
     /// Of more arguments than are parsed ([`MAX_MARKS`]).
@@ -2817,7 +2817,7 @@ impl<'t> CppType<'t> {
             stars = true;
         }
         // A pointer, but to a collection: see `Open::close`.
-        let named = |whole| Ok(if stars { Self::Pointer } else { whole });
+        let named = |whole| Ok(if stars { Self::Pointer(t) } else { whole });
         if let Some(s) = Scalar::from_type_name(t) {
             return named(Self::Scalar(s));
         }
@@ -3053,8 +3053,8 @@ impl<'t> Open<'t> {
             ..
         } = self;
         let is_collection = template.is_collection_kind() && template.container != "pair";
-        if pointee.is_some() && !is_collection {
-            return CppType::Pointer;
+        if let Some(class) = pointee.filter(|_| !is_collection) {
+            return CppType::Pointer(class);
         }
         template.pointee = pointee;
         CppType::Template(template)
@@ -3831,7 +3831,7 @@ mod tests {
         let (many, collection, class, spaced) = crate::streamer::stack::on_small_stack(|| {
             let stars = "*".repeat(100_000);
             let is = |t: CppType<'_>| match t {
-                CppType::Pointer => "pointer",
+                CppType::Pointer(_) => "pointer",
                 CppType::Template(t) if t.container == "vector" => "vector",
                 _ => "other",
             };
@@ -3884,7 +3884,7 @@ mod tests {
     fn pointers_to_templates_are_pointers() {
         assert!(matches!(
             CppType::parse("edm::reftobase::BaseHolder<reco::Track>*"),
-            CppType::Pointer
+            CppType::Pointer("edm::reftobase::BaseHolder<reco::Track>")
         ));
         assert!(matches!(
             CppType::parse("A<B>::C"),
@@ -3900,14 +3900,20 @@ mod tests {
             CppType::parse("vector<Foo>*"),
             CppType::Template(t) if t.container == "vector"
         ));
-        assert!(matches!(CppType::parse("pair<int,int>*"), CppType::Pointer));
+        assert!(matches!(
+            CppType::parse("pair<int,int>*"),
+            CppType::Pointer("pair<int,int>")
+        ));
         // A pointer to a `std::string` is the string, as ROOT writes it; one
         // to a `TString` a pointer to an object.
         assert!(matches!(
             CppType::parse("std::string *"),
             CppType::Text(true)
         ));
-        assert!(matches!(CppType::parse("TString*"), CppType::Pointer));
+        assert!(matches!(
+            CppType::parse("TString **"),
+            CppType::Pointer("TString")
+        ));
         assert!(names_collection("vector<Foo>*"));
         assert!(names_collection("vector<A<B>::C>"));
         assert!(names_collection("map<int,int>"));
