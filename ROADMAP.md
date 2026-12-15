@@ -85,9 +85,9 @@ second way to do something. What rhizoid supports today is in
 
 ## Testing
 
-11. **The mutants that survive**, about 120 on 2026-12-09 once those of the
-   formula parser, the X.509 code and dcap's GSI were killed or excluded:
-   23 in `compact` and 15 in `merge`.
+11. **The mutants that survive**, about 80 on 2026-12-09 once those of the
+   formula parser, the X.509 code, dcap's GSI, `compact` and `merge` were
+   killed or excluded.
 
 ## A viewer
 
