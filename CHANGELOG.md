@@ -36,6 +36,16 @@ All notable changes, per release.
 
 ### Fixed
 
+- Pointers to `std::string` that collections hold (`std::vector<std::string*>`,
+  a list, a set, a map's keys or values, a vector of vectors of them) are
+  read and written as ROOT 6.42 writes them: the string alone, a null one
+  as an empty string, which is what ROOT reads back. They were read as
+  pointers to objects, null and said to be malformed, and an object
+  rhizoid wrote back was too short for ROOT to read. A `TString*` stays a
+  pointer to an object, behind a class tag, as ROOT writes it, and is now
+  written too where a collection or a member holds one: it was refused,
+  saying it expected an object. A split branch of a `std::string*` member
+  reads: its header was read as the string's length.
 - Read asynchronously, a split object, a collection of pointers
   (`TBranchSTL`), the objects of a split collection as values, and a leaf
   list that another branch counts take one request, as the other columns

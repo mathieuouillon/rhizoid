@@ -617,11 +617,6 @@ impl<'s> Encoder<'s> {
                 let items = LoopItems::of(el);
                 for object in objects {
                     match (items, object) {
-                        // A `TString**`'s strings, each behind a tag.
-                        (LoopItems::Pointers, Value::String(s)) => {
-                            write_tagged(w, self, "TString", |w, _| w.write_string(s))?;
-                            continue;
-                        }
                         (LoopItems::Pointers, v) => {
                             self.pointer(w, Some(v))?;
                             continue;
@@ -943,13 +938,16 @@ impl<'s> Encoder<'s> {
         }
     }
 
-    /// A pointer member or collection entry: null, or a tagged object.
+    /// A pointer member or collection entry: null, or a tagged object; a
+    /// string is a `TString`'s (a `TString*`), the string alone behind its
+    /// tag, as the decoder reads one.
     fn pointer(&mut self, w: &mut WBuffer, v: Option<&Value>) -> Result<()> {
         match v {
             None | Some(Value::Null) => {
                 w.write_u32(0);
                 Ok(())
             }
+            Some(Value::String(s)) => write_tagged(w, self, "TString", |w, _| w.write_string(s)),
             // Built in code, without ids: the same object twice is one.
             Some(Value::Object(o)) if is_shared(o.class()) && o.id().is_none() => {
                 let id = (

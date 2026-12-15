@@ -484,3 +484,105 @@ fn pointers_to_collections_are_written_back() {
     assert!(back.diagnostics().is_empty(), "{:?}", back.diagnostics());
     std::fs::remove_file(&path).ok();
 }
+
+fn open_string_pointers() -> File {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_string_pointers.root");
+    File::open(path, ReadOptions::new()).expect("open")
+}
+
+/// The members of `StringPointers` of the fixture's first object, as
+/// [`shown`]: a null `string*` is an empty string, as ROOT reads it back; a
+/// null `TString*` is null.
+const STRING_POINTERS: [(&str, &str); 11] = [
+    ("fStrings", "(xy  )"),
+    ("fTStrings", "(ab null)"),
+    ("fList", "(l )"),
+    ("fSet", "(s)"),
+    ("fMap", "(<1 m> <2 >)"),
+    ("fKeys", "(<k 5>)"),
+    ("fTMap", "(<3 t> <4 null>)"),
+    ("fNested", "((n ) ())"),
+    ("fString", "p"),
+    ("fTString", "q"),
+    ("fAfter", "42"),
+];
+
+/// Pointers to strings, from ROOT 6.42 (`tests/cross/root_string_pointers.C`):
+/// a `string*` is the string alone, a `TString*` a pointer to an object; in
+/// keys, and in a tree unsplit and split.
+#[test]
+fn pointers_to_strings_are_read() {
+    let file = open_string_pointers();
+    let full = file.get_dyn("full").expect("full");
+    let empty = file.get_dyn("empty").expect("empty");
+    let tree = file.tree("tree").expect("tree");
+    let whole = tree.column::<Value>("whole").expect("whole").read(..);
+    let whole = whole.expect("whole");
+    let column = |name: &str| {
+        let c = tree.column::<Value>(name).expect(name);
+        c.read(..)
+            .expect(name)
+            .iter()
+            .map(shown)
+            .collect::<Vec<_>>()
+    };
+    for (member, expected) in STRING_POINTERS {
+        // A null `string*` is an empty string, a null `TString*` null.
+        let none = match member {
+            "fString" => "",
+            "fTString" => "null",
+            "fAfter" => "42",
+            _ => "()",
+        };
+        assert_eq!(shown(full.get(member).expect(member)), expected, "{member}");
+        assert_eq!(shown(empty.get(member).expect(member)), none, "{member}");
+        for (i, value) in [expected, none].into_iter().enumerate() {
+            let entry = whole[i].as_object().expect("an object");
+            assert_eq!(shown(entry.get(member).expect(member)), value, "{member}");
+        }
+        assert_eq!(column(&format!("split.{member}")), [expected, none]);
+    }
+    // Maps split into their keys and their values.
+    for (name, expected) in [
+        ("split.fMap.second", "(m )"),
+        ("split.fKeys.first", "(k)"),
+        ("split.fTMap.second", "(t null)"),
+    ] {
+        assert_eq!(column(name), [expected, "()"], "{name}");
+    }
+    // Members of the objects of a vector, which ROOT writes member by
+    // member; split, a column each.
+    let holders = file.get_dyn("holders").expect("holders");
+    assert_eq!(
+        shown(holders.get("fHolders").expect("fHolders")),
+        "(<h i> < null>)"
+    );
+    assert_eq!(column("holders.fHolders.fName"), ["(h )", "()"]);
+    assert_eq!(column("holders.fHolders.fTitle"), ["(i null)", "()"]);
+    assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
+}
+
+/// They are written as ROOT 6.42 writes them: the same bytes. A vector of
+/// objects is written object by object, which ROOT reads too.
+#[test]
+fn pointers_to_strings_are_written_back() {
+    let file = open_string_pointers();
+    let path = std::env::temp_dir().join(format!("rhizoid-strings-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    for name in ["full", "empty"] {
+        let object = file.get_dyn(name).expect(name);
+        f.put(name, &object).expect(name);
+    }
+    let holders = file.get_dyn("holders").expect("holders");
+    f.put("holders", &holders).expect("holders");
+    f.finish().expect("finish");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
+    for name in ["full", "empty"] {
+        let raw = |f: &File| f.root().read_raw(name).expect(name);
+        assert_eq!(raw(&back), raw(&file), "{name}");
+    }
+    let again = back.get_dyn("holders").expect("holders");
+    assert_eq!(again, holders);
+    assert!(back.diagnostics().is_empty(), "{:?}", back.diagnostics());
+    std::fs::remove_file(&path).ok();
+}

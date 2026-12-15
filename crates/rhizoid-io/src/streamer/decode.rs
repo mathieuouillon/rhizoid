@@ -2821,8 +2821,15 @@ impl<'t> CppType<'t> {
         if let Some(s) = Scalar::from_type_name(t) {
             return named(Self::Scalar(s));
         }
-        if matches!(t, "string" | "TString") {
-            return named(Self::Text(t == "string"));
+        // A pointer to a `std::string` is the string alone, a null one an
+        // empty string, as ROOT 6.42 writes one a collection holds (and a
+        // member's, kSTLp, behind the header of a string); one to a
+        // `TString` is a pointer to an object, behind a class tag.
+        if t == "string" {
+            return Ok(Self::Text(true));
+        }
+        if t == "TString" {
+            return named(Self::Text(false));
         }
         match split_template(t) {
             // A class in a template (`A<B>::C`) is a class.
@@ -3894,6 +3901,13 @@ mod tests {
             CppType::Template(t) if t.container == "vector"
         ));
         assert!(matches!(CppType::parse("pair<int,int>*"), CppType::Pointer));
+        // A pointer to a `std::string` is the string, as ROOT writes it; one
+        // to a `TString` a pointer to an object.
+        assert!(matches!(
+            CppType::parse("std::string *"),
+            CppType::Text(true)
+        ));
+        assert!(matches!(CppType::parse("TString*"), CppType::Pointer));
         assert!(names_collection("vector<Foo>*"));
         assert!(names_collection("vector<A<B>::C>"));
         assert!(names_collection("map<int,int>"));

@@ -1034,13 +1034,17 @@ impl Branch {
                 plain(1),
             ),
             (ElementKind::TString, false) => (Interpretation::Strings, plain(0)),
+            // A string of a collection's, or behind a pointer (kSTLp, 71),
+            // has a header.
             (ElementKind::StdString, false) => (
                 Interpretation::Strings,
-                plain(if el.type_code() == 300 || e.streamer_type == 300 {
-                    6
-                } else {
-                    0
-                }),
+                plain(
+                    if el.type_code() == 300 || matches!(e.streamer_type, 300 | 71) {
+                        6
+                    } else {
+                        0
+                    },
+                ),
             ),
             (ElementKind::Stl { .. }, false) => whole(&el.read_type(), false, 0, Said::Nothing),
             (ElementKind::Object | ElementKind::ObjectAny | ElementKind::Base { .. }, false) => {
