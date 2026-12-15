@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_source::{FileOffset, WriteAt};
 
-use super::{DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
+use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
@@ -595,7 +595,7 @@ pub(crate) fn open_sink(
         nbytes_name: header.nbytes_name,
         uuid: header.uuid,
         dirs: vec![root],
-        classes: Vec::new(),
+        classes: Classes::default(),
         infos: Vec::new(),
         records: Vec::new(),
         sources: Vec::new(),

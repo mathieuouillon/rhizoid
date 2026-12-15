@@ -376,32 +376,48 @@ fn open_collection_pointers() -> File {
     File::open(path, ReadOptions::new()).expect("open")
 }
 
-/// What is in a value, short: `null`, a number, a list, or an object's
-/// members (a pair's, a hit's).
+/// What is in a value, short: `null`, a number, a list, an object's
+/// members (a pair's, a hit's), after `#` and its id if it has one, or `&`
+/// and the id of the object a reference is to. Ids are numbered from 0 in
+/// the order they are first shown: a read gives them in another order.
 fn shown(v: &Value) -> String {
-    let all = |v: &[Value]| v.iter().map(shown).collect::<Vec<_>>().join(" ");
-    match v {
-        Value::Null => "null".to_owned(),
-        Value::Array(a) => format!("{:?}", a.to_f64_vec()),
-        Value::List(v) => format!("({})", all(v)),
-        Value::Object(o) => {
-            let members: Vec<Value> = o.members().map(|(_, v)| v.clone()).collect();
-            format!("<{}>", all(&members))
+    fn show(v: &Value, ids: &mut Vec<u32>) -> String {
+        let mut id = |id: u32| {
+            ids.iter().position(|&i| i == id).unwrap_or_else(|| {
+                ids.push(id);
+                ids.len() - 1
+            })
+        };
+        match v {
+            Value::Null => "null".to_owned(),
+            Value::Array(a) => format!("{:?}", a.to_f64_vec()),
+            Value::List(v) => {
+                let all: Vec<String> = v.iter().map(|v| show(v, ids)).collect();
+                format!("({})", all.join(" "))
+            }
+            Value::Object(o) => {
+                let at = o.id().map_or_else(String::new, |i| format!("#{}", id(i)));
+                let all: Vec<String> = o.members().map(|(_, v)| show(v, ids)).collect();
+                format!("{at}<{}>", all.join(" "))
+            }
+            Value::Ref(to) => format!("&{}", id(to.id())),
+            Value::String(s) => s.clone(),
+            v => v
+                .as_i64()
+                .map_or_else(|| format!("{v:?}"), |n| n.to_string()),
         }
-        Value::String(s) => s.clone(),
-        v => v
-            .as_i64()
-            .map_or_else(|| format!("{v:?}"), |n| n.to_string()),
     }
+    show(v, &mut Vec::new())
 }
 
-const COLLECTION_POINTERS: [(&str, &str); 8] = [
+const COLLECTION_POINTERS: [(&str, &str); 9] = [
     ("fLists", "([1.0, 2.0] [3.0] null)"),
     ("fMaps", "((<5 [4.0, 5.0]> <6 null>) ())"),
     ("fCounts", "((<7 8>))"),
     ("fNames", "((ab c))"),
     ("fNested", "(([1.0] [2.0, 3.0]))"),
     ("fHits", "((<9>))"),
+    ("fPointed", "((#0<10> null))"),
     ("fMap", "(<5 [1.0]> <6 [2.0, 3.0]>)"),
     ("fPairs", "(<7 [4.0]>)"),
 ];
@@ -432,6 +448,13 @@ fn pointers_to_collections_are_read() {
     assert_eq!(shown(twice.get("fLists").expect("fLists")), lists);
     let split = tree.column::<Value>("split.fLists").expect("split");
     assert_eq!(shown(&split.read(..).expect("split")[1]), lists);
+    // A copy of one holding pointers to objects points to them too.
+    let pointed = "((#0<0> #1<10>) (&0 &1) null)";
+    assert_eq!(shown(twice.get("fPointed").expect("fPointed")), pointed);
+    let entry = whole[1].as_object().expect("an object");
+    assert_eq!(shown(entry.get("fPointed").expect("fPointed")), pointed);
+    let split = tree.column::<Value>("split.fPointed").expect("split");
+    assert_eq!(shown(&split.read(..).expect("split")[1]), pointed);
     assert_eq!(twice.get("fAfter").and_then(Value::as_i64), Some(42));
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
 }
@@ -451,10 +474,13 @@ fn pointers_to_collections_are_written_back() {
     let back = File::open(&path, ReadOptions::new()).expect("open");
     let raw = |f: &File| f.root().read_raw("once").expect("once");
     assert_eq!(raw(&back), raw(&file));
-    let lists = |f: &File| {
-        let twice = f.get_dyn("twice").expect("twice");
-        shown(twice.get("fLists").expect("fLists"))
-    };
-    assert_eq!(lists(&back), lists(&file));
+    for member in ["fLists", "fPointed"] {
+        let shown = |f: &File| {
+            let twice = f.get_dyn("twice").expect("twice");
+            shown(twice.get(member).expect(member))
+        };
+        assert_eq!(shown(&back), shown(&file), "{member}");
+    }
+    assert!(back.diagnostics().is_empty(), "{:?}", back.diagnostics());
     std::fs::remove_file(&path).ok();
 }

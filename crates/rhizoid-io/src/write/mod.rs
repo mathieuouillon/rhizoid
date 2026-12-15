@@ -347,7 +347,7 @@ pub(crate) struct WritableFile {
     nbytes_name: u32,
     uuid: Uuid,
     pub(crate) dirs: Vec<DirState>,
-    classes: Vec<String>,
+    classes: Classes,
     /// The descriptions objects were written with.
     infos: Vec<Arc<StreamerInfo>>,
     /// Those of `infos` every object of which written here says the
@@ -597,7 +597,7 @@ impl WritableFile {
             nbytes_name,
             uuid,
             dirs: vec![root],
-            classes: Vec::new(),
+            classes: Classes::default(),
             infos: Vec::new(),
             said: Vec::new(),
             records: Vec::new(),
@@ -1176,7 +1176,7 @@ impl WritableFile {
         let alike = |a: &StreamerInfo, b: &StreamerInfo| {
             core::ptr::eq(a, b) || a.is_laid_out_as(b, &is_class)
         };
-        let known = self.known(old.as_ref(), infos, &alike);
+        let known = self.known(old.as_ref(), infos);
         let unsaid = keys.map_or_else(HashSet::new, |used| identities(&used.unsaid));
         for info in infos {
             if made.contains(info.class_name()) {
@@ -1192,7 +1192,7 @@ impl WritableFile {
             let says =
                 keys.is_some() && info.class_version() <= 1 && !unsaid.contains(&identity(info));
             let others = if says { &known.silent } else { &known.all };
-            let Some(first) = others.iter().find(|i| !alike(i, info)) else {
+            let Some(first) = others.each.iter().find(|i| !alike(i, info)) else {
                 continue;
             };
             // Read with one of two layouts of its file.
@@ -1250,7 +1250,6 @@ impl WritableFile {
         &'s self,
         old: Option<&'s Arc<StreamerSet>>,
         infos: impl IntoIterator<Item = &'s Arc<StreamerInfo>>,
-        alike: &dyn Fn(&StreamerInfo, &StreamerInfo) -> bool,
     ) -> HashMap<(&'s str, i32), Known<'s>> {
         let mut out: HashMap<_, _> =
             (infos.into_iter().map(|i| (version_of(i), Known::default()))).collect();
@@ -1263,7 +1262,7 @@ impl WritableFile {
             let Some(known) = out.get_mut(&version_of(info)) else {
                 continue;
             };
-            add_layout(&mut known.all, info, alike);
+            known.all.add(info);
             // Whether every object of it here says the checksum of its
             // layout: those written here, or, of the file as it was, if it
             // has another layout at that version already (as ROOT writes
@@ -1275,7 +1274,7 @@ impl WritableFile {
                 _ => said.contains(&identity(info)),
             };
             if !says {
-                add_layout(&mut known.silent, info, alike);
+                known.silent.add(info);
             }
         }
         out
@@ -1316,28 +1315,39 @@ impl WritableFile {
         if known.peek().is_none() && !made {
             return Ok(());
         }
+        // The descriptions of each class, gathered once: a file read may
+        // describe thousands of classes, and `known` be thousands long.
+        let mut by_class: HashMap<&str, Vec<&Arc<StreamerInfo>>> = HashMap::new();
+        for i in file().chain(builtin.iter()) {
+            by_class.entry(i.class_name()).or_default().push(i);
+        }
+        // The members of a class and of its bases, of each class asked of
+        // once.
+        let members = core::cell::RefCell::new(HashMap::<String, HashSet<&str>>::new());
         let in_class = |class: &str, member: &str| {
-            let all = || file().chain(builtin.iter());
+            if let Some(names) = members.borrow().get(class) {
+                return names.contains(member);
+            }
+            let mut names = HashSet::new();
             // Each class once: bases of damaged files may loop.
-            let mut seen: Vec<&str> = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
             let mut todo = vec![class];
             while let Some(class) = todo.pop() {
-                if seen.contains(&class) {
+                if !seen.insert(class) {
                     continue;
                 }
-                seen.push(class);
-                for el in all()
-                    .filter(|i| i.class_name() == class)
-                    .flat_map(|i| i.elements())
-                {
+                let infos = by_class.get(class).map_or(&[][..], Vec::as_slice);
+                for el in infos.iter().flat_map(|i| i.elements()) {
                     if el.is_base() {
                         todo.push(el.name());
-                    } else if el.name() == member {
-                        return true;
+                    } else {
+                        names.insert(el.name());
                     }
                 }
             }
-            false
+            let found = names.contains(member);
+            members.borrow_mut().insert(class.to_owned(), names);
+            found
         };
         // One of the two is made here; the other is made too, or read.
         for known in known {
@@ -1361,8 +1371,7 @@ impl WritableFile {
         }
         // A class of ROOT's own at its version: ROOT reads it in its layout.
         // Its members' classes are ROOT's, or of the file.
-        let described =
-            |name: &str| builtin.describes(name) || file().any(|i| i.class_name() == name);
+        let described = |name: &str| by_class.contains_key(name);
         let roots = builtin.get(info.class_name(), info.class_version());
         if let Some(roots) = roots.filter(|r| !r.is_laid_out_as(info, &described)) {
             return Err(class::not_roots_layout(roots, info, &described));
@@ -1399,13 +1408,13 @@ impl WritableFile {
         let alike = |a: &StreamerInfo, b: &StreamerInfo| {
             a.checksum() == b.checksum() || is_same_anchor(a, b)
         };
-        let known = self.known(old.as_ref(), &theirs, &alike);
+        let known = self.known(old.as_ref(), &theirs);
         for info in &theirs {
             if made.contains(info.class_name()) {
                 self.check_made(old.as_ref(), &theirs, info, &read)?;
             }
             let theirs_say = info.class_version() <= 1 && set.has_other_layout(info);
-            let differs = |ours: &[&Arc<StreamerInfo>]| ours.iter().any(|i| !alike(i, info));
+            let differs = |ours: &Layouts<'_>| ours.each.iter().any(|i| !alike(i, info));
             if !known.get(&version_of(info)).is_some_and(|known| {
                 differs(if theirs_say {
                     &known.silent
@@ -1439,9 +1448,7 @@ impl WritableFile {
         let written = identities(infos);
         self.said.retain(|s| !written.contains(&identity(s)));
         for i in infos {
-            if !self.classes.iter().any(|c| c == i.class_name()) {
-                self.classes.push(i.class_name().to_owned());
-            }
+            self.classes.add(i.class_name());
         }
         let mut there = identities(&self.infos);
         let new: Vec<_> = (infos.iter().filter(|i| there.insert(identity(i))))
@@ -1535,9 +1542,7 @@ impl WritableFile {
     /// into a directory under `name`.
     pub(crate) fn put_anchor(&mut self, dir: usize, name: &str, anchor: &[u8]) -> Result<()> {
         let class = "ROOT::RNTuple";
-        if !self.classes.iter().any(|c| c == class) {
-            self.classes.push(class.to_owned());
-        }
+        self.classes.add(class);
         let cycle = self.next_cycle(dir, name)?;
         let key = self.append_record(dir, class, name, "", anchor, Compression::NONE, cycle)?;
         self.dirs[dir].list(key);
@@ -1704,10 +1709,8 @@ impl WritableFile {
             })
             .cloned()
             .collect();
-        for c in used.classes {
-            if !self.classes.contains(&c) {
-                self.classes.push(c);
-            }
+        for c in &used.classes {
+            self.classes.add(c);
         }
         self.register_infos(&used.infos);
         self.said.extend(said);
@@ -1849,11 +1852,9 @@ impl WritableFile {
             if !infos.iter().any(|i| i.is_same_version(record)) {
                 infos.push(Arc::clone(record));
             }
-            if !classes.iter().any(|c| c == record.class_name()) {
-                classes.push(record.class_name().to_owned());
-            }
+            classes.add(record.class_name());
         }
-        streamer::closure(&infos, &sets, &classes)
+        streamer::closure(&infos, &sets, &classes.order)
     }
 
     /// The error for writers dropped before `finish`, if any were.
@@ -1974,7 +1975,7 @@ impl WritableFile {
         // StreamerInfo: the descriptions of every class written, and of
         // what they depend on.
         let (info_class, info_name, info_title) = ("TList", "StreamerInfo", "Doubly linked list");
-        let info = if self.classes.is_empty() {
+        let info = if self.classes.order.is_empty() {
             empty_tlist()?
         } else {
             let origin =
@@ -2109,30 +2110,47 @@ fn identities(infos: &[Arc<StreamerInfo>]) -> HashSet<(&str, i32, u32)> {
     infos.iter().map(|i| identity(i)).collect()
 }
 
-/// The layouts a file has of a version of a class: two at most are kept of
-/// each list ([`add_layout`]).
-#[derive(Default)]
-struct Known<'a> {
-    all: Vec<&'a Arc<StreamerInfo>>,
-    /// Of those of which an object in the file does not say its checksum.
-    silent: Vec<&'a Arc<StreamerInfo>>,
+/// The classes of the objects written, each once, in the order they were
+/// first written.
+#[derive(Clone, Default)]
+struct Classes {
+    order: Vec<String>,
+    seen: HashSet<String>,
 }
 
-/// Keeps `info` if it is the first of `layouts`, or the first not `alike` the
-/// first. Two are enough to tell whether a description is alike them all:
-/// one that is alike both cannot be, as they are not alike each other.
-fn add_layout<'a>(
-    layouts: &mut Vec<&'a Arc<StreamerInfo>>,
-    info: &'a Arc<StreamerInfo>,
-    alike: &dyn Fn(&StreamerInfo, &StreamerInfo) -> bool,
-) {
-    let another = match layouts.as_slice() {
-        [] => true,
-        [first] => !alike(first, info),
-        _ => false,
-    };
-    if another {
-        layouts.push(info);
+impl Classes {
+    fn add(&mut self, class: &str) {
+        if !self.seen.contains(class) {
+            self.seen.insert(class.to_owned());
+            self.order.push(class.to_owned());
+        }
+    }
+}
+
+/// The layouts a file has of a version of a class.
+#[derive(Default)]
+struct Known<'a> {
+    all: Layouts<'a>,
+    /// Of those of which an object in the file does not say its checksum.
+    silent: Layouts<'a>,
+}
+
+/// Descriptions of a version of a class, one of each checksum and layout:
+/// a file read may describe a class thousands of times, the same way. Each
+/// is compared with what is written; one of the same checksum and
+/// [`layout_key`](StreamerInfo::layout_key) as another would be compared
+/// the same way.
+#[derive(Default)]
+struct Layouts<'a> {
+    seen: HashSet<(u32, streamer::LayoutKey<'a>)>,
+    each: Vec<&'a Arc<StreamerInfo>>,
+}
+
+impl<'a> Layouts<'a> {
+    fn add(&mut self, info: &'a Arc<StreamerInfo>) {
+        if self.seen.insert((info.checksum(), info.layout_key())) {
+            self.each.push(info);
+        }
     }
 }
 
@@ -2195,6 +2213,70 @@ mod tests {
         let took = start.elapsed();
         std::fs::remove_file(&path).ok();
         assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
+
+    /// Every layout of a version of a class is kept to be compared with,
+    /// even one laid out alike another kept: "laid out alike" does not
+    /// chain. In a tree, `longlong`, of no class, is an enum, stored as an
+    /// `int`, and spelled as `long long` but for a space; `int` is not a
+    /// `long long`. Descriptions of the same checksum and layout are kept
+    /// once.
+    #[test]
+    fn layouts_are_kept_though_alike_does_not_chain() {
+        use crate::streamer::StreamerElement;
+        let of = |t: &str| {
+            let member = StreamerElement::new_stl("v", t, 24, (1, 3));
+            Arc::new(StreamerInfo::new_class(9, "T", 1, vec![member], |_, _| {
+                None
+            }))
+        };
+        let (enums, longs, ints) = (
+            of("vector<longlong>"),
+            of("vector<long long>"),
+            of("vector<int>"),
+        );
+        let alike = |a: &StreamerInfo, b: &StreamerInfo| a.is_laid_out_as(b, &|_| false);
+        assert!(alike(&enums, &longs) && alike(&ints, &enums));
+        assert!(!alike(&ints, &longs));
+        let again = of("vector<longlong>");
+        let mut layouts = Layouts::default();
+        for info in [&enums, &longs, &enums, &again] {
+            layouts.add(info);
+        }
+        assert_eq!(layouts.each.len(), 2);
+        let first = layouts.each.iter().find(|i| !alike(i, &ints));
+        assert!(first.is_some_and(|i| Arc::ptr_eq(i, &longs)));
+        // Another checksum of the same layout is another description.
+        let other = Arc::new(StreamerInfo::new_class(
+            9,
+            "T",
+            1,
+            vec![StreamerElement::new_stl(
+                "w",
+                "vector<longlong>",
+                24,
+                (1, 3),
+            )],
+            |_, _| None,
+        ));
+        assert_ne!(other.checksum(), enums.checksum());
+        layouts.add(&other);
+        assert_eq!(layouts.each.len(), 3);
+        // And another layout of the same checksum, as a damaged file has.
+        let mut bytes = streamer::encode_list(&[&longs], 100).expect("encode");
+        let checksum = longs.checksum().to_be_bytes();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == checksum)
+            .expect("checksum");
+        bytes[at..at + 4].copy_from_slice(&enums.checksum().to_be_bytes());
+        let (mut read, _) = streamer::decode_list(&bytes, 100).expect("decode");
+        let forged = Arc::new(read.remove(0));
+        assert_eq!(forged.checksum(), enums.checksum());
+        let mut layouts = Layouts::default();
+        layouts.add(&enums);
+        layouts.add(&forged);
+        assert_eq!(layouts.each.len(), 2);
     }
 
     /// The anchors of ROOT on Linux and on macOS are one; another version

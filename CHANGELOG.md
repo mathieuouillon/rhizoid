@@ -114,7 +114,8 @@ All notable changes, per release.
   are read: ROOT writes a class tag before each, or 0 for a null one, and
   the tag was taken for the collection, an error. They are written as ROOT
   writes them, where they were refused; one pointed to twice is read, and
-  written, as two.
+  written, as two, and the objects it points to (`vector<vector<Hit*>*>`)
+  are the same objects in both.
 - Collections of a class inside a template (`vector<A<B>::C>`) are written
   as they are read. They were refused.
 - On Linux, a `copy_on_write` update goes on when a signal interrupts the

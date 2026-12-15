@@ -1283,6 +1283,10 @@ fn is_same_name(a: &str, b: &str, is_class: &dyn Fn(&str) -> bool) -> bool {
     }
 }
 
+/// Of each stored member of a description, its kind (as `Debug` shows it),
+/// array length and type: [`StreamerInfo::layout_key`].
+pub(crate) type LayoutKey<'a> = Vec<(String, i32, &'a str)>;
+
 /// The description of one version of a class (`TStreamerInfo`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamerInfo {
@@ -1331,6 +1335,20 @@ impl StreamerInfo {
     /// says which names are of classes: the others may be of enums.
     pub(crate) fn is_laid_out_as(&self, other: &Self, is_class: &dyn Fn(&str) -> bool) -> bool {
         self.first_difference(other, is_class).is_none()
+    }
+
+    /// What [`first_difference`](Self::first_difference) looks at of each
+    /// stored member: its kind, array length and type, as they are. Two
+    /// descriptions of one key are laid out alike as any third is, whether
+    /// or not "laid out alike" chains from one to another (it does not:
+    /// `vector<int>` is alike `vector<longlong>`, an enum, which is alike
+    /// `vector<long long>`).
+    pub(crate) fn layout_key(&self) -> LayoutKey<'_> {
+        self.elements
+            .iter()
+            .filter(|el| el.class != ElementClass::Artificial)
+            .map(|el| (format!("{:?}", el.kind), el.array_length, el.type_name()))
+            .collect()
     }
 
     /// Where the layouts first differ: the member of each, if it has one.

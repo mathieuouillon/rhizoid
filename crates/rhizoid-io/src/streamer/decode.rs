@@ -266,9 +266,10 @@ enum Own {
 enum Mapped {
     /// An object, referred to by its id.
     Object(ObjectRef),
-    /// A string, an object kept undecoded, or what a decoder of a
-    /// hand-written streamer read in place of an object (holding no object
-    /// with an id): copied, with how deep its objects nest.
+    /// A string, an object kept undecoded, a collection, or what a decoder
+    /// of a hand-written streamer read in place of an object: copied (the
+    /// objects with ids it holds as references to them), with how deep
+    /// its objects nest.
     Copy(Value, u32),
 }
 
@@ -297,9 +298,31 @@ fn height(v: &Value) -> u32 {
     most
 }
 
-/// Whether a value holds an object with an id.
-fn holds_ids(v: &Value) -> bool {
-    !v.index().is_empty()
+/// Makes each object with an id in `v` a reference to it: a second
+/// pointer to a collection is a copy of it, which points to the objects
+/// the first holds (`vector<vector<Hit*>*>`), as ROOT's does, rather than
+/// holding them again under the same ids.
+fn ids_as_refs(v: &mut Value) {
+    fn object(o: &mut DynObject) {
+        let (bases, members) = o.parts_mut();
+        for b in bases {
+            object(b);
+        }
+        for (_, v) in members {
+            ids_as_refs(v);
+        }
+    }
+    match v {
+        Value::Object(o) => match o.id() {
+            Some(id) => {
+                let to = ObjectRef::new(id, o.class());
+                *v = Value::Ref(to);
+            }
+            None => object(o),
+        },
+        Value::List(items) => items.iter_mut().for_each(ids_as_refs),
+        _ => {}
+    }
 }
 
 /// Makes the references in `v` to the ids that are `gone` null; how many there were.
@@ -704,6 +727,7 @@ impl<'s> Decoder<'s> {
             return Err(too_deep("objects"));
         }
         let (start, spent, first_id) = (r.position(), self.spent, self.next_id);
+        let start_key = r.key_position().unwrap_or(u32::MAX);
         let deep = self.deep;
         self.depth += 1;
         let mut reader = ObjectReader {
@@ -743,7 +767,7 @@ impl<'s> Decoder<'s> {
             }
         };
         r.seek(at)?;
-        self.dropped(r, first_id, &mut v);
+        self.dropped(r, first_id, start_key, &mut v);
         if let Value::Object(o) = &mut v {
             o.set_decoded();
         }
@@ -760,8 +784,9 @@ impl<'s> Decoder<'s> {
 
     /// The objects a decoder read behind pointers (ids from `first`) and
     /// left out of `v`, its value: forgotten, and pointers to them in `v`
-    /// null, said so.
-    fn dropped(&mut self, r: &RBuffer<'_>, first: u32, v: &mut Value) {
+    /// null, said so, and in the copies mapped since `start` (a key
+    /// position), which later pointers read.
+    fn dropped(&mut self, r: &RBuffer<'_>, first: u32, start: u32, v: &mut Value) {
         if first == self.next_id {
             return;
         }
@@ -784,6 +809,11 @@ impl<'s> Decoder<'s> {
         }
         if !forgotten {
             return;
+        }
+        for m in self.mapped.range_mut(start..).map(|(_, m)| m) {
+            if let Mapped::Copy(copy, _) = m {
+                null_references(copy, &gone);
+            }
         }
         let n = null_references(v, &gone);
         if n > 0 {
@@ -1256,18 +1286,17 @@ impl<'s> Decoder<'s> {
                         o.set_id(Some(id));
                         Value::Object(o)
                     }
-                    // A decoder of a hand-written streamer may read it as
-                    // another value: a pointer to it is a copy of it, but
-                    // for one holding objects with ids, which a copy would
-                    // have twice; nothing refers to it from inside.
+                    // A collection, or what a decoder of a hand-written
+                    // streamer read in place of an object: a later pointer
+                    // to it is a copy of it, which refers to the objects
+                    // it holds (a copy holding them would have their ids
+                    // twice); nothing refers to it from inside.
                     (Ok(mut v), _) => {
                         self.not_an_object(r, &mut v, id);
-                        if holds_ids(&v) {
-                            self.mapped.remove(&position);
-                        } else {
-                            let h = height(&v);
-                            self.mapped.insert(position, Mapped::Copy(v.clone(), h));
-                        }
+                        let mut copy = v.clone();
+                        ids_as_refs(&mut copy);
+                        let h = height(&copy);
+                        self.mapped.insert(position, Mapped::Copy(copy, h));
                         v
                     }
                     // Skip by the tag's byte count: some hand-written
@@ -4684,10 +4713,31 @@ mod tests {
         let mut v = holder(to(3), to(3), to(3));
         assert_eq!(null_references(&mut v, &|to| to == 3), 3);
         assert_eq!(v, holder(Value::Null, Value::Null, Value::Null));
-        assert!(!holds_ids(&v));
-        assert!(holds_ids(&Value::Object(Box::new(
-            DynObject::new("A").with_id(2)
-        ))));
+    }
+
+    /// A copy of a value refers to the objects with ids it holds, in
+    /// bases, members and lists, and holds those without ids, and what
+    /// they hold, as they are.
+    #[test]
+    fn copies_refer_to_the_objects_with_ids() {
+        let hit = |id| Value::Object(Box::new(DynObject::new("Hit").with_id(id)));
+        let to = |id| Value::Ref(ObjectRef::new(id, "Hit"));
+        let holder = |b: Value, one: Value, first: Value| {
+            Value::List(vec![Value::Object(Box::new(
+                DynObject::new("A")
+                    .with_base(DynObject::new("B").with("b", b))
+                    .with("one", one)
+                    .with("list", Value::List(vec![first, Value::I32(4)])),
+            ))])
+        };
+        let mut v = holder(hit(1), hit(2), hit(3));
+        ids_as_refs(&mut v);
+        assert_eq!(v, holder(to(1), to(2), to(3)));
+        let mut own = Value::Object(Box::new(
+            DynObject::new("Hit").with_id(5).with("in", hit(6)),
+        ));
+        ids_as_refs(&mut own);
+        assert_eq!(own, to(5));
     }
 
     /// A key's process-ID offset is added to the indices of the objects

@@ -267,7 +267,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_odd_leaves.root`, `root_odd_objects.root`, `root_odd_layout.root` | ROOT, `root_odd.C` | what ROOT's users write and tests seldom do; not compressed |
 | `root_unsplit.root` | ROOT, `root_unsplit.C` | unsplit objects and collections |
 | `root_loops.root` | ROOT, `root_loops.C` | `TH2Poly` and splines: arrays of objects counted by a member |
-| `root_collection_pointers.root` | ROOT, `root_collection_pointers.C` | pointers to collections that collections, maps and pairs hold, null and repeated; in keys, and in a tree unsplit and split |
+| `root_collection_pointers.root` | ROOT, `root_collection_pointers.C` | pointers to collections that collections, maps and pairs hold, null and repeated, one of them holding pointers to objects; in keys, and in a tree unsplit and split |
 | `root_pointer_loops.root` | ROOT, `root_pointer_loops.C` | arrays of pointers and of strings counted by a member, a pointer repeated; a `TPie`, whose slices point to it |
 | `root_geometry.root` | ROOT, `root_geometry.C` | a geometry (`TGeoManager`): objects referring to one another and to those around them; trees of objects whose entries refer to their own objects, and a circular one whose entries ROOT moved |
 | `root_holders.root` | ROOT, `root_holders.C` | a split object whose member's objects point to the object holding it |
