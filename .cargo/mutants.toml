@@ -240,4 +240,8 @@ exclude_re = [
     "formula\\.rs:\\d+:18: replace - with / in exponentiation",
     "formula\\.rs:\\d+:29: replace == with != in exponentiation",
     "formula\\.rs:\\d+:71: replace \\+ with \\* in Steps::parametrized",
+    # Whether a `:` is an operator by the byte after it, twice: the second
+    # `:` of `::` is then one, but only after a name or a one-byte name
+    # `:`, where an operator is allowed, so no formula tells them apart.
+    "formula\\.rs:\\d+:24: replace - with \\+ in operator_at",
 ]

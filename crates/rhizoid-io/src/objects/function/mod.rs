@@ -1144,6 +1144,19 @@ mod tests {
             ("x**", "`^` (or `**`)"),
             ("x^", "`^` (or `**`)"),
             ("x>0?", "`?`"),
+            ("x>0?1:", "`:`"),
+            ("x%", "`%`"),
+            ("x<", "`<`"),
+            ("x>", "`>`"),
+            ("x|", "`|`"),
+            ("x&", "`&`"),
+            ("x=", "`=`"),
+            // A string or what is in brackets is one value, and what
+            // follows it is read.
+            ("\"a\"*", "`*`"),
+            ("[a]*", "`*`"),
+            // A call without arguments too.
+            ("TMath::Pi()*", "`*`"),
             ("!", "`!`"),
             ("x,", "`,`"),
         ] {
@@ -1242,6 +1255,8 @@ mod tests {
             ("{x}{1}", "{x}{1}"),
             ("x+\"{}\"", "x+\"{}\""),
             ("{ {x}+1 }", "{{x}+1}"),
+            // Quoted from the inner `{`, past the outer one.
+            ("{ {x}+1+2+3+4+5+6+7+8+9 }", "{{x}+1+2+3+4+5"),
         ] {
             assert_eq!(
                 refused(expression, 0),
@@ -1290,6 +1305,11 @@ mod tests {
             "x^(!x)",
             "x^-2*3",
             "x,1",
+            // `::` after an operator; what is in brackets is one value.
+            "x*::sin(x)",
+            "[a!]*x",
+            // That ROOT does not compile, but because of the string.
+            "x+\"a!\"",
             "!x",
             "x!=1&&!(x>2)",
             "x<-1",
@@ -1301,7 +1321,7 @@ mod tests {
             "x[0]*[0]",
             "+x",
         ] {
-            let values = usize::from(expression.contains("[0]"));
+            let values = usize::from(expression.contains("[0]") || expression.contains("[a"));
             Function1::new("f", expression, 0.0, 1.0, vec![0.0; values]).expect(expression);
         }
     }
@@ -1321,6 +1341,16 @@ mod tests {
             ("max(max(x^3,1),2)", "x^3,1", "pow(x,3,1)", "x^3"),
             ("max(1,x^-2)", "1,x^-2", "pow(1,x,-2)", "x^-2"),
             ("x^2,3", "x^2,3", "pow(x,2,3)", "x^2"),
+            // After a call, which ROOT takes whole.
+            (
+                "max(x^sin(1),2)",
+                "x^sin(1),2",
+                "pow(x,sin(1),2)",
+                "x^sin(1)",
+            ),
+            // After a parameter or a string, which are one value.
+            ("max(x^[a],2)", "x^[a],2", "pow(x,[a],2)", "x^[a]"),
+            ("max(x^\"a\",2)", "x^\"a\",2", "pow(x,\"a\",2)", "x^\"a\""),
         ] {
             assert_eq!(
                 refused(expression, 0),
@@ -1355,8 +1385,14 @@ mod tests {
             ("TMath::Pi()^x", "pow(TMath::Pi(),x)"),
             ("x^TMath::Pi()", "pow(x,TMath::Pi())"),
             ("x>0?x:(x[0]^2)", "x>0?x:(TMath::Sq(x[0]))"),
+            // A comma in a parameter's name is none.
+            ("x^[a,b]", "pow(x,[a,b])"),
+            ("[a,b]^x", "pow([a,b],x)"),
+            // Nor in a string (which ROOT then does not compile).
+            ("x^\"a,b\"", "pow(x,\"a,b\")"),
         ] {
-            let f = Function1::new("f", expression, 0.0, 1.0, vec![]).expect(expression);
+            let values = usize::from(expression.contains("[a"));
+            let f = Function1::new("f", expression, 0.0, 1.0, vec![0.0; values]).expect(expression);
             assert_eq!(f.formula(), formula);
         }
     }

@@ -475,15 +475,8 @@ fn operators(f: &Text) -> Result<(), String> {
             i += len;
             expect = Some(op);
         } else {
-            // A name or a number: up to what is not one.
+            // A byte of a name or a number: a value.
             i += 1;
-            while i < f.len()
-                && is_name_char(f.at(i))
-                && !matches!(f.at(i), b'"' | b'[' | b'@')
-                && operator_at(f, i).is_none()
-            {
-                i += 1;
-            }
             expect = None;
         }
     }
