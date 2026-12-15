@@ -1,8 +1,9 @@
 // Writes, with ROOT itself, a TF1 of each kind rhizoid builds besides a
 // plain formula: each of TFormula's shortcuts alone and in sums, linear
-// parts (`++`), a function of sampled points only, and a convolution
-// (`CONV`). Each formula function is on [-1, 1] with parameters 0.5, 1.5,
-// 2.5, …; its key is `k` and its number, its title the expression.
+// parts (`++`), a function of sampled points only, a convolution
+// (`CONV`), and powers in parentheses beside a comma or a `:`. Each
+// formula function is on [-1, 1] with parameters 0.5, 1.5, 2.5, …; its
+// key is `k` and its number, its title the expression.
 //
 // The file is a fixture (tests/data/root_function_kinds.root): rhizoid
 // builds the same functions and compares their bytes with ROOT's. It is
@@ -35,7 +36,14 @@ void root_function_kinds(const char *path)
       "gaus(0)+expo(3)", "gaus+pol1(3)", "pol1+gaus(2)", "[0]*x+gaus(1)", "gaus+gaus",
       "gausn(0)+pol1(3)", "2*expo", "[a]*x^2+x**3-(x+1)^0.5", "x - -[0]", "1++x",
       "x++sin(x)++1", "landau(1)*[0]", "pol1(2)+[0]*x+[1]",
-      "CONV(expo,gaus)", "CONV(pol1, landau)"};
+      "CONV(expo,gaus)", "CONV(pol1, landau)",
+      // Shortcuts of two and three variables, all x: ROOT names the
+      // parameters of the gaussians alone (`MeanX`, …, `Rho`), not the
+      // others'.
+      "gaus[x,x]", "bigaus[x,x]", "gaus[x,x,x]", "expo[x,x]", "landau[x,x]",
+      // A power beside a comma or the `:` of `?:`, in parentheses, as
+      // ROOT reads it.
+      "max((x^3),3.)", "x>0?(x^2):1", "x++(x+1)"};
    const int n = sizeof(expressions) / sizeof(expressions[0]);
    TFile f(path, "RECREATE");
    for (int i = 0; i < n; ++i) {

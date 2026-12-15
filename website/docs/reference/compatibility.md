@@ -61,7 +61,7 @@ RNTuple whose feature flags name a feature rhizoid does not know, as the format 
 | | Status |
 |---|---|
 | Histograms, profiles, graphs, strings | yes |
-| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it: ROOT's shortcuts (`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`) expanded and named as ROOT 6.42 does, linear parts (`++`) and convolutions (`CONV(f,g)`) included; built from sampled points alone (`Function1::sampled`), which ROOT interpolates |
+| `TF1` | read and written back; built from a formula of x with its parameters (`Function1::new`), which ROOT compiles when it reads it: ROOT's shortcuts (`gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `chebN`, `polN`, also of x twice or thrice, `gaus[x,x]`) expanded and named as ROOT 6.42 does, linear parts (`++`) and convolutions (`CONV(f,g)`) included; built from sampled points alone (`Function1::sampled`), which ROOT interpolates |
 | `TF1` not built | functions defined in C++ code (ROOT needs the code); `NSUM` (ROOT stores integrals of its terms, which only evaluating them gives); shortcuts ROOT expands into a different function, or not at all |
 | Dynamic objects | any class with a known description |
 | Structs that derive `Root` | yes, alone, split in trees and as records of RNTuples |
