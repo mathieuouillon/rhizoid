@@ -230,6 +230,14 @@ exclude_re = [
     # ever, a timeout.
     "formula\\.rs:\\d+:22: replace \\+= with \\*= in exponentiation",
     "formula\\.rs:\\d+:32: replace \\+ with \\* in old_names",
+    # A step of the scans of `operators` and `separators` that stays or
+    # goes back: it loops for ever.
+    "replace \\+= with (-=|\\*=) in (operators|separators)",
+    # Past the `"` or `]` that ends a string or a name: back on it, the
+    # scan finds it again for ever.
+    "formula\\.rs:\\d+:55: replace \\+ with - in operators",
+    # An operator of no bytes: the scan stays where it is.
+    "replace operator_at -> Option<\\(&'static str, bool\\)> with Some\\(\\(\"\", (true|false)\\)\\)",
     # The ends of the scans after a `^`: the byte at the end of the text is 0,
     # not an operator nor a parenthesis, and the power is cut there.
     "formula\\.rs:\\d+:2[45]: replace < with <= in exponentiation",
