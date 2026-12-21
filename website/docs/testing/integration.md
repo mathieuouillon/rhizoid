@@ -298,7 +298,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
 | `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
-| `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts, linear parts, sampled points, `CONV` |
+| `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts (of x twice or thrice too, `gaus[x,x]`), linear parts, sampled points, `CONV`, powers in parentheses beside a comma or a `:` |
 | `root_rules.root` | ROOT, `root_rules.C` | a schema rule embedded in the class descriptions |
 | `root_ntuple_attributes*.root` | ROOT, `root_ntuple_attributes*.C` | `RNTuple` attribute sets, of the same fields and of others, merged |
 | `root_ntuple_chunked.root`, `root_ntuple_extended*.root`, `root_ntuple_flagged.root` | ROOT, macros of the same names | `RNTuple` pages and headers in several keys; a schema extended; feature flag 0 |

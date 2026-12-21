@@ -12,6 +12,7 @@ sidebar_position: 5
 | `TH1L`, `TH2L`, `TH3L` | ROOT from 6.32, the first with them |
 | RNTuples | ROOT from 6.34; uproot |
 | `TF1`s built from a formula or from sampled points | ROOT 6.42: `Eval`, parameters and names as built |
+| Formulas rhizoid refuses (brackets that do not match, operators without values, a power beside a comma) | ROOT, each in a process of its own (stopped after a minute, though none was seen to loop): it crashes on them or does not compile them either; written as the error says, it builds them to rhizoid's formula |
 | `RNTuple` attribute sets, written new and merged | ROOT 6.42, which marks them experimental |
 
 Reading means: every value, compared with what rhizoid meant to write or with what ROOT

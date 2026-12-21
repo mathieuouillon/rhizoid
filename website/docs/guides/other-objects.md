@@ -187,9 +187,12 @@ they add, so that the file holds what ROOT writes for the same expression:
 `gaus`, `expo`, `landau`, `crystalball`, `breitwigner`, `cheb0` to `cheb10`,
 `polN`; normalized with an `n` (`gausn`, `landaun`, `crystalballn`); the number
 of their first parameter in parentheses (`gaus(0)+expo(3)`); as `xgaus`,
-`xpol2` or `gaus[x]`. A shortcut alone names its parameters as ROOT does
-(`gaus`: `Constant`, `Mean`, `Sigma`; `expo`: `Constant`, `Slope`); in a sum
-they are numbered. Linear parts, `1 ++ x ++ x*x`, are kept as ROOT keeps them
+`xpol2` or `gaus[x]`; with x as each of its variables (`gaus[x,x]`,
+`bigaus[x,x]`). A shortcut alone names its parameters as ROOT does
+(`gaus`: `Constant`, `Mean`, `Sigma`; `expo`: `Constant`, `Slope`; `gaus[x,x]`:
+`Constant`, `MeanX`, `SigmaX`, `MeanY`, `SigmaY`, and `bigaus[x,x]` `Rho` too);
+in a sum they are numbered, and `expo[x,x]` and `landau[x,x]` are numbered
+alone too. Linear parts, `1 ++ x ++ x*x`, are kept as ROOT keeps them
 for linear fits: the sum of the parts, each multiplied by a parameter, and each
 part a formula of its own. `CONV(f,g)` is the convolution of two functions,
 each an expression (`CONV(expo, gaus)`), with the parameters of both (the
@@ -215,7 +218,27 @@ assert_eq!(smeared.par_names(), ["Constant", "Slope", "Mean", "Sigma"]);
 rhizoid rewrites the expression as ROOT does, without compiling it, and
 refuses, saying why:
 
-- an empty expression;
+- an empty expression, or `{}` (which ROOT takes as no formula);
+- brackets that do not match (`gaus)`, `(x`, `{(x})`), counted in strings
+  too as ROOT counts them: ROOT 6.42 crashes on a bracket that closes
+  nothing, when it builds the function and when it reads it; and `++` inside
+  brackets (`sin(x++1)`), as ROOT splits the expression at each `++`;
+- an operator without a value where it needs one (`x+`, `*x`, `x+*2`,
+  `2^^^3`, `x!`), an empty argument (`max(x,)`) or empty parentheses
+  (`x*()`): C++ does not compile them, and ROOT rewrites `2^^^3` into
+  `pow(2,pow(pow(,,3)))`;
+- a power that starts with `!`, with two signs, or with a sign and `(`
+  (`x^!x`, `x^--x`, `x^-(x+1)`): ROOT 6.42 ends the power too early, and
+  makes `pow(x,)!x`, `pow(x,-)-x` and `pow(x,-(x)+1)` of them. Write the
+  whole power in parentheses, `x^(-(x+1))`;
+- braces anywhere but around the whole expression (`{x}+1`,
+  `std::max({x,1.0})`), or a comma in those (`{x,1}`): ROOT compiles the
+  braces as C++ when it builds the function, and stores the formula without
+  them, so that it reads another formula from the file;
+- a power beside a comma or the `:` of `?:` (`max(x^2,3)`, `c?1:x^2`): ROOT
+  6.42 does not end the power there, and makes `max(pow(x,2,3))` of it. With
+  the power in parentheses, `max((x^2),3)`, ROOT reads it, and so does
+  rhizoid;
 - values that are not one per parameter;
 - a domain whose `xmin` is not below `xmax`, or not finite;
 - a variable other than x (`y`, `z`, `t`, `x[1]`, `xygaus`): a `TF1` has one;
@@ -237,8 +260,8 @@ refuses, saying why:
   or `@` (which ROOT rewrites), and numbered parameters with a leading zero
   (`[01]`).
 
-An expression that is not valid C++, or calls a function ROOT does not know,
-is an error in ROOT, when ROOT reads the function.
+An expression rhizoid takes that is still not valid C++ (`x+"a"`), or calls a
+function ROOT does not know, is an error in ROOT, when ROOT reads the function.
 
 `formula()` is the expression as ROOT stores it: without spaces, shortcuts
 expanded, numbered parameters named (`[p0]*x+[p1]`), powers as functions

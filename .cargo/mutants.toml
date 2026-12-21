@@ -222,22 +222,35 @@ exclude_re = [
     "formula\\.rs:\\d+:(29: replace / with \\*|33: replace \\+ with \\*) in Steps::parametrized",
     "formula\\.rs:\\d+:15: replace -= with (\\+=|/=) in exponentiation",
     "formula\\.rs:\\d+:25: replace && with \\|\\| in exponentiation",
-    # The scans over parentheses around a `^` with `||`: on unbalanced ones
-    # (`x^(`, which the proptest makes) they loop for ever, a timeout,
-    # where a test catches the wrong result.
+    # The scans over parentheses around a `^` with `||`: they loop for ever
+    # (a timeout) on unbalanced parentheses, which `balanced` refuses before
+    # they run, and differ on no formula that reaches them.
     "formula\\.rs:\\d+:30: replace && with \\|\\| in exponentiation",
     # A step of a scan or of a search that stays where it is: it loops for
     # ever, a timeout.
     "formula\\.rs:\\d+:22: replace \\+= with \\*= in exponentiation",
     "formula\\.rs:\\d+:32: replace \\+ with \\* in old_names",
+    # A step of the scans of `operators` and `separators` that stays or
+    # goes back: it loops for ever.
+    "replace \\+= with (-=|\\*=) in (operators|separators)",
+    # The search for the `"` or `]` that ends a string or a name, and the
+    # step past it: started before the `[` of `[0][1]`, or stepped back
+    # onto the `"`, the scan finds the same byte again for ever.
+    "formula\\.rs:\\d+:(39|55): replace \\+ with - in operators",
+    # An operator of no bytes: the scan stays where it is.
+    "replace operator_at -> Option<\\(&'static str, bool\\)> with Some\\(\\(\"\", (true|false)\\)\\)",
     # The ends of the scans after a `^`: the byte at the end of the text is 0,
     # not an operator nor a parenthesis, and the power is cut there.
     "formula\\.rs:\\d+:2[45]: replace < with <= in exponentiation",
     # What only a formula that is none tells apart (`)x)^2`, `x^(1`, `2^^^3`,
-    # `gaus)`). ROOT crashes on these, loops or does not compile them, so no
-    # test says what they become: they are to be refused (ROADMAP.md).
+    # `gaus)`): `balanced` and `operators` refuse these before
+    # `exponentiation` runs, so no formula it sees tells the mutants apart.
     "formula\\.rs:\\d+:38: replace (> with >=|< with <=) in exponentiation",
     "formula\\.rs:\\d+:18: replace - with / in exponentiation",
     "formula\\.rs:\\d+:29: replace == with != in exponentiation",
     "formula\\.rs:\\d+:71: replace \\+ with \\* in Steps::parametrized",
+    # Whether a `:` is an operator by the byte after it, twice: the second
+    # `:` of `::` is then one, but only after a name or a one-byte name
+    # `:`, where an operator is allowed, so no formula tells them apart.
+    "formula\\.rs:\\d+:24: replace - with \\+ in operator_at",
 ]

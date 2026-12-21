@@ -164,16 +164,20 @@ fn root() -> Option<String> {
 /// The 64-bit histograms (`TH1L`, `TH2L`, `TH3L`) exist from ROOT 6.32 on:
 /// an older ROOT has no such class and cannot read them.
 fn has_long_histograms(root: &str) -> bool {
+    root_version(root) >= 6_32_00
+}
+
+/// This ROOT's version, as `gROOT->GetVersionInt()` gives it (`6_42_00`).
+fn root_version(root: &str) -> u32 {
     let out = std::process::Command::new(root)
         .args(["-b", "-q", "-l", "-e"])
         .arg(r#"printf("ROOTVERSION %d\n", gROOT->GetVersionInt());"#)
         .output()
         .expect("run root");
-    let version: u32 = String::from_utf8_lossy(&out.stdout)
+    String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("ROOTVERSION ")?.trim().parse().ok())
-        .expect("ROOT's version");
-    version >= 6_32_00
+        .expect("ROOT's version")
 }
 
 const LONG_HISTOGRAMS: [&str; 3] = ["TH1L", "TH2L", "TH3L"];
@@ -1001,6 +1005,138 @@ fn root_evaluates_functions_we_build() {
     );
 }
 
+/// What ROOT makes of an expression in a process of its own: `Some` of
+/// its formula if it made a function of it without a complaint, `None` if
+/// it crashed, complained, did not compile it, or ran past a minute.
+fn root_builds(root: &str, dir: &Path, expression: &str) -> Option<String> {
+    let path = dir.join("expression.txt");
+    std::fs::write(&path, expression).expect("write");
+    let mut child = std::process::Command::new(root)
+        .args(["-b", "-q", "-l"])
+        .arg(format!(
+            "{}(\"{}\")",
+            macro_path("root_formula.C").display(),
+            path.display()
+        ))
+        // To files: a pipe left unread could fill and stop ROOT.
+        .stdout(std::fs::File::create(dir.join("stdout.txt")).expect("stdout"))
+        .stderr(std::fs::File::create(dir.join("stderr.txt")).expect("stderr"))
+        .spawn()
+        .expect("run root");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let (stdout, stderr) = (read("stdout.txt"), read("stderr.txt"));
+    let complained = stdout
+        .lines()
+        .chain(stderr.lines())
+        .any(|l| l.contains("Error in <") || l.contains("error:") || l.contains("Break"));
+    if !status.success() || complained || !stdout.contains("VALID 1") {
+        return None;
+    }
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("FORMULA "))
+        .map(str::to_owned)
+}
+
+/// Expressions rhizoid refuses, and ROOT does not make a function of
+/// either (it crashes or does not compile what it rewrote; a ROOT still
+/// running after a minute is stopped, though none was seen to loop), each
+/// in a ROOT of its own; one ROOT makes into another function; and the
+/// same written as rhizoid says, which ROOT builds, to the formula rhizoid
+/// writes from 6.42 on (rhizoid rewrites powers as 6.42 does).
+#[test]
+fn what_rhizoid_refuses_root_cannot_build() {
+    let Some(root) = root() else { return };
+    let rewrites_as_ours = root_version(&root) >= 6_42_00;
+    let dir = TempDir::new("formulas");
+    // Each with as many values as it has parameters, so that it is refused
+    // for its formula, not for its values.
+    for (expression, values) in [
+        ("gaus)", 3),
+        (")x)^2", 0),
+        ("(x", 0),
+        ("x)", 0),
+        ("x]", 0),
+        ("{x", 0),
+        ("{(x})", 0),
+        ("x+\"(\"", 0),
+        ("(x++x)", 2),
+        ("2^^^3", 0),
+        ("x^^2", 0),
+        ("x**", 0),
+        ("x+", 0),
+        ("*x", 0),
+        ("x+*2", 0),
+        ("x!", 0),
+        ("max(x,)", 0),
+        ("x*()", 0),
+        ("x^!x", 0),
+        ("x^--x", 0),
+        ("x^+-2", 0),
+        ("{x}+1", 0),
+        ("x*{1}", 0),
+        ("{x,1}", 0),
+        ("x^{2,3}", 0),
+        ("max(x^2,3)", 0),
+        ("max(3,x^3)", 0),
+        ("max(x^2,x^3)", 0),
+        ("x>0?x^2:1", 0),
+        ("x>0?1:x^2", 0),
+    ] {
+        let refused = Function1::new("f", expression, -1.0, 1.0, vec![0.5; values])
+            .expect_err(expression)
+            .to_string();
+        assert!(
+            refused.starts_with(&format!("the formula `{expression}` "))
+                && !refused.contains("one value per parameter"),
+            "{refused}"
+        );
+        assert_eq!(
+            root_builds(&root, &dir.0, expression),
+            None,
+            "ROOT builds `{expression}`"
+        );
+    }
+    // A power that starts with a sign and `(`: ROOT ends it at the first
+    // operator inside, and builds another function.
+    assert!(Function1::new("f", "x^-(x+1)", -1.0, 1.0, vec![]).is_err());
+    if rewrites_as_ours {
+        assert_eq!(
+            root_builds(&root, &dir.0, "x^-(x+1)").as_deref(),
+            Some("pow(x,-(x)+1)")
+        );
+    }
+    for expression in [
+        "max((x^2),3.)",
+        "max(3.,(x^3))",
+        "x>0?(x^2):1",
+        "x>0?1:(x^2)",
+        "x^max(1.,x)",
+        "x^(!x)",
+        "x^(-(x+1))",
+        "{x*2}",
+    ] {
+        let built = Function1::new("f", expression, -1.0, 1.0, vec![]).expect(expression);
+        let theirs = root_builds(&root, &dir.0, expression);
+        assert!(theirs.is_some(), "ROOT does not build `{expression}`");
+        if rewrites_as_ours {
+            assert_eq!(theirs.as_deref(), Some(built.formula()), "{expression}");
+        }
+    }
+}
+
 /// Every function of ROOT's own `root_function_kinds.root` (its shortcuts
 /// alone and in sums, linear parts, convolutions, sampled points), built
 /// from its expression and values, then read by ROOT: ROOT reads ours as
@@ -1059,7 +1195,7 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     let want = facts(&fixture, if fft { &[] } else { &NO_FFT });
     let got = facts(&path, &[]);
     assert_eq!(got.len(), want.len(), "{got:?}");
-    let checked = if fft { 39 } else { 39 - convolutions.len() };
+    let checked = if fft { 47 } else { 47 - convolutions.len() };
     assert_eq!(want.len(), checked * 10);
     for (fact, value) in &want {
         assert_eq!(got.get(fact), Some(value), "{fact:?}");
