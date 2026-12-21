@@ -233,9 +233,10 @@ exclude_re = [
     # A step of the scans of `operators` and `separators` that stays or
     # goes back: it loops for ever.
     "replace \\+= with (-=|\\*=) in (operators|separators)",
-    # Past the `"` or `]` that ends a string or a name: back on it, the
-    # scan finds it again for ever.
-    "formula\\.rs:\\d+:55: replace \\+ with - in operators",
+    # The search for the `"` or `]` that ends a string or a name, and the
+    # step past it: started before the `[` of `[0][1]`, or stepped back
+    # onto the `"`, the scan finds the same byte again for ever.
+    "formula\\.rs:\\d+:(39|55): replace \\+ with - in operators",
     # An operator of no bytes: the scan stays where it is.
     "replace operator_at -> Option<\\(&'static str, bool\\)> with Some\\(\\(\"\", (true|false)\\)\\)",
     # The ends of the scans after a `^`: the byte at the end of the text is 0,
