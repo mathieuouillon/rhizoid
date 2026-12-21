@@ -103,7 +103,7 @@ jobs:
           if [ "$changed" = true ]; then
             n=$(cargo mutants --workspace --list --in-diff changed.diff | wc -l)
           fi
-          shards=$(( (n + 79) / 80 )); shards=$(( shards < 4 ? 4 : shards > 20 ? 20 : shards ))
+          shards=$(( (n + 79) / 80 )); shards=$(( shards < 4 ? 4 : shards > 40 ? 40 : shards ))
           per=$(( (n + shards - 1) / shards ))
           minutes=$(( per * 3 / 2 + 30 )); minutes=$(( minutes < 60 ? 60 : minutes > 345 ? 345 : minutes ))
           echo "$n mutants, in $shards parts of at most $per, $minutes minutes each" | tee -a "$GITHUB_STEP_SUMMARY"
