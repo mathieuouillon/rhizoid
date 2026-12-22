@@ -1094,4 +1094,26 @@ mod tests {
             assert!(deep.at_most(0).may_start(u32::MAX).is_ok());
         }
     }
+
+    /// A step too deep keeps where the first step inside the open one was:
+    /// itself, if none was taken before it, else the one before.
+    #[test]
+    fn a_step_too_deep_keeps_where_the_first_was() {
+        let top = 1 << 20;
+        let open = State {
+            base: top,
+            budget: 1000,
+            open: 1,
+            last: top,
+            first: 0,
+            counted: false,
+            hops: 0,
+            hopped: false,
+        };
+        let here = top - 2000;
+        let kept = open.step(here, 8).expect_err("too deep");
+        assert_eq!(kept.first, here);
+        let again = kept.step(here - 10, 8).expect_err("too deep");
+        assert_eq!(again.first, here);
+    }
 }

@@ -608,4 +608,18 @@ mod tests {
             )
         );
     }
+
+    /// A credential of exactly the size allowed is read.
+    #[test]
+    fn credentials_may_be_as_large_as_allowed() {
+        let dir = TempDir::new("limit");
+        let file = dir.0.join("token");
+        private(&file, "12345");
+        assert_eq!(
+            read_private(&file, "the token", 5, effective_uid()).expect("read"),
+            Some(b"12345".to_vec())
+        );
+        let e = read_private(&file, "the token", 4, effective_uid()).expect_err("large");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+    }
 }

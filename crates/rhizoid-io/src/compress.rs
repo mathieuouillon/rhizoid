@@ -625,6 +625,23 @@ mod tests {
         assert!(nine < five, "{nine} vs {five}");
     }
 
+    /// Each of ROOT's levels is the library's level twice as high, frame
+    /// for frame (and the input is one on which levels give other frames).
+    #[test]
+    fn zstd_levels_are_twice_roots() {
+        use structured_zstd::encoding::{CompressionLevel, compress_slice_to_vec};
+        let input = tree_like(1 << 16);
+        let at = |level: i32| compress_slice_to_vec(&input, CompressionLevel::Level(level));
+        for level in 1..=9_u8 {
+            let twice = at(2 * i32::from(level));
+            assert!(zstd_encode(&input, level) == twice, "level {level}");
+        }
+        assert!(
+            (1..=9).any(|level| at(2 * level) != at(level + 2)),
+            "every level gives the same frame as another"
+        );
+    }
+
     /// The largest block ROOT's header holds, at the deepest level, and a
     /// second block after it.
     #[test]

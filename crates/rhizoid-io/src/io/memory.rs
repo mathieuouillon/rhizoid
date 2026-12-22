@@ -111,8 +111,10 @@ mod tests {
     fn clones_share_their_bytes() {
         let sink = MemorySink::new();
         assert_eq!(sink.len(), 0);
+        assert!(sink.is_empty());
         let mut writer = sink.clone();
         writer.write_all_at(at(0), b"abcdef").expect("write");
+        assert!(!sink.is_empty());
         writer.write_all_at(at(2), b"XY").expect("overwrite");
         writer.write_all_at(at(8), b"z").expect("past the end");
         writer.flush().expect("flush");

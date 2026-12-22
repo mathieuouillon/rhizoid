@@ -1086,6 +1086,16 @@ impl StreamerElement {
         e.done()
     }
 
+    /// A `//[count]` array of objects of a class (`T* fX; //[fN]`), as ROOT
+    /// describes one: a `TStreamerLoop` (`kStreamLoop`).
+    #[cfg(test)]
+    pub(crate) fn new_loop(name: &str, class: &str, count: &str) -> Self {
+        let mut e = Self::blank(ElementClass::Loop, 2, name, 501, 8, &format!("{class}*"));
+        e.named.title = format!("[{count}]");
+        count.clone_into(&mut e.count_name);
+        e.done()
+    }
+
     /// The same member under another type name and code: an `int` named
     /// as an enum, a pointer (`T<U>*`, kObjectP or kAnyP), a pointer to a
     /// collection (kSTLp).
@@ -2985,5 +2995,137 @@ mod tests {
         let read = |t: &str, ctype| StreamerElement::new_stl("f", t, 24, (1, ctype)).read_type();
         assert_eq!(read("std::vector<Thing>", 61), "std::vector<Thing>");
         assert_eq!(read("vector<ns::Kind>", 3), "vector<int>");
+    }
+
+    /// A `TStreamerLoop` is a loop only with a counter and no array length
+    /// past 1: else it is a member rhizoid does not read.
+    #[test]
+    fn loops_need_a_counter_and_no_length() {
+        let counted = StreamerElement::new_loop("fItems", "Item", "fN");
+        assert_eq!(
+            counted.kind(),
+            &ElementKind::Loop {
+                count: "fN".to_owned()
+            }
+        );
+        let uncounted = StreamerElement::new_loop("fItems", "Item", "");
+        assert_eq!(uncounted.kind(), &ElementKind::Unsupported(501));
+        let mut arrayed = StreamerElement::new_loop("fItems", "Item", "fN");
+        arrayed.array_length = 2;
+        let arrayed = arrayed.done();
+        assert_eq!(arrayed.kind(), &ElementKind::Unsupported(501));
+    }
+
+    /// The description stored for one hashed otherwise keeps the checksum
+    /// of each of its bases, found by name among the bases.
+    #[test]
+    fn bases_stored_keep_their_own_checksums() {
+        let bases = vec![
+            StreamerElement::new_base("A", 1, ""),
+            StreamerElement::new_base("B", 1, ""),
+        ];
+        let sums = |name: &str, _| match name {
+            "A" => Some(11),
+            "B" => Some(22),
+            _ => None,
+        };
+        let info = StreamerInfo::new_class(9, "Derived", 1, bases, sums)
+            .storing(vec![StreamerElement::new_base("B", 1, "")]);
+        assert_eq!(info.elements().len(), 1);
+        assert_eq!(info.elements()[0].base_checksum(), Some(22));
+    }
+
+    /// Pointers to objects of two classes are laid out otherwise.
+    #[test]
+    fn pointers_to_other_classes_differ() {
+        let holder = |class: &str| {
+            StreamerInfo::new_class(
+                9,
+                "Holder",
+                1,
+                vec![StreamerElement::new_pointer("fP", class, false)],
+                |_, _| None,
+            )
+        };
+        let (alpha, beta) = (holder("Alpha"), holder("Beta"));
+        let differ = alpha
+            .first_difference(&beta, &|_| true)
+            .map(|(a, b)| (a.map(|e| e.name()), b.map(|e| e.name())));
+        assert_eq!(differ, Some((Some("fP"), Some("fP"))));
+        assert!(
+            alpha
+                .first_difference(&holder("Alpha"), &|_| true)
+                .is_none()
+        );
+    }
+
+    /// A member of a base another description has, which this one does
+    /// not derive from, is found; members alone, on both sides, are not
+    /// bases written as members.
+    #[test]
+    fn members_of_a_base_not_derived_from_are_found() {
+        let ours = StreamerInfo::new_class(
+            9,
+            "Derived",
+            1,
+            vec![
+                StreamerElement::new_base("Other", 1, ""),
+                StreamerElement::new_scalar("fX", Scalar::I32),
+            ],
+            |_, _| None,
+        );
+        let theirs = StreamerInfo::new_class(
+            9,
+            "Derived",
+            1,
+            vec![StreamerElement::new_base("Parent", 1, "")],
+            |_, _| None,
+        );
+        let found = ours
+            .base_as_members(&theirs, &|_, _| true)
+            .map(|(el, base)| (el.name(), base));
+        assert_eq!(found, Some(("fX", "Parent")));
+        let plain = |member: &str| {
+            StreamerInfo::new_class(
+                9,
+                "Plain",
+                1,
+                vec![StreamerElement::new_scalar(member, Scalar::I32)],
+                |_, _| None,
+            )
+        };
+        let (ours, theirs) = (plain("fX"), plain("fY"));
+        let found = ours
+            .base_as_members(&theirs, &|_, _| true)
+            .map(|(el, base)| (el.name(), base));
+        assert_eq!(found, None);
+    }
+
+    /// Two descriptions of a class at one version whose member is of two
+    /// other types are two layouts when one of the types is a class the set
+    /// describes: it is not an enum, stored as an `int` like another.
+    #[test]
+    fn a_member_of_a_class_the_set_describes_is_no_enum() {
+        let holder = |class: &str| {
+            StreamerInfo::new_class(
+                9,
+                "Holder",
+                1,
+                vec![StreamerElement::new_object("fE", class, 8, false)],
+                |_, _| None,
+            )
+        };
+        let gizmo = StreamerInfo::new_class(
+            9,
+            "Gizmo",
+            1,
+            vec![StreamerElement::new_scalar("fN", Scalar::I32)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![holder("Gizmo"), holder("Widget"), gizmo]);
+        assert!(set.has_two_layouts());
+        // Neither described: both are taken to be enums, of one layout.
+        let set = StreamerSet::new(vec![holder("Gadget"), holder("Widget")]);
+        assert!(!set.has_two_layouts());
     }
 }

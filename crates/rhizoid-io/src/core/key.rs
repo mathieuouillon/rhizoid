@@ -296,4 +296,27 @@ mod tests {
             prop_assert_eq!(round_trip(&h), h);
         }
     }
+
+    /// The directory of a large key is written up to 256 TiB, the most its
+    /// 48 bits hold, and refused past it.
+    #[test]
+    fn directories_up_to_256_tib_are_written() {
+        let mut h = KeyHeader::for_record(
+            KeyForm::AlwaysLarge,
+            FileOffset::new(4096),
+            FileOffset::new(PID_MASK),
+            "TBasket",
+            "px",
+            "events",
+            100,
+            80,
+            0,
+            Datime::REPRODUCIBLE,
+        )
+        .expect("build");
+        assert_eq!(round_trip(&h).seek_pdir, FileOffset::new(PID_MASK));
+        h.seek_pdir = FileOffset::new(PID_MASK + 1);
+        let e = h.encode(&mut WBuffer::new()).expect_err("past 256 TiB");
+        assert_eq!(e.kind(), crate::core::error::ErrorKind::LimitExceeded);
+    }
 }

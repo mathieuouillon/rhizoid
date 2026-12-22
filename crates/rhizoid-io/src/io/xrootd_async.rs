@@ -338,3 +338,35 @@ impl AsyncReadAt for AsyncXrootdSource {
         Box::pin(self.read_ranges_impl(ranges))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Wake;
+
+    use super::*;
+
+    /// A waker that counts its wakes.
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// A task waiting on a latch is woken once when it is set, however
+    /// many times it polled.
+    #[test]
+    fn a_latch_wakes_its_waiter_once_set() {
+        let latch = Latch::<u8>::new();
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&count));
+        let cx = Context::from_waker(&waker);
+        assert_eq!(latch.poll(&cx), Poll::Pending);
+        assert_eq!(latch.poll(&cx), Poll::Pending);
+        latch.set(7);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert_eq!(latch.poll(&cx), Poll::Ready(7));
+    }
+}

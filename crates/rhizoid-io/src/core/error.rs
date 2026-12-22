@@ -541,4 +541,18 @@ mod tests {
         let d = Diagnostic::new(DiagnosticKind::Recovered, "no offset", None);
         assert_eq!(d.to_string(), "no offset");
     }
+
+    /// What a system cannot do, and what it is given wrong, keep their
+    /// kinds.
+    #[test]
+    fn io_kinds_callers_act_on_are_kept() {
+        for (io, kind) in [
+            (std::io::ErrorKind::Unsupported, ErrorKind::Unsupported),
+            (std::io::ErrorKind::InvalidInput, ErrorKind::InvalidInput),
+            (std::io::ErrorKind::Other, ErrorKind::Io),
+        ] {
+            let e = Error::from(std::io::Error::from(io));
+            assert_eq!(e.kind(), kind, "{io:?}");
+        }
+    }
 }

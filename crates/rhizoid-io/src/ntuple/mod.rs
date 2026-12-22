@@ -3005,4 +3005,276 @@ mod tests {
             assert_eq!(e.kind(), ErrorKind::Malformed);
         }
     }
+
+    fn named(name: &str, type_name: &str, parent: u32, role: u16, repetition: u64) -> FieldRecord {
+        FieldRecord {
+            name: name.to_owned(),
+            type_name: type_name.to_owned(),
+            ..field(parent, role, repetition)
+        }
+    }
+
+    fn model_in(
+        fields: Vec<FieldRecord>,
+        columns: Vec<ColumnRecord>,
+        clusters: Vec<Cluster>,
+    ) -> Model {
+        let schema = Schema {
+            fields,
+            columns,
+            aliases: Vec::new(),
+        };
+        Model::new(schema, clusters)
+    }
+
+    /// A column's pages in a cluster: none, from element `first` if any.
+    fn no_pages(first: Option<u64>) -> format::ColumnPages {
+        format::ColumnPages {
+            at: 0,
+            pages: Vec::new(),
+            first_element: first,
+        }
+    }
+
+    /// A column's one page in a cluster, of `elements` elements from the
+    /// first, its `nbytes` bytes at `offset` of the file.
+    fn one_page(offset: u64, nbytes: u64, elements: u64) -> format::ColumnPages {
+        format::ColumnPages {
+            at: 0,
+            pages: vec![format::Page {
+                elements,
+                checksum: false,
+                locator: format::Locator::new(offset, nbytes),
+            }],
+            first_element: Some(0),
+        }
+    }
+
+    fn cluster_of(entries: u64, columns: Vec<format::ColumnPages>) -> Cluster {
+        Cluster {
+            at: 0,
+            first_entry: 0,
+            entries,
+            columns,
+        }
+    }
+
+    /// An `RNTuple` of this model and so many entries, in one cluster,
+    /// whose pages are bytes of `root_dirs.root`.
+    fn ntuple_of(model: Model, entries: u64) -> RNTuple {
+        RNTuple {
+            kept: None,
+            file: File::open(dirs_path(), ReadOptions::new()).expect("open"),
+            inner: Arc::new(Inner {
+                path: "nt".to_owned(),
+                name: "nt".to_owned(),
+                description: String::new(),
+                writer: String::new(),
+                version: [1, 0, 0, 0],
+                entries,
+                clusters: core::iter::once(0..entries)
+                    .filter(|r| !r.is_empty())
+                    .collect(),
+                model,
+                max_key_size: 0,
+                attribute_sets: Ok(Vec::new()),
+            }),
+        }
+    }
+
+    fn dirs_path() -> &'static str {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root")
+    }
+
+    /// An `RNTuple` is empty when it has no entry.
+    #[test]
+    fn ntuples_of_no_entry_are_empty() {
+        let none = ntuple_of(model(Vec::new(), Vec::new()), 0);
+        assert!(none.is_empty());
+        let some = ntuple_of(model(Vec::new(), Vec::new()), 3);
+        assert!(!some.is_empty());
+    }
+
+    /// A `double` field stored as 32-bit floats reads as doubles; a `float`
+    /// field, and a `double` stored as doubles, as they are stored.
+    #[test]
+    fn doubles_stored_as_floats_read_as_doubles() {
+        let m = model(
+            vec![
+                named("a", "double", 0, LEAF, 0),
+                named("b", "float", 1, LEAF, 0),
+                named("c", "double", 2, LEAF, 0),
+            ],
+            vec![column(0, 0x0C), column(1, 0x0C), column(2, 0x0D)],
+        );
+        assert_eq!(m.scalar_of(0), Some(Scalar::F64));
+        assert_eq!(m.scalar_of(1), Some(Scalar::F32));
+        assert_eq!(m.scalar_of(2), Some(Scalar::F64));
+    }
+
+    /// Fixed arrays of `bool` are bitsets only when their class is one; a
+    /// wrapper of a number is atomic only when its class is
+    /// `std::atomic`; a member named `:_N` is a base class.
+    #[test]
+    fn field_types_follow_their_class_names() {
+        let bool_array = FieldType::Array {
+            len: 3,
+            item: Box::new(FieldType::Scalar(Scalar::Bool)),
+        };
+        let m = model(
+            vec![
+                named("a", "std::array<bool,3>", 0, LEAF, 3),
+                named("b", "std::bitset<3>", 1, LEAF, 3),
+            ],
+            vec![column(0, 0x00), column(1, 0x00)],
+        );
+        assert_eq!(m.field_type(0), bool_array);
+        assert_eq!(m.field_type(1), FieldType::Bitset(3));
+
+        for (class, ty) in [
+            ("Wrapper", FieldType::Scalar(Scalar::F32)),
+            ("std::atomic<float>", FieldType::Atomic(Scalar::F32)),
+        ] {
+            let m = model(
+                vec![
+                    named("w", class, 0, LEAF, 0),
+                    named("_0", "float", 0, LEAF, 0),
+                ],
+                vec![column(1, 0x0C)],
+            );
+            assert_eq!(m.field_type(0), ty, "{class}");
+        }
+
+        let m = model(
+            vec![
+                named("d", "Derived", 0, RECORD, 0),
+                named(":_0", "Base", 0, RECORD, 0),
+                named("x", "float", 1, LEAF, 0),
+            ],
+            vec![column(2, 0x0C)],
+        );
+        let base =
+            FieldType::Record(Record::new("Base").member("x", FieldType::Scalar(Scalar::F32)));
+        assert_eq!(
+            m.field_type(0),
+            FieldType::Record(Record::new("Derived").base(base))
+        );
+    }
+
+    /// The column that counts a field's elements is looked for one field
+    /// deeper than fields are read, and no deeper.
+    #[test]
+    fn principal_columns_are_looked_for_one_field_past_the_depth() {
+        let chain = |n: u32| {
+            let fields = (0..n).map(|i| field(i.saturating_sub(1), LEAF, 0));
+            model(fields.collect(), vec![column(n - 1, 0x14)])
+        };
+        let deepest = u32::try_from(MAX_DEPTH).expect("small") + 2;
+        assert_eq!(
+            chain(deepest).principal_per_element(0, 0),
+            Some((&vec![0], 1))
+        );
+        assert!(chain(deepest + 1).principal_per_element(0, 0).is_none());
+    }
+
+    /// The pages of a number as deep as fields are read are fetched.
+    #[test]
+    fn pages_of_the_deepest_fields_read_are_planned() {
+        let n = u32::try_from(MAX_DEPTH).expect("small") + 1;
+        let fields = (0..n)
+            .map(|i| field(i.saturating_sub(1), LEAF, 0))
+            .collect();
+        let m = model_in(
+            fields,
+            vec![column(n - 1, 0x14)],
+            vec![cluster_of(3, vec![one_page(0, 12, 3)])],
+        );
+        let last = usize::try_from(n - 1).expect("small");
+        assert!(matches!(m.kinds[last], Kind::Scalar { .. }));
+        let ntuple = ntuple_of(m, 3);
+        let target = Target {
+            id: 0,
+            via: Vec::new(),
+        };
+        assert_eq!(ntuple.plan(&target, &[0..3]).len(), 1);
+    }
+
+    /// Fields are listed as deep as [`PRINTED_DEPTH`], and no deeper.
+    #[test]
+    fn fields_are_printed_to_a_depth() {
+        let n = u32::try_from(PRINTED_DEPTH).expect("small") + 6;
+        let fields = (0..n)
+            .map(|i| field(i.saturating_sub(1), LEAF, 0))
+            .collect();
+        let ntuple = ntuple_of(model(fields, vec![column(n - 1, 0x14)]), 0);
+        let text = ntuple.to_string();
+        assert!(text.starts_with("nt: 0 entries\n"), "{text}");
+        // The first line, and a line for each field from depth 0.
+        assert_eq!(text.lines().count(), 1 + PRINTED_DEPTH + 1, "{text}");
+    }
+
+    /// The offsets of a collection read over entries 5 to 8 count three
+    /// entries, by itself and for a member read inside it.
+    #[test]
+    fn collections_count_the_entries_read() {
+        let fields = vec![
+            named("list", "std::vector<P>", 0, COLLECTION, 0),
+            named("x", "float", 0, LEAF, 0),
+            named("y", "float", 0, LEAF, 0),
+        ];
+        let columns = vec![column(0, 0x0F), column(1, 0x0C), column(2, 0x0C)];
+        let pages = vec![no_pages(None), no_pages(None), no_pages(None)];
+        let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(10, pages)]), 10);
+        let reading = || Reading {
+            ntuple: &ntuple,
+            left: Cell::new(u64::MAX),
+        };
+        let spent = |r: &Reading<'_>| usize::try_from(u64::MAX - r.left.get()).expect("small");
+        let member = size_of::<(String, Column)>();
+        for range in [0..3, 5..8] {
+            let r = reading();
+            r.column(0, range.clone()).expect("list");
+            // The entries' offsets, then the names of the two members.
+            assert_eq!(spent(&r), 3 * 8 + 2 * (member + 1), "{range:?}");
+            let r = reading();
+            r.inside(1, &[Via::Collection(0)], range.clone())
+                .expect("list.x");
+            assert_eq!(spent(&r), 3 * 8, "{range:?}");
+        }
+    }
+
+    /// A variant's index that, added to where its alternative starts in
+    /// the cluster, reaches the last number is malformed.
+    #[test]
+    fn variant_indices_at_the_last_number_are_malformed() {
+        // A switch element of tag 1: its index is the eight bytes before.
+        let bytes = std::fs::read(dirs_path()).expect("read");
+        let at = bytes
+            .windows(12)
+            .position(|w| w[8..] == [1, 0, 0, 0])
+            .expect("a tag 1");
+        let index = u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight"));
+        let fields = vec![
+            named("v", "std::variant<float>", 0, VARIANT, 0),
+            named("_0", "float", 0, LEAF, 0),
+        ];
+        let columns = vec![column(0, 0x10), column(1, 0x0C)];
+        let pages = vec![
+            one_page(u64::try_from(at).expect("small"), 12, 1),
+            no_pages(Some(u64::MAX - index)),
+        ];
+        let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(1, pages)]), 1);
+        let reading = Reading {
+            ntuple: &ntuple,
+            left: Cell::new(u64::MAX),
+        };
+        let e = reading.column(0, 0..1).expect_err("past the last");
+        assert_eq!(
+            (e.kind(), e.to_string()),
+            (
+                ErrorKind::Malformed,
+                "a variant index past the last element".to_owned()
+            )
+        );
+    }
 }

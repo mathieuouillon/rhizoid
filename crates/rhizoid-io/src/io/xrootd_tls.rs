@@ -362,3 +362,34 @@ pub(super) fn start(
         },
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only files named `*.pem` or `*.0` to `*.9` are authorities: one
+    /// without an extension, or with a letter or two digits, is not.
+    #[test]
+    fn only_pem_and_hash_files_are_authorities() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-grid-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let cert = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/checks/root.pem"),
+        )
+        .expect("a certificate");
+        for name in ["authority", "authority.x", "authority.12"] {
+            std::fs::write(dir.join(name), &cert).expect("write");
+        }
+        let e = TlsConfig::from_grid_dir(&dir).err().expect("none trusted");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            e.to_string().starts_with("no certificate in the directory"),
+            "{e}"
+        );
+        std::fs::write(dir.join("authority.7"), &cert).expect("write");
+        let trusted = TlsConfig::from_grid_dir(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(trusted.is_ok());
+    }
+}

@@ -2347,6 +2347,31 @@ mod tests {
         );
     }
 
+    /// Of two keys of one name and one cycle, the one listed first stays
+    /// first, and is the one found, as ROOT and the reader find it.
+    #[test]
+    fn of_two_keys_of_one_cycle_the_first_is_found() {
+        let mut out = WritableFile::to_sink(Box::new(Vec::new()), "t.root", WriteOptions::new())
+            .expect("file");
+        let titled = |title: &str| {
+            let mut k = key("a", 2);
+            k.title = title.to_owned();
+            k
+        };
+        out.dirs[0].list(key("a", 1));
+        out.dirs[0].list(titled("first"));
+        out.dirs[0].list(titled("second"));
+        let listed: Vec<(&str, i16)> = out.dirs[0]
+            .keys
+            .iter()
+            .filter(|k| k.name == "a")
+            .map(|k| (k.title.as_str(), k.cycle))
+            .collect();
+        assert_eq!(listed, [("first", 2), ("second", 2), ("", 1)]);
+        let found = out.find_key(0, "a").map(|k| k.title.clone());
+        assert_eq!(found.as_deref(), Some("first"));
+    }
+
     /// Cycles listed oldest last (as `compact` copies ROOT's lists) stay
     /// so, and one listed out of order goes among them by its number.
     #[test]

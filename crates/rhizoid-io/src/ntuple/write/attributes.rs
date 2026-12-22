@@ -302,4 +302,39 @@ mod tests {
             )
         );
     }
+
+    /// Entries whose ranges, lengths or values are not as many, or whose
+    /// values are not one column for each field, are refused.
+    #[test]
+    fn entries_of_other_lengths_are_refused() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-set-lengths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut file =
+            WritableFile::create(&dir.join("s.root"), crate::WriteOptions::new()).expect("create");
+        let fields = vec![("tag".to_owned(), FieldType::Scalar(Scalar::I32))];
+        let mut set =
+            SetState::new(&mut file, 0, "runs", fields, &RNTupleOptions::new()).expect("set");
+        let tags = |n: usize| Column::Values(Scalars::I32(vec![7; n]));
+        let cases: [(&[u64], &[u64], Vec<Column>); 3] = [
+            // No length for the range.
+            (&[0], &[], vec![tags(1)]),
+            // No column for the field.
+            (&[0], &[1], Vec::new()),
+            // Two values for one range.
+            (&[0], &[1], vec![tags(2)]),
+        ];
+        for (starts, lens, values) in cases {
+            let e = set
+                .add(&mut file, starts, lens, values)
+                .expect_err("other lengths");
+            assert_eq!(
+                (e.kind(), e.to_string()),
+                (
+                    ErrorKind::InvalidInput,
+                    "attribute entries of ranges and values of other lengths".to_owned()
+                )
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

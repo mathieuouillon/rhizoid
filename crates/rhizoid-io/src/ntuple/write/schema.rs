@@ -575,4 +575,124 @@ mod tests {
         assert_eq!(Node::whole(0, 0).expect("none"), 0);
         assert_eq!(Node::whole(4, 0).expect("none"), 0);
     }
+
+    /// The node of field `ty`, and the columns of the schema.
+    fn schema_of(ty: &FieldType) -> Result<(Node, usize)> {
+        let (mut fields, mut columns, mut applied) = (Vec::new(), Vec::new(), Vec::new());
+        let mut schema = Schema {
+            fields: &mut fields,
+            columns: &mut columns,
+            precisions: &[],
+            applied: &mut applied,
+        };
+        let node = schema.field("f", ty)?;
+        Ok((node, columns.len()))
+    }
+
+    /// Types nested deeper than [`MAX_DEPTH`] are refused, through tuples,
+    /// arrays, atomics and variants alike.
+    #[test]
+    fn types_nested_too_deep_are_refused() {
+        let int = FieldType::Scalar(Scalar::I32);
+        let tuple = |ty: FieldType| FieldType::Tuple(vec![ty]);
+        let array = |ty: FieldType| FieldType::Array {
+            len: 1,
+            item: Box::new(ty),
+        };
+        let variant = |ty: FieldType| FieldType::Variant(vec![ty]);
+        let nested = |n: u32, inner: FieldType, wrap: &dyn Fn(FieldType) -> FieldType| {
+            (0..n).fold(inner, |ty, _| wrap(ty))
+        };
+        let refused = |ty: &FieldType| {
+            let e = schema_of(ty).expect_err("too deep");
+            assert_eq!(e.kind(), crate::ErrorKind::Unsupported, "{e}");
+            assert!(e.to_string().contains("types nested too deep"), "{e}");
+        };
+        for wrap in [&tuple as &dyn Fn(FieldType) -> FieldType, &array, &variant] {
+            // The number at depth 32, then at 33.
+            assert!(schema_of(&nested(MAX_DEPTH, int.clone(), wrap)).is_ok());
+            refused(&nested(MAX_DEPTH + 1, int.clone(), wrap));
+        }
+        // An atomic at depth 31 and 32: its number one deeper.
+        let atomic = FieldType::Atomic(Scalar::I32);
+        assert!(schema_of(&nested(MAX_DEPTH - 1, atomic.clone(), &tuple)).is_ok());
+        refused(&nested(MAX_DEPTH, atomic, &tuple));
+    }
+
+    /// Fixed arrays and bitsets are filled from arrays of their own length
+    /// only, and lists of them from their numbers, counted in numbers.
+    #[test]
+    fn arrays_are_filled_by_their_length() {
+        let fill = |ty: &FieldType, column: &Column| {
+            let (node, columns) = schema_of(ty).expect("schema");
+            let mut out = vec![Vec::new(); columns];
+            node.fill(column, &mut out).map(|n| (n, out))
+        };
+        let floats = |n: u16| Scalars::F32((0..n).map(f32::from).collect());
+        let bools = |n: u16| Scalars::Bool((0..n).map(|i| i % 2 == 0).collect());
+        let array = |len: usize, item: FieldType| FieldType::Array {
+            len,
+            item: Box::new(item),
+        };
+        let float = FieldType::Scalar(Scalar::F32);
+
+        // Two arrays of three, given as three of two.
+        let e = fill(
+            &FieldType::Bitset(3),
+            &Column::Fixed {
+                len: 2,
+                values: bools(6),
+            },
+        )
+        .expect_err("bitsets of 2");
+        assert!(e.to_string().contains("bitsets of 3"), "{e}");
+        let e = fill(
+            &array(3, float.clone()),
+            &Column::Fixed {
+                len: 2,
+                values: floats(6),
+            },
+        )
+        .expect_err("arrays of 2");
+        assert!(e.to_string().contains("arrays of 3"), "{e}");
+        let e = fill(
+            &array(3, array(2, float.clone())),
+            &Column::Array {
+                len: 2,
+                items: Box::new(Column::Fixed {
+                    len: 2,
+                    values: floats(12),
+                }),
+            },
+        )
+        .expect_err("arrays of 2");
+        assert!(e.to_string().contains("arrays of 3"), "{e}");
+
+        // Lists of bitsets of 3 and of arrays of 2: entries of 1 and 2 of
+        // them, their offsets counted in numbers.
+        let le_ends =
+            |ends: &[u64]| -> Vec<u8> { ends.iter().flat_map(|e| e.to_le_bytes()).collect() };
+        let (n, out) = fill(
+            &FieldType::Vec(Box::new(FieldType::Bitset(3))),
+            &Column::Jagged {
+                offsets: vec![0, 3, 9],
+                values: bools(9),
+            },
+        )
+        .expect("bitsets");
+        assert_eq!(n, 2);
+        assert_eq!(out[0], le_ends(&[1, 3]));
+        assert_eq!(out[1].len(), 9);
+        let (n, out) = fill(
+            &FieldType::Vec(Box::new(array(2, float))),
+            &Column::Jagged {
+                offsets: vec![0, 2, 6],
+                values: floats(6),
+            },
+        )
+        .expect("arrays");
+        assert_eq!(n, 2);
+        assert_eq!(out[0], le_ends(&[1, 3]));
+        assert_eq!(out[1].len(), 6 * 4);
+    }
 }

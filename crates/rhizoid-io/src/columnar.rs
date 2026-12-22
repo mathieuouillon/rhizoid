@@ -1272,4 +1272,91 @@ mod tests {
         assert!(!bits.reads(&fixed(Bool, 4)));
         assert!(!bits.reads(&fixed(U8, 8)));
     }
+
+    /// Arrays read only as arrays of their own length, alone or in lists.
+    #[test]
+    fn arrays_read_only_at_their_length() {
+        let three = FieldType::Array {
+            len: 3,
+            item: Box::new(FieldType::Scalar(Scalar::F32)),
+        };
+        let fixed = |len| Interpretation::FixedArray {
+            scalar: Scalar::F32,
+            len,
+        };
+        assert!(three.reads(&fixed(3)));
+        assert!(!three.reads(&fixed(4)));
+        let lists = FieldType::Vec(Box::new(three));
+        let jagged = |inner| Interpretation::Jagged {
+            scalar: Scalar::F32,
+            inner,
+        };
+        assert!(lists.reads(&jagged(3)));
+        assert!(!lists.reads(&jagged(4)));
+    }
+
+    /// A record with a name is a record, even of fields named `_0`, `_1`.
+    #[test]
+    fn named_records_of_numbered_fields_are_records() {
+        let column = Column::Struct {
+            name: "P".into(),
+            len: 1,
+            fields: vec![("_0".into(), Column::Values(Scalars::I32(vec![1])))],
+        };
+        assert_eq!(
+            FieldType::try_from(&column).expect("a type"),
+            FieldType::Record(Record::new("P").member("_0", FieldType::Scalar(Scalar::I32)))
+        );
+        let tuple = Column::Struct {
+            name: String::new(),
+            len: 1,
+            fields: vec![("_0".into(), Column::Values(Scalars::I32(vec![1])))],
+        };
+        assert_eq!(
+            FieldType::try_from(&tuple).expect("a type"),
+            FieldType::Tuple(vec![FieldType::Scalar(Scalar::I32)])
+        );
+    }
+
+    /// What columns call themselves in messages, and how deep they are.
+    #[test]
+    fn columns_say_their_kind_and_depth() {
+        let strings = || Box::new(Column::Strings(["a", "b"].into()));
+        let list = Column::List {
+            offsets: vec![0, 2],
+            items: strings(),
+        };
+        let array = Column::Array {
+            len: 2,
+            items: strings(),
+        };
+        assert_eq!(list.kind_name(), "lists");
+        assert_eq!(array.kind_name(), "arrays");
+        assert_eq!(Column::Objects(Vec::new()).kind_name(), "objects");
+        assert_eq!(Column::Strings(Strings::new()).kind_name(), "strings");
+        assert_eq!(list.describe(), "lists");
+        let arrays_of_lists = Column::Array {
+            len: 1,
+            items: Box::new(Column::Jagged {
+                offsets: vec![0, 1],
+                values: Scalars::F32(vec![1.0]),
+            }),
+        };
+        assert_eq!(arrays_of_lists.levels(), 1);
+        assert_eq!(list.levels(), 1);
+    }
+
+    /// A batch of columns has as many entries as they do, and none if they
+    /// have none.
+    #[test]
+    fn batches_of_columns_count_their_entries() {
+        let full = Batch::from_columns([("x", Column::Values(Scalars::I32(vec![1, 2, 3])))])
+            .expect("batch");
+        assert_eq!((full.len(), full.is_empty()), (3, false));
+        assert_eq!(full.entry_ranges(), [0..3]);
+        let empty =
+            Batch::from_columns([("x", Column::Values(Scalars::I32(Vec::new())))]).expect("batch");
+        assert_eq!((empty.len(), empty.is_empty()), (0, true));
+        assert!(empty.entry_ranges().is_empty());
+    }
 }

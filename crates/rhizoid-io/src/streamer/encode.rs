@@ -1808,4 +1808,53 @@ mod tests {
             assert_eq!(first.len(), 6 + 4 + 4 + if version == 1 { 4 } else { 0 });
         }
     }
+
+    /// Objects of one class written one after another are written with one
+    /// description, used once.
+    #[test]
+    fn a_description_is_used_once_for_many_objects() {
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let track = StreamerInfo::new_class(
+            9,
+            "Track",
+            2,
+            vec![StreamerElement::new_scalar("fId", Scalar::I32)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![track]);
+        let mut e = Encoder::new(&set);
+        for id in [1_i32, 2] {
+            let mut w = WBuffer::with_origin(100);
+            e.object(&mut w, &DynObject::new("Track").with("fId", id), &[])
+                .expect("written");
+        }
+        let used = e.into_used();
+        assert_eq!(used.infos.len(), 1);
+    }
+
+    /// A reference to the key's object is to 1 wherever the buffer is: it
+    /// is not a place in the buffer, to be moved with it.
+    #[test]
+    fn references_to_the_key_s_object_are_not_places() {
+        use super::super::refs::ObjectRef;
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let node = StreamerInfo::new_class(
+            9,
+            "Node",
+            2,
+            vec![StreamerElement::new_pointer("fSelf", "Node", false)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![node]);
+        let obj = DynObject::new("Node")
+            .with_id(7)
+            .with("fSelf", Value::Ref(ObjectRef::new(7, "Node")));
+        let mut w = WBuffer::with_origin(100);
+        Encoder::new(&set).top(&mut w, &obj).expect("written");
+        assert!(w.map_refs().is_empty());
+        let bytes = w.into_inner();
+        // A byte count and the version, then the reference.
+        assert_eq!(bytes.get(6..10), Some(&1_u32.to_be_bytes()[..]));
+        assert_eq!(bytes.len(), 10);
+    }
 }

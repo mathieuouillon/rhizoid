@@ -265,7 +265,7 @@ pub(crate) fn cluster_ranges(tree: &DynObject) -> Result<Vec<(i64, i64)>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_whole, cluster_ranges, obj_array, stored_ranges, whole};
+    use super::{check_not_more, check_whole, cluster_ranges, obj_array, stored_ranges, whole};
     use crate::streamer::{DynObject, Scalars, Value};
 
     /// Counts stored as doubles (ROOT 3, g4tools) are integers when whole.
@@ -336,5 +336,22 @@ mod tests {
         assert_eq!(rest, Some(vec![(3, 2), (9, 4)]));
         let rest = cluster_ranges(&tree(&[3], &[2], 0)).ok();
         assert_eq!(rest, Some(vec![(3, 2), (9, 6)]));
+    }
+
+    /// A branch may have fewer entries than its tree, not more; one that
+    /// only holds others is not looked at.
+    #[test]
+    fn branches_have_no_more_entries_than_the_tree() {
+        let check = |entries: i64, baskets: bool, holds: bool| {
+            check_not_more(&branch(entries, baskets, holds), baskets, 10)
+        };
+        assert!(check(9, true, false).is_ok());
+        assert!(check(11, true, false).is_err());
+        // No basket and no branch in it: its entries still count.
+        assert!(check(9, false, false).is_ok());
+        assert!(check(11, false, false).is_err());
+        assert!(check(-1, false, false).is_err());
+        // Only branches in it: what it says of entries is not looked at.
+        assert!(check(11, false, true).is_ok());
     }
 }

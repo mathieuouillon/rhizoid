@@ -1926,4 +1926,62 @@ mod tests {
         // Not a start an entry: one basket.
         assert_eq!(ends(9, Some(&starts), 5, 1000, 1), [5]);
     }
+
+    /// A jagged column of numbers counts its values; a branch of arrays of
+    /// 3 counts the arrays, a third as many.
+    #[test]
+    fn jagged_offsets_count_groups_of_the_inner_length() {
+        let column = Column::Jagged {
+            offsets: vec![0, 3, 9, 9],
+            values: Scalars::F32(vec![0.5; 9]),
+        };
+        let (offsets, values) = jagged(&column, 3).expect("groups of 3");
+        assert_eq!(offsets.to_vec(), vec![0, 1, 3, 3]);
+        assert_eq!(values.len(), 9);
+        let (offsets, _) = jagged(&column, 1).expect("single values");
+        assert_eq!(offsets.to_vec(), vec![0, 3, 9, 9]);
+    }
+
+    /// A map whose value holds a tuple not split is refused for that, though
+    /// its key is split.
+    #[test]
+    fn maps_of_tuples_not_split_are_refused() {
+        let ty = FieldType::of::<std::collections::BTreeMap<i32, Vec<(i32, f32, i32)>>>();
+        let e = layout("x", &ty)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            e.contains("a std::tuple in a collection or an object that is not split"),
+            "{e}"
+        );
+    }
+
+    /// A vector of arrays of no values has no jagged branch, and no other.
+    #[test]
+    fn vectors_of_empty_arrays_are_refused() {
+        let ty = FieldType::Vec(Box::new(FieldType::Array {
+            len: 0,
+            item: Box::new(FieldType::Scalar(Scalar::F32)),
+        }));
+        assert!(layout("x", &ty).is_err());
+    }
+
+    /// A pair that holds what no object streams is not an object: it has no
+    /// branch.
+    #[test]
+    fn pairs_of_atomics_have_no_branch() {
+        let ty = FieldType::Tuple(vec![
+            FieldType::Scalar(Scalar::I32),
+            FieldType::Atomic(Scalar::I32),
+        ]);
+        let e = layout("x", &ty)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            e,
+            "a tree has no branch written for this type; write it to an RNTuple"
+        );
+    }
 }

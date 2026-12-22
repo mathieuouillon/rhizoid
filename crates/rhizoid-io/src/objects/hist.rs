@@ -838,6 +838,30 @@ mod tests {
     }
 
     #[test]
+    fn three_d_cells_are_found_on_axes_of_different_sizes() {
+        // 3, 4 and 2 bins: strides 1, 5 and 30 with under- and overflow.
+        let x = Axis::uniform(3, 0.0, 3.0).expect("x");
+        let y = Axis::uniform(4, 0.0, 4.0).expect("y");
+        let z = Axis::uniform(2, 0.0, 2.0).expect("z");
+        let cells: Vec<i64> = (0..5 * 6 * 4).collect();
+        let h = Hist3::<i64>::new("h3", "", x, y, z)
+            .with_values_flow(cells)
+            .expect("cells");
+        assert_eq!(h.get(0, 0, 0), Some(36));
+        assert_eq!(h.get(2, 3, 1), Some(83));
+        let values = h.values();
+        let mut found = Vec::new();
+        for iz in 0..2 {
+            for iy in 0..4 {
+                for ix in 0..3 {
+                    found.push(h.get(ix, iy, iz).expect("in range"));
+                }
+            }
+        }
+        assert_eq!(found, values);
+    }
+
+    #[test]
     fn models_convert_to_and_from_dyn() {
         let mut h = Hist1::<f32>::new("h", "title", Axis::variable(&[0.0, 1.0, 3.0]).expect("x"))
             .with_values_flow(vec![1.0, 2.0, 3.0, 4.0])

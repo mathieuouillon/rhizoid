@@ -1,2694 +1,923 @@
 diff --git a/crates/rhizoid-cli/src/main.rs b/crates/rhizoid-cli/src/main.rs
 --- a/crates/rhizoid-cli/src/main.rs
 +++ b/crates/rhizoid-cli/src/main.rs
-@@ -311,0 +312,1 @@
-+            if !report.is_ok() {
-@@ -344,0 +346,1 @@
-+                if class.as_deref().is_none_or(|c| c == info.class_name()) {
-@@ -401,0 +404,1 @@
-+            let ratio = if k.stored_len() > 0 {
-@@ -401,0 +405,1 @@
-+                f64::from(k.object_len()) / f64::from(k.stored_len())
-@@ -419,0 +424,1 @@
-+        if recursive && k.is_directory() {
-@@ -521,0 +527,1 @@
-+        k.name() == name.split(';').next().unwrap_or_default() && k.class_name() == "ROOT::RNTuple"
-@@ -636,0 +643,1 @@
-+            if items.len() > 8 {
-@@ -673,0 +681,1 @@
-+        dump(out, base, full, depth + 1)?;
-@@ -684,0 +693,1 @@
-+                dump(out, o, full, depth + 1)?;
-@@ -697,0 +707,1 @@
-+                            dump(out, o, full, depth + 2)?;
-@@ -702,0 +713,1 @@
-+            Value::Array(a) if full => {
+@@ -42,0 +43,1 @@
++                xrootd |= is_xrootd(place);
+@@ -233,0 +235,1 @@
++    rhizoid_io::io::XrootdOptions::from_env().context("the grid's credentials in the environment")
 diff --git a/crates/rhizoid-derive/src/lib.rs b/crates/rhizoid-derive/src/lib.rs
 --- a/crates/rhizoid-derive/src/lib.rs
 +++ b/crates/rhizoid-derive/src/lib.rs
-@@ -56,0 +57,1 @@
-+        self.0.push(syn::Error::new(span, message));
-@@ -59,0 +61,1 @@
-+        let mut all = self.0.into_iter();
-@@ -74,0 +77,1 @@
-+    if m.input.peek(syn::Token![=]) {
-@@ -81,0 +85,1 @@
-+    let mut out = String::from("f");
-@@ -84,0 +89,1 @@
-+        .filter(|p| !p.is_empty())
-@@ -265,0 +271,1 @@
-+                if !(1..=0x3FFF).contains(&version) {
-@@ -270,0 +277,1 @@
-+                    "root" => rename_all = true,
-@@ -270,0 +278,1 @@
-+                    "none" => rename_all = false,
+@@ -233,0 +234,1 @@
++            TokenTree::Ident(i) if *i == *me || i == "Self" => {
+@@ -234,0 +236,1 @@
++                let after = tokens.get(at + 1);
+@@ -234,0 +237,1 @@
++                (!colon(before) && !colon(after)).then(|| i.span())
+@@ -235,0 +239,1 @@
++            TokenTree::Group(g) => walk(g.stream(), me),
+@@ -378,0 +383,1 @@
++            Some(j) if j < i && matches!(fields[j].role, Role::Member | Role::Counter(_)) => {
+@@ -543,0 +549,1 @@
++            .filter(|f| f.role != Role::Skip)
+@@ -658,0 +665,1 @@
++            Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
 diff --git a/crates/rhizoid-io/src/asynchronous/handles.rs b/crates/rhizoid-io/src/asynchronous/handles.rs
 --- a/crates/rhizoid-io/src/asynchronous/handles.rs
 +++ b/crates/rhizoid-io/src/asynchronous/handles.rs
-@@ -82,0 +83,1 @@
-+        &self.tree
-@@ -85,0 +87,1 @@
-+        &self.source
-@@ -89,0 +92,1 @@
-+        self.tree.name()
-@@ -93,0 +97,1 @@
-+        self.tree.title()
-@@ -107,0 +112,1 @@
-+        self.tree.branches()
-@@ -111,0 +117,1 @@
-+        self.tree.readable_branches()
-@@ -121,0 +128,1 @@
-+        self.tree.clusters()
-@@ -125,0 +133,1 @@
-+        self.tree.read_stats()
-@@ -157,0 +166,1 @@
-+        ReaderBuilder::new(self.clone())
-@@ -214,0 +224,1 @@
-+        self.tree.num_entries_()
-@@ -216,0 +227,1 @@
-+        self.tree.clusters_()
-@@ -218,0 +230,1 @@
-+        self.tree.every_column()
-@@ -220,0 +233,1 @@
-+        self.tree.expand(name)
-@@ -256,0 +270,1 @@
-+        &self.ntuple
-@@ -259,0 +274,1 @@
-+        &self.source
-@@ -263,0 +279,1 @@
-+        self.ntuple.name()
-@@ -267,0 +284,1 @@
-+        self.ntuple.description()
-@@ -276,0 +294,1 @@
-+        self.ntuple.format_version()
-@@ -290,0 +309,1 @@
-+        self.ntuple.clusters()
-@@ -294,0 +314,1 @@
-+        self.ntuple.fields()
-@@ -332,0 +353,1 @@
-+        ReaderBuilder::new(self.clone())
-@@ -389,0 +411,1 @@
-+        self.ntuple.num_entries_()
-@@ -391,0 +414,1 @@
-+        self.ntuple.clusters_()
-@@ -393,0 +417,1 @@
-+        self.ntuple.every_column()
-@@ -395,0 +420,1 @@
-+        self.ntuple.expand(name)
-diff --git a/crates/rhizoid-io/src/asynchronous/mod.rs b/crates/rhizoid-io/src/asynchronous/mod.rs
---- a/crates/rhizoid-io/src/asynchronous/mod.rs
-+++ b/crates/rhizoid-io/src/asynchronous/mod.rs
-@@ -101,0 +102,1 @@
-+        let s = Arc::clone(self);
-@@ -105,0 +107,1 @@
-+        let s = Arc::clone(self);
-@@ -116,0 +119,1 @@
-+        let s = Rc::clone(self);
-@@ -120,0 +124,1 @@
-+        let s = Rc::clone(self);
-@@ -153,0 +158,1 @@
-+        if bytes.len() != ranges.len() {
-@@ -178,0 +184,1 @@
-+        self.missing
-@@ -184,0 +191,1 @@
-+        let chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
-@@ -190,0 +198,1 @@
-+            .find(|((_, e), _)| *e >= end)
-@@ -191,0 +200,1 @@
-+                let a = usize::try_from(start - s).ok()?;
-@@ -191,0 +201,1 @@
-+                let z = usize::try_from(end - s).ok()?;
-@@ -196,0 +207,1 @@
-+        if r.start > r.end {
-@@ -201,0 +213,1 @@
-+        if r.end.get() > self.len {
-@@ -215,0 +228,1 @@
-+        let mut m = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
-@@ -224,0 +238,1 @@
-+        Ok(self.len)
-@@ -227,0 +242,1 @@
-+        self.check(&range)?;
-@@ -234,0 +250,1 @@
-+        let mut out = Vec::with_capacity(ranges.len());
-@@ -257,0 +274,1 @@
-+        Err(detached_error())
-@@ -259,0 +277,1 @@
-+        Err(detached_error())
-@@ -263,0 +282,1 @@
-+    io::Error::other("a handle of an async file read synchronously")
-@@ -266,0 +286,1 @@
-+    Arc::new(Detached)
-@@ -298,0 +319,1 @@
-+        if !next.is_empty() {
-@@ -330,0 +352,1 @@
-+    ranges.retain(|r| r.start < r.end);
-@@ -392,0 +415,1 @@
-+        let len = source.total_len().await?;
-@@ -402,0 +426,1 @@
-+        self.file.header()
-@@ -406,0 +431,1 @@
-+        self.file.name()
-@@ -410,0 +436,1 @@
-+        self.file.title()
-@@ -414,0 +441,1 @@
-+        self.file.len()
-@@ -418,0 +446,1 @@
-+        self.file.is_empty()
-@@ -423,0 +452,1 @@
-+        self.file.keys()
-@@ -427,0 +457,1 @@
-+        self.file.diagnostics()
-@@ -431,0 +462,1 @@
-+        AsyncDirectory {
-@@ -443,0 +475,1 @@
-+        self.root().get(path).await
-@@ -451,0 +484,1 @@
-+        self.root().get_dyn(path).await
-@@ -459,0 +493,1 @@
-+        self.root().tree(path).await
-@@ -467,0 +502,1 @@
-+        self.root().rntuple(path).await
-@@ -475,0 +511,1 @@
-+        drive(&self.source, self.len(), Vec::new(), |s| {
-@@ -513,0 +550,1 @@
-+        self.dir.path()
-@@ -518,0 +556,1 @@
-+        self.dir.keys()
-@@ -522,0 +561,1 @@
-+        self.dir.key(name, cycle)
-@@ -525,0 +565,1 @@
-+        let mut run = run;
-@@ -537,0 +578,1 @@
-+        let dir = self.run(|d| d.subdir(path)).await?;
-@@ -560,0 +602,1 @@
-+        self.run(|d| d.get_dyn(path)).await
-@@ -568,0 +611,1 @@
-+        self.run(|d| d.read_raw(name)).await
-@@ -576,0 +620,1 @@
-+        let tree = self.run(|d| d.tree(path)).await?;
-@@ -585,0 +630,1 @@
-+        let nt = self.run(|d| d.rntuple(path)).await?;
+@@ -106,0 +107,1 @@
++        self.len() == 0
+@@ -302,0 +304,1 @@
++        self.len() == 0
 diff --git a/crates/rhizoid-io/src/asynchronous/stream.rs b/crates/rhizoid-io/src/asynchronous/stream.rs
 --- a/crates/rhizoid-io/src/asynchronous/stream.rs
 +++ b/crates/rhizoid-io/src/asynchronous/stream.rs
-@@ -36,0 +37,1 @@
-+        (self.sync(), self.source())
-@@ -43,0 +45,1 @@
-+        (self.sync(), self.source())
-@@ -175,0 +178,1 @@
-+        let fetch = self.handle.parts().1.fetch(ranges.clone());
-@@ -247,0 +251,1 @@
-+        let fetched = core::future::poll_fn(|cx| self.poll_fetched(cx)).await?;
-@@ -276,0 +281,1 @@
-+                Some(missing) => this.start(runs, store, normalize(missing), round + 1),
-@@ -281,0 +287,1 @@
-+        let n = self.plan.len() + usize::from(matches!(self.state, State::Fetching { .. }));
-@@ -364,0 +371,1 @@
-+        &self.runs
-@@ -374,0 +382,1 @@
-+        let out = read_batch(&self.handle, &self.columns, self.runs);
+@@ -166,0 +167,1 @@
++        &self.names
+diff --git a/crates/rhizoid-io/src/class.rs b/crates/rhizoid-io/src/class.rs
+--- a/crates/rhizoid-io/src/class.rs
++++ b/crates/rhizoid-io/src/class.rs
+@@ -52,0 +53,1 @@
++            FieldType::Record(base) => m.role == Role::Base && inherits_tobject(base),
+@@ -129,0 +131,1 @@
++        FieldType::Variant(items) if !items.is_empty() => {
+@@ -131,0 +134,1 @@
++        FieldType::Record(record) if !record.name.is_empty() => Some(record.name.clone()),
+@@ -221,0 +225,1 @@
++        FieldType::Array { item, .. } => !holds_owned(item) && root_has_dictionary(item),
+@@ -285,0 +290,1 @@
++        FieldType::Map { key, value, .. } => holds_tuple(key) || holds_tuple(value),
+@@ -303,0 +309,1 @@
++    if holds_unstreamed(first) || holds_unstreamed(second) {
+@@ -400,0 +407,1 @@
++            let index = if items.len() < 255 { 1 } else { 2 };
+@@ -421,0 +429,1 @@
++            .any(|m| m.role == Role::Counter && m.name == *count);
 diff --git a/crates/rhizoid-io/src/columnar.rs b/crates/rhizoid-io/src/columnar.rs
 --- a/crates/rhizoid-io/src/columnar.rs
 +++ b/crates/rhizoid-io/src/columnar.rs
-@@ -506,0 +507,1 @@
-+    match s {
-@@ -531,0 +533,1 @@
-+    match decoded(s) {
-@@ -531,0 +534,1 @@
-+        Scalar::Bool => "bool",
-@@ -531,0 +535,1 @@
-+        Scalar::I8 => "i8",
-@@ -531,0 +536,1 @@
-+        Scalar::U8 => "u8",
-@@ -531,0 +537,1 @@
-+        Scalar::I16 => "i16",
-@@ -531,0 +538,1 @@
-+        Scalar::U16 => "u16",
-@@ -531,0 +539,1 @@
-+        Scalar::I32 => "i32",
-@@ -531,0 +540,1 @@
-+        Scalar::U32 => "u32",
-@@ -531,0 +541,1 @@
-+        Scalar::I64 => "i64",
-@@ -531,0 +542,1 @@
-+        Scalar::U64 => "u64",
-@@ -531,0 +543,1 @@
-+        Scalar::F32 => "f32",
-@@ -630,0 +643,1 @@
+@@ -312,0 +313,1 @@
++                len == n && same(item, *scalar)
+@@ -314,0 +316,1 @@
++                Self::Array { len, item } => len == inner && same(item, *scalar),
+@@ -468,0 +471,1 @@
++                    && fields
+@@ -624,0 +628,1 @@
++        match self {
+@@ -657,0 +662,1 @@
++            Self::Array { items, .. } => items.levels(),
+diff --git a/crates/rhizoid-io/src/columnar/batch.rs b/crates/rhizoid-io/src/columnar/batch.rs
+--- a/crates/rhizoid-io/src/columnar/batch.rs
++++ b/crates/rhizoid-io/src/columnar/batch.rs
+@@ -30,0 +31,1 @@
 +        self.len() == 0
-@@ -664,0 +678,1 @@
-+        let ok = offsets.first() == Some(&0)
-@@ -675,0 +690,1 @@
-+        self.offsets.len().saturating_sub(1)
-@@ -679,0 +695,1 @@
-+        self.len() == 0
-@@ -683,0 +700,1 @@
-+        let (&a, &b) = (self.offsets.get(i)?, self.offsets.get(i + 1)?);
-@@ -689,0 +707,1 @@
-+            [a, b] => self.values.get(*a..*b).unwrap_or_default(),
-@@ -695,0 +714,1 @@
-+        &self.values
-@@ -699,0 +719,1 @@
-+        &self.offsets
-@@ -703,0 +724,1 @@
-+        (self.offsets, self.values)
-@@ -710,0 +732,1 @@
-+        Box::new(self.iter())
-@@ -774,0 +797,1 @@
-+        out.push(u8::from(self));
-@@ -886,0 +910,1 @@
-+        scalar_name(T::SCALAR).to_owned()
-@@ -905,0 +930,1 @@
-+        format!("[{}; {N}]", scalar_name(T::SCALAR))
-@@ -925,0 +951,1 @@
-+        format!("Jagged<{}>", scalar_name(T::SCALAR))
-@@ -942,0 +969,1 @@
-+        matches!(i, Interpretation::Strings)
-@@ -944,0 +972,1 @@
-+        "String".to_owned()
-@@ -962,0 +991,1 @@
-+        "Value".to_owned()
+@@ -59,0 +61,1 @@
++                .filter(|r| !r.is_empty())
+diff --git a/crates/rhizoid-io/src/columnar/ops.rs b/crates/rhizoid-io/src/columnar/ops.rs
+--- a/crates/rhizoid-io/src/columnar/ops.rs
++++ b/crates/rhizoid-io/src/columnar/ops.rs
+@@ -87,0 +88,1 @@
++                *len > 0 && items.len().is_multiple_of(*len) && items.is_sound()
+@@ -181,0 +183,1 @@
++            (Self::Objects(a), Self::Objects(b)) => {
+@@ -202,0 +205,1 @@
++            ) if fields.len() == b.len() => {
+@@ -214,0 +218,1 @@
++            ) if alternatives.len() == b.len() => {
+@@ -233,0 +238,1 @@
++                    n.checked_add(at(i + 1).saturating_sub(at(i)))
+@@ -279,0 +285,1 @@
++                    budget(size_of::<String>() + s.len())?;
+@@ -287,0 +294,1 @@
++                    budget(size_of::<Value>() + streamer::weight(v).bytes)?;
+@@ -323,0 +331,1 @@
++            Self::Fixed { len, values } => range.len() * len * values.scalar().size(),
+@@ -341,0 +350,1 @@
++                    + alternatives
+@@ -345,0 +355,1 @@
++                            column.bytes(&(first..first + count(wanted, tag)))
+@@ -437,0 +448,1 @@
++        if i >= self.len() || !self.is_sound() {
 diff --git a/crates/rhizoid-io/src/compress.rs b/crates/rhizoid-io/src/compress.rs
 --- a/crates/rhizoid-io/src/compress.rs
 +++ b/crates/rhizoid-io/src/compress.rs
-@@ -61,0 +62,1 @@
-+        match self {
-@@ -88,0 +90,1 @@
-+        const { assert!(L >= 1 && L <= 9, "zlib level must be in 1..=9") };
-@@ -96,0 +99,1 @@
-+        const { assert!(L >= 1 && L <= 9, "lz4 level must be in 1..=9") };
-@@ -147,0 +151,1 @@
-+        self.algorithm
-@@ -151,0 +156,1 @@
-+        self.level
-@@ -155,0 +161,1 @@
-+        self.algorithm
-@@ -155,0 +162,1 @@
-+            .map_or(0, |a| a.code() * 100 + i32::from(self.level))
-@@ -172,0 +180,1 @@
-+        let (alg, level) = (setting / 100, setting % 100);
-@@ -173,0 +182,1 @@
-+            0 | 1 => Algorithm::Zlib,
-@@ -173,0 +183,1 @@
-+            2 => Algorithm::Lzma,
-@@ -173,0 +184,1 @@
-+            3 => Algorithm::OldRoot,
-@@ -173,0 +185,1 @@
-+            4 => Algorithm::Lz4,
-@@ -173,0 +186,1 @@
-+            5 => Algorithm::Zstd,
-@@ -186,0 +200,1 @@
-+    b.iter()
-@@ -187,0 +202,1 @@
-+        .fold(0usize, |acc, &x| (acc << 8) | usize::from(x))
-@@ -250,0 +266,1 @@
-+        pos += HEADER + c_size;
-@@ -313,0 +330,1 @@
-+    out.resize(start + u_size, 0);
-@@ -315,0 +333,1 @@
-+    out.truncate(start + n);
-@@ -369,0 +388,1 @@
-+    if data.len() <= MIN_COMPRESS {
-@@ -421,0 +441,1 @@
-+    if out.len() >= data.len() {
-@@ -461,0 +482,1 @@
-+    let b = n.to_le_bytes();
-@@ -510,0 +532,1 @@
-+    let compressed = lz4_flex::block::compress(block);
-diff --git a/crates/rhizoid-io/src/core/buffer.rs b/crates/rhizoid-io/src/core/buffer.rs
---- a/crates/rhizoid-io/src/core/buffer.rs
-+++ b/crates/rhizoid-io/src/core/buffer.rs
-@@ -37,0 +38,1 @@
-+        self.base = Some(base);
-@@ -50,0 +52,1 @@
-+        self.pos
-@@ -54,0 +57,1 @@
-+        if pos > self.data.len() {
-@@ -70,0 +74,1 @@
-+        self.data.get(start..self.pos).unwrap_or_default()
-@@ -74,0 +79,1 @@
-+        self.here()
-@@ -78,0 +84,1 @@
-+        let mut c = self.clone();
-@@ -83,0 +90,1 @@
-+        self.data.len()
-@@ -87,0 +95,1 @@
-+        self.data.len().saturating_sub(self.pos)
-@@ -90,0 +99,1 @@
-+        let pos = u64::try_from(self.pos).ok()?;
-@@ -107,0 +117,1 @@
-+        let end = self.pos.checked_add(n).ok_or_else(|| self.eof(n))?;
-@@ -114,0 +125,1 @@
-+        self.take(n).map(|_| ())
-@@ -117,0 +129,1 @@
-+        let s = self.take(N)?;
-@@ -121,0 +134,1 @@
-+        Ok(u8::from_be_bytes(self.array()?))
-@@ -123,0 +137,1 @@
-+        Ok(i16::from_be_bytes(self.array()?))
-@@ -125,0 +140,1 @@
-+        Ok(u16::from_be_bytes(self.array()?))
-@@ -127,0 +143,1 @@
-+        Ok(i32::from_be_bytes(self.array()?))
-@@ -129,0 +146,1 @@
-+        Ok(u32::from_be_bytes(self.array()?))
-@@ -131,0 +149,1 @@
-+        Ok(i64::from_be_bytes(self.array()?))
-@@ -133,0 +152,1 @@
-+        Ok(i8::from_be_bytes(self.array()?))
-@@ -135,0 +155,1 @@
-+        Ok(u64::from_be_bytes(self.array()?))
-@@ -137,0 +158,1 @@
-+        Ok(f32::from_be_bytes(self.array()?))
-@@ -139,0 +161,1 @@
-+        Ok(f64::from_be_bytes(self.array()?))
-@@ -143,0 +166,1 @@
-+        let rest = self.data.get(self.pos..).unwrap_or_default();
-@@ -146,0 +170,1 @@
-+            .position(|&b| b == 0)
-@@ -154,0 +179,1 @@
-+        let at = self.here();
-@@ -166,0 +192,1 @@
-+        let at = self.here();
-@@ -272,0 +299,1 @@
-+        self.data
-@@ -272,0 +300,1 @@
-+            .get_mut(at..at + 4)
-@@ -278,0 +307,1 @@
-+        self.data.len()
-@@ -281,0 +311,1 @@
-+        self.data
-@@ -284,0 +315,1 @@
-+        self.data.extend_from_slice(b);
-@@ -286,0 +318,1 @@
-+        self.data.push(v);
-@@ -288,0 +321,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -290,0 +324,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -292,0 +327,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -294,0 +330,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -296,0 +333,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -298,0 +336,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -300,0 +339,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -302,0 +342,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -304,0 +345,1 @@
-+        self.write_bytes(&v.to_be_bytes());
-@@ -308,0 +350,1 @@
-+        self.write_bytes(s.as_bytes());
-@@ -337,0 +380,1 @@
-+            Ok(n) if n < 255 => self.write_u8(n),
-@@ -350,0 +394,1 @@
-+        self.data.resize(self.data.len() + n, 0);
-@@ -359,0 +404,1 @@
-+        let start = self.data.len();
-@@ -368,0 +414,1 @@
-+        let count = self.data.len() - start - 4;
-@@ -372,0 +419,1 @@
-+        self.patch_u32(start, count | 0x4000_0000)
-@@ -377,0 +425,1 @@
-+    if s.len() < 255 {
-@@ -377,0 +426,1 @@
-+        1 + s.len()
-@@ -378,0 +428,1 @@
-+        5 + s.len()
-diff --git a/crates/rhizoid-io/src/core/directory.rs b/crates/rhizoid-io/src/core/directory.rs
---- a/crates/rhizoid-io/src/core/directory.rs
-+++ b/crates/rhizoid-io/src/core/directory.rs
-@@ -38,0 +39,1 @@
-+        let large = version > LARGE;
-@@ -42,0 +44,1 @@
-+        let uuid = if version % LARGE > 1 && r.remaining() >= Uuid::LEN {
-@@ -80,0 +83,1 @@
-+        let large =
-@@ -80,0 +84,1 @@
-+            self.seek_dir.is_large() || self.seek_parent.is_large() || self.seek_keys.is_large();
-@@ -81,0 +86,1 @@
-+            DIRECTORY_VERSION + LARGE
-@@ -92,0 +98,1 @@
-+        if !large {
-@@ -101,0 +108,1 @@
-+    let nkeys = r.read_len32("nkeys")?;
-@@ -107,0 +115,1 @@
-+        if !inside(key.seek_key) || !(key.seek_pdir.get() == 0 || inside(key.seek_pdir)) {
-@@ -138,0 +147,1 @@
-+    let mut out = Vec::new();
-@@ -138,0 +148,1 @@
-+    while r.remaining() >= 2 {
-@@ -139,0 +150,1 @@
-+        if version == 0 {
-@@ -141,0 +153,1 @@
-+        let large = version > LARGE;
-@@ -149,0 +162,1 @@
-+    for s in segments {
-@@ -151,0 +165,1 @@
-+            FREE_VERSION + LARGE
-@@ -162,0 +177,1 @@
-+    segments
+@@ -526,0 +527,1 @@
++    let level = structured_zstd::encoding::CompressionLevel::Level(2 * i32::from(level));
 diff --git a/crates/rhizoid-io/src/core/error.rs b/crates/rhizoid-io/src/core/error.rs
 --- a/crates/rhizoid-io/src/core/error.rs
 +++ b/crates/rhizoid-io/src/core/error.rs
-@@ -83,0 +84,1 @@
-+        f.write_str(self.as_str())
-@@ -186,0 +188,1 @@
-+        Self::new(ErrorKind::Other, message.to_string())
-@@ -202,0 +205,1 @@
-+        self.0.kind
-@@ -207,0 +211,1 @@
-+            Context::Offset(o) => Some(*o),
-@@ -214,0 +219,1 @@
-+            Context::Key(k) => Some(k.as_str()),
-@@ -284,0 +290,1 @@
-+        self.0.source = Some(Box::new(source));
-@@ -318,0 +325,1 @@
-+        self.0
-@@ -358,0 +366,1 @@
-+        self.map_err(|e| e.with_context(context))
-@@ -395,0 +404,1 @@
-+        self.kind
-@@ -399,0 +409,1 @@
-+        &self.message
-@@ -403,0 +414,1 @@
-+        self.offset
-@@ -408,0 +420,1 @@
-+        f.write_str(&self.message)?;
-diff --git a/crates/rhizoid-io/src/core/header.rs b/crates/rhizoid-io/src/core/header.rs
---- a/crates/rhizoid-io/src/core/header.rs
-+++ b/crates/rhizoid-io/src/core/header.rs
-@@ -35,0 +36,1 @@
-+        self.version
-@@ -40,0 +42,1 @@
-+        FileOffset::new(u64::from(self.begin))
-@@ -45,0 +48,1 @@
-+        self.end
-@@ -50,0 +54,1 @@
-+        self.seek_free
-@@ -55,0 +60,1 @@
-+        self.seek_info
-@@ -60,0 +66,1 @@
-+        self.nbytes_info
-@@ -65,0 +72,1 @@
-+        self.nbytes_name
-@@ -70,0 +78,1 @@
-+        self.compress
-@@ -74,0 +83,1 @@
-+        self.units == 8
-@@ -78,0 +88,1 @@
-+        &self.uuid
-@@ -82,0 +93,1 @@
-+        if bytes.get(..4) != Some(b"root") {
-@@ -90,0 +102,1 @@
-+        let large = raw_version >= LARGE_VERSION;
-@@ -91,0 +104,1 @@
-+            raw_version - LARGE_VERSION
-@@ -106,0 +120,1 @@
-+        if u64::from(begin) > end.get() {
-@@ -110,0 +125,1 @@
-+        if !(10..=10_000).contains(&nbytes_name) {
-@@ -133,0 +149,1 @@
-+        let large = self.end.is_large();
-@@ -136,0 +153,1 @@
-+            self.version + LARGE_VERSION
-@@ -152,0 +170,1 @@
-+        if w.len() > begin {
-@@ -154,0 +173,1 @@
-+        w.write_zeros(begin - w.len());
+@@ -339,0 +340,1 @@
++            std::io::ErrorKind::Unsupported => ErrorKind::Unsupported,
+@@ -339,0 +341,1 @@
++            std::io::ErrorKind::InvalidInput => ErrorKind::InvalidInput,
 diff --git a/crates/rhizoid-io/src/core/key.rs b/crates/rhizoid-io/src/core/key.rs
 --- a/crates/rhizoid-io/src/core/key.rs
 +++ b/crates/rhizoid-io/src/core/key.rs
-@@ -66,0 +67,1 @@
-+        let large = version > LARGE_KEY;
-@@ -71,0 +73,1 @@
-+                u16::try_from(raw >> PID_SHIFT).map_err(|_| Error::malformed("bad pid offset"))?;
-@@ -71,0 +74,1 @@
-+            (FileOffset::new(raw & PID_MASK), pid)
-@@ -95,0 +99,1 @@
-+        self.version > LARGE_KEY
-@@ -99,0 +104,1 @@
-+        self.nbytes - u32::from(self.key_len)
-@@ -103,0 +109,1 @@
-+        self.obj_len > self.data_len()
-@@ -108,0 +115,1 @@
-+        matches!(self.class_name.as_str(), "TDirectory" | "TDirectoryFile")
-@@ -112,0 +120,1 @@
-+        18 + if large { 16 } else { 8 }
-@@ -112,0 +121,1 @@
-+            + string_len(class_name)
-@@ -112,0 +122,1 @@
-+            + string_len(name)
-@@ -112,0 +123,1 @@
-+            + string_len(title)
-@@ -131,0 +143,1 @@
-+        let large = form == KeyForm::AlwaysLarge || seek_key.is_large();
-@@ -140,0 +153,1 @@
-+                KEY_VERSION + LARGE_KEY
-diff --git a/crates/rhizoid-io/src/core/time.rs b/crates/rhizoid-io/src/core/time.rs
---- a/crates/rhizoid-io/src/core/time.rs
-+++ b/crates/rhizoid-io/src/core/time.rs
-@@ -21,0 +22,1 @@
-+        Self(raw)
-@@ -25,0 +27,1 @@
-+        self.0
-@@ -37,0 +40,1 @@
-+        let y = year.checked_sub(1995)?;
-@@ -37,0 +41,1 @@
-+        let ok = y < 64
-@@ -37,0 +42,1 @@
-+            && (1..=12).contains(&month)
-@@ -37,0 +43,1 @@
-+            && (1..=31).contains(&day)
-@@ -37,0 +44,1 @@
-+            && hour < 24
-@@ -37,0 +45,1 @@
-+            && minute < 60
-@@ -37,0 +46,1 @@
-+            && second < 62;
-@@ -38,0 +48,1 @@
-+            y << 26 | month << 22 | day << 17 | hour << 12 | minute << 6 | second,
-@@ -43,0 +54,1 @@
-+        let v = self.0;
-@@ -44,0 +56,1 @@
-+            (v >> 26) + 1995,
-@@ -44,0 +57,1 @@
-+            (v >> 22) & 0xF,
-@@ -44,0 +58,1 @@
-+            (v >> 17) & 0x1F,
-@@ -44,0 +59,1 @@
-+            (v >> 12) & 0x1F,
-@@ -44,0 +60,1 @@
-+            (v >> 6) & 0x3F,
-@@ -44,0 +61,1 @@
-+            v & 0x3F,
-@@ -49,0 +67,1 @@
-+        Self::from(SystemTime::now())
-@@ -54,0 +73,1 @@
-+        let secs = t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-@@ -54,0 +74,1 @@
-+        let days = secs / 86_400;
-@@ -54,0 +75,1 @@
-+        let rem = secs % 86_400;
-@@ -55,0 +77,1 @@
-+        let hour = u32::try_from(rem / 3600).unwrap_or(0);
-@@ -55,0 +78,1 @@
-+        let minute = u32::try_from(rem % 3600 / 60).unwrap_or(0);
-@@ -55,0 +79,1 @@
-+        let second = u32::try_from(rem % 60).unwrap_or(0);
-@@ -61,0 +86,1 @@
-+        let (year, month, day, hour, minute, second) = self.to_parts();
-@@ -70,0 +96,1 @@
-+    let z = days + 719_468;
-@@ -70,0 +97,1 @@
-+    let era = z / 146_097;
-@@ -70,0 +98,1 @@
-+    let doe = z - era * 146_097;
-@@ -70,0 +99,1 @@
-+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-@@ -70,0 +100,1 @@
-+    let y = yoe + era * 400;
-@@ -70,0 +101,1 @@
-+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-@@ -70,0 +102,1 @@
-+    let mp = (5 * doy + 2) / 153;
-@@ -70,0 +103,1 @@
-+    let d = doy - (153 * mp + 2) / 5 + 1;
-@@ -70,0 +104,1 @@
-+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-@@ -70,0 +105,1 @@
-+    let y = if m <= 2 { y + 1 } else { y };
-@@ -97,0 +133,1 @@
-+        let mut bytes = [0u8; 16];
-@@ -108,0 +145,1 @@
-+            *b = (*b & 0x0F) | 0x40;
-@@ -110,0 +148,1 @@
-+            *b = (*b & 0x3F) | 0x80;
-@@ -116,0 +155,1 @@
-+        &self.bytes
-@@ -119,0 +159,1 @@
-+        let version = r.read_u16()?;
-@@ -125,0 +166,1 @@
-+        w.write_u16(self.version);
-diff --git a/crates/rhizoid-io/src/core/walk.rs b/crates/rhizoid-io/src/core/walk.rs
---- a/crates/rhizoid-io/src/core/walk.rs
-+++ b/crates/rhizoid-io/src/core/walk.rs
-@@ -12,0 +13,1 @@
-+const MAX_KEY_PROBE: u64 = 64 * 1024;
-@@ -97,0 +99,1 @@
-+    while at < end {
-@@ -160,0 +163,1 @@
-+    if nbytes < 0 {
-@@ -171,0 +175,1 @@
-+    if nbytes == 0 {
-@@ -178,0 +183,1 @@
-+    if key.seek_key != at {
+@@ -182,0 +183,1 @@
++            if self.seek_pdir.get() > PID_MASK {
+diff --git a/crates/rhizoid-io/src/core/names.rs b/crates/rhizoid-io/src/core/names.rs
+--- a/crates/rhizoid-io/src/core/names.rs
++++ b/crates/rhizoid-io/src/core/names.rs
+@@ -10,0 +11,1 @@
++    let most = (name.chars().count() / 3).max(1);
+@@ -12,0 +14,1 @@
++        .filter(|n| n.len() <= 256 && name.len() <= 256)
+@@ -34,0 +37,1 @@
++    let at = |row: &[usize], j: usize| row.get(j).copied().unwrap_or(usize::MAX / 2);
+@@ -45,0 +49,1 @@
++            if i > 0 && j > 0 && before(&a, i) == Some(*y) && before(&b, j) == Some(*x) {
+@@ -73,0 +78,1 @@
++                i += 1;
+@@ -82,0 +88,1 @@
++                star = Some((at, end + 1));
+@@ -82,0 +89,1 @@
++                i = at + 1;
+@@ -82,0 +90,1 @@
++                j = end + 1;
+diff --git a/crates/rhizoid-io/src/element.rs b/crates/rhizoid-io/src/element.rs
+--- a/crates/rhizoid-io/src/element.rs
++++ b/crates/rhizoid-io/src/element.rs
+@@ -97,0 +98,1 @@
++        1
+@@ -202,0 +204,1 @@
++        self.len() == 0
+@@ -436,0 +439,1 @@
++        self.0.bytes()
+@@ -460,0 +464,1 @@
++        Owned(None)
+@@ -504,0 +509,1 @@
++        Self::default()
+@@ -552,0 +558,1 @@
++        Self::new()
+@@ -567,0 +574,1 @@
++        self.0.len()
+@@ -569,0 +577,1 @@
++        size_of_val(self.0.as_slice())
+@@ -738,0 +747,1 @@
++        Self::new()
+@@ -766,0 +776,1 @@
++        self.0.bytes()
+@@ -814,0 +825,1 @@
++        None
+@@ -846,0 +858,1 @@
++        self.lists.ends.len()
+@@ -848,0 +861,1 @@
++        self.lists.bytes()
+@@ -891,0 +905,1 @@
++        self.keys.bytes() + self.values.bytes() + 4 * self.ends.len()
+@@ -1176,0 +1191,1 @@
++        self.len == 0
+@@ -1578,0 +1594,1 @@
++        8 * self.bits.len()
+@@ -1622,0 +1639,1 @@
++        Self::default()
+@@ -1645,0 +1663,1 @@
++        self.object.bytes() + self.name.bytes() + self.title.bytes()
+@@ -1689,0 +1708,1 @@
++        Self::default()
+@@ -1744,0 +1764,1 @@
++        Some(names) if names.len() == fields.len() => {
+@@ -1984,0 +2005,1 @@
++        let message = if tag == 0 {
 diff --git a/crates/rhizoid-io/src/file.rs b/crates/rhizoid-io/src/file.rs
 --- a/crates/rhizoid-io/src/file.rs
 +++ b/crates/rhizoid-io/src/file.rs
-@@ -63,0 +64,1 @@
-+            max_object_bytes: 64 << 20,
-@@ -72,0 +74,1 @@
-+        self.max_object_bytes = bytes;
-@@ -176,0 +179,1 @@
-+        self.strictness = s;
-@@ -182,0 +186,1 @@
-+        self.limits = l;
-@@ -655,0 +660,1 @@
-+        Self::from_arc(Arc::new(source), options)
-@@ -679,0 +685,1 @@
-+                .at(FileOffset::new(begin.get() + u64::from(header.nbytes_name))),
-@@ -690,0 +697,1 @@
-+                if options.strictness == Strictness::Strict {
-@@ -728,0 +736,1 @@
-+        &self.inner.header
-@@ -732,0 +741,1 @@
-+        &self.inner.name
-@@ -736,0 +746,1 @@
-+        &self.inner.title
-@@ -740,0 +751,1 @@
-+        self.inner.len
-@@ -744,0 +756,1 @@
-+        self.inner.len == 0
-@@ -748,0 +761,1 @@
-+        Directory {
-@@ -757,0 +771,1 @@
-+        self.inner.root.iter().map(KeyInfo)
-@@ -761,0 +776,1 @@
-+        self.inner
-@@ -779,0 +795,1 @@
-+        &*self.source
-@@ -784,0 +801,1 @@
-+        Self {
-@@ -815,0 +833,1 @@
-+        self.inner.options.limits.max_object_bytes
-@@ -839,0 +858,1 @@
-+        self.root().rntuple(path)
-@@ -849,0 +869,1 @@
-+        self.root().tree(path)
-@@ -854,0 +875,1 @@
-+        if !more.is_empty() {
-@@ -863,0 +885,1 @@
-+                if !all.contains(&d) {
-@@ -890,0 +913,1 @@
-+        self.root().get(path)
-@@ -902,0 +926,1 @@
-+        self.root().get_dyn(path)
-@@ -916,0 +941,1 @@
-+        Ok(self
-@@ -948,0 +974,1 @@
-+        let set = if h.seek_info.get() == 0 || h.nbytes_info == 0 {
-@@ -977,0 +1004,1 @@
-+        match self.inner.options.strictness {
-@@ -1048,0 +1076,1 @@
-+        let free = if h.seek_free.get() > 0 {
-@@ -1097,0 +1126,1 @@
-+        if self.inner.header.seek_free.get() == 0 {
-@@ -1126,0 +1156,1 @@
-+            if s.first > s.last {
-@@ -1159,0 +1190,1 @@
-+        self.errors.is_empty() && self.stopped.is_none()
-@@ -1174,0 +1206,1 @@
-+    if dir.seek_keys.get() == 0 {
-@@ -1229,0 +1262,1 @@
-+                && k.class_name != "TBasket"
-@@ -1275,0 +1309,1 @@
-+        &self.path
-@@ -1279,0 +1314,1 @@
-+        &self.keys
-@@ -1301,0 +1337,1 @@
-+        self.keys.iter().map(KeyInfo)
-@@ -1316,0 +1353,1 @@
-+        for part in path.split('/').filter(|p| !p.is_empty()) {
-@@ -1528,0 +1566,1 @@
-+        if !key.is_compressed()
-@@ -1528,0 +1567,1 @@
-+            && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
-@@ -1591,0 +1631,1 @@
-+        let obj = self.get_dyn(path)?;
-@@ -1598,0 +1639,1 @@
-+        Self {
-@@ -1619,0 +1661,1 @@
-+        if self.path.is_empty() {
-@@ -1712,0 +1755,1 @@
-+        &self.0.name
-@@ -1715,0 +1759,1 @@
-+        &self.0.title
-@@ -1718,0 +1763,1 @@
-+        &self.0.class_name
-@@ -1721,0 +1767,1 @@
-+        self.0.cycle.unsigned_abs()
-@@ -1724,0 +1771,1 @@
-+        self.0.is_directory()
-@@ -1727,0 +1775,1 @@
-+        self.0.seek_key
-@@ -1730,0 +1779,1 @@
-+        self.0.nbytes
-@@ -1733,0 +1783,1 @@
-+        self.0.obj_len
-@@ -1736,0 +1787,1 @@
-+        self.0.datime
-@@ -1751,0 +1803,1 @@
-+        write!(
-diff --git a/crates/rhizoid-io/src/io/cache.rs b/crates/rhizoid-io/src/io/cache.rs
---- a/crates/rhizoid-io/src/io/cache.rs
-+++ b/crates/rhizoid-io/src/io/cache.rs
-@@ -29,0 +30,1 @@
-+const MAX_BYTES: usize = 16 << 20;
-@@ -42,0 +44,1 @@
-+        &self.inner
-@@ -46,0 +49,1 @@
-+    let a = usize::try_from(r.start.checked_sub(from)?).ok()?;
-@@ -47,0 +51,1 @@
-+    (e <= b.len()).then(|| b.slice(a..e))
-@@ -51,0 +56,1 @@
-+        self.inner.len()
-@@ -54,0 +60,1 @@
-+        let r = range.start.get()..range.end.get().max(range.start.get());
-@@ -54,0 +61,1 @@
-+        if r.end <= HEAD {
-@@ -70,0 +78,1 @@
-+                .find(|(c, _)| c.start <= r.start && r.end <= c.end)
-@@ -78,0 +87,1 @@
-+        while recent.len() > MAX_ENTRIES
-@@ -78,0 +88,1 @@
-+            || recent.iter().map(|(_, b)| b.len()).sum::<usize>() > MAX_BYTES
-@@ -85,0 +96,1 @@
-+        self.inner.read_ranges(ranges)
-diff --git a/crates/rhizoid-io/src/io/coalesce.rs b/crates/rhizoid-io/src/io/coalesce.rs
---- a/crates/rhizoid-io/src/io/coalesce.rs
-+++ b/crates/rhizoid-io/src/io/coalesce.rs
-@@ -43,0 +44,1 @@
-+        self.max_gap = bytes;
-@@ -50,0 +52,1 @@
-+        self.max_over_read = if ratio.is_finite() {
-@@ -74,0 +77,1 @@
-+    let mut order: Vec<usize> = (0..ranges.len()).collect();
-@@ -83,0 +87,1 @@
-+            let span = r.end.max(g.fetch.end) - g.fetch.start;
-@@ -83,0 +88,1 @@
-+            let within = (span as f64) <= options.max_over_read * ((needed + new_bytes) as f64);
-@@ -83,0 +89,1 @@
-+            if gap <= options.max_gap && within {
-@@ -85,0 +92,1 @@
-+                needed += new_bytes;
-@@ -88,0 +96,1 @@
-+        needed = r.end - r.start;
-@@ -115,0 +124,1 @@
-+        &self.inner
-@@ -119,0 +129,1 @@
-+        self.inner
-@@ -123,0 +134,1 @@
-+    r.start.get()..r.end.get().max(r.start.get())
-@@ -127,0 +139,1 @@
-+        self.inner.len()
-@@ -130,0 +143,1 @@
-+        self.inner.read_at(range)
-@@ -133,0 +147,1 @@
-+        let (groups, fetches) = requests(ranges, self.options);
-@@ -143,0 +158,1 @@
-+    let wanted: Vec<Range<u64>> = ranges.iter().map(u64_range).collect();
-@@ -153,0 +169,1 @@
-+    if responses.len() != groups.len() {
-@@ -160,0 +177,1 @@
-+        if u64::try_from(bytes.len()).ok() != Some(g.fetch.end - g.fetch.start) {
-@@ -167,0 +185,1 @@
-+                usize::try_from(r.start - g.fetch.start).map_err(io::Error::other)?,
-@@ -167,0 +186,1 @@
-+                usize::try_from(r.end - g.fetch.start).map_err(io::Error::other)?,
-@@ -178,0 +198,1 @@
-+        self.inner.len()
-@@ -181,0 +202,1 @@
-+        self.inner.read_at(range)
-@@ -184,0 +206,1 @@
-+        let (groups, fetches) = requests(&ranges, self.options);
-@@ -193,0 +216,1 @@
-+        self.inner.len()
-@@ -196,0 +220,1 @@
-+        self.inner.read_at(range)
-@@ -202,0 +227,1 @@
-+        let (groups, fetches) = requests(&ranges, self.options);
-diff --git a/crates/rhizoid-io/src/io/http.rs b/crates/rhizoid-io/src/io/http.rs
---- a/crates/rhizoid-io/src/io/http.rs
-+++ b/crates/rhizoid-io/src/io/http.rs
-@@ -97,0 +98,1 @@
-+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-@@ -171,0 +173,1 @@
-+        let p = &*self.permits;
-@@ -172,0 +175,1 @@
-+        while *free == 0 {
-@@ -174,0 +178,1 @@
-+        *free -= 1;
-@@ -247,0 +252,1 @@
-+        &self.url
-@@ -255,0 +261,1 @@
-+        let mut req = self.pool.client.request(method, &self.url);
-@@ -264,0 +271,1 @@
-+        let head = self.retrying(|| {
-@@ -271,0 +279,1 @@
-+            if resp.status() == StatusCode::METHOD_NOT_ALLOWED
-@@ -271,0 +280,1 @@
-+                || resp.status() == StatusCode::NOT_IMPLEMENTED
-@@ -282,0 +292,1 @@
-+                if header(&h, &ACCEPT_RANGES).is_some_and(|v| v.trim() == "none") {
-@@ -301,0 +312,1 @@
-+                    if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -321,0 +333,1 @@
-+        if r.start >= r.end {
-@@ -331,0 +344,1 @@
-+            if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -340,0 +354,1 @@
-+            if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
-@@ -371,0 +386,1 @@
-+            if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -383,0 +399,1 @@
-+                    if u64::try_from(body.len()).ok() != Some(e - a) {
-@@ -397,0 +414,1 @@
-+        let next = AtomicUsize::new(0);
-@@ -437,0 +455,1 @@
-+        Ok(self.len)
-@@ -440,0 +459,1 @@
-+        let r = range.start.get()..range.end.get();
-@@ -440,0 +460,1 @@
-+        if r.end > self.len {
-@@ -453,0 +474,1 @@
-+        if let Some(r) = rs.iter().find(|r| r.end > self.len) {
-@@ -458,0 +480,1 @@
-+        let wanted: Vec<usize> = (0..rs.len()).filter(|&i| rs[i].start < rs[i].end).collect();
-@@ -460,0 +483,1 @@
-+        if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
-diff --git a/crates/rhizoid-io/src/io/http_async.rs b/crates/rhizoid-io/src/io/http_async.rs
---- a/crates/rhizoid-io/src/io/http_async.rs
-+++ b/crates/rhizoid-io/src/io/http_async.rs
-@@ -51,0 +52,1 @@
-+    futures_timer::Delay::new(d).await;
-@@ -105,0 +107,1 @@
-+        &self.url
-@@ -112,0 +115,1 @@
-+        let mut wait = self.options.backoff;
-@@ -117,0 +121,1 @@
-+                    if n == self.options.retries {
-@@ -134,0 +139,1 @@
-+        let mut req = self.client.request(method, &self.url);
-@@ -143,0 +149,1 @@
-+        let head = self
-@@ -150,0 +157,1 @@
-+                if resp.status() == StatusCode::METHOD_NOT_ALLOWED
-@@ -150,0 +158,1 @@
-+                    || resp.status() == StatusCode::NOT_IMPLEMENTED
-@@ -161,0 +170,1 @@
-+            if header(&h, &ACCEPT_RANGES).is_some_and(|v| v.trim() == "none") {
-@@ -178,0 +188,1 @@
-+                    if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -198,0 +209,1 @@
-+        if r.start >= r.end {
-@@ -208,0 +220,1 @@
-+            if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -216,0 +229,1 @@
-+            if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
-@@ -248,0 +262,1 @@
-+            if resp.status() != StatusCode::PARTIAL_CONTENT {
-@@ -259,0 +274,1 @@
-+                if u64::try_from(body.len()).ok() != Some(e - a) {
-@@ -276,0 +292,1 @@
-+        if let Some(r) = rs.iter().find(|r| r.end > self.len) {
-@@ -282,0 +299,1 @@
-+        let mut todo: Vec<usize> = (0..rs.len()).filter(|&i| rs[i].start < rs[i].end).collect();
-@@ -282,0 +300,1 @@
-+        if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
-@@ -318,0 +337,1 @@
-+        let r = range.start.get()..range.end.get();
-@@ -318,0 +338,1 @@
-+        if r.end > self.len {
-@@ -330,0 +351,1 @@
-+        Box::pin(core::future::ready(Ok(self.len)))
-@@ -333,0 +355,1 @@
-+        Box::pin(self.read_at_impl(range))
-@@ -336,0 +359,1 @@
-+        Box::pin(self.read_ranges_impl(ranges))
-@@ -341,0 +365,1 @@
-+        Box::pin(core::future::ready(Ok(self.len)))
-@@ -344,0 +369,1 @@
-+        Box::pin(self.read_at_impl(range))
-@@ -350,0 +376,1 @@
-+        Box::pin(self.read_ranges_impl(ranges))
+@@ -104,0 +105,1 @@
++pub(crate) const DEFAULT_READ_BUDGET: u64 = OBJECTS_PER_READ << 30;
+@@ -127,0 +129,1 @@
++        scheme.len() + 3 + host_end
+@@ -127,0 +130,1 @@
++    } else if target.get(1..2) == Some(":") && target.starts_with(|c: char| c.is_ascii_alphabetic())
+@@ -1705,0 +1709,1 @@
++                || above.contains(&key.offset())
+@@ -1705,0 +1710,1 @@
++                || above.len() >= MAX_WALK_DEPTH
+diff --git a/crates/rhizoid-io/src/io/dcap.rs b/crates/rhizoid-io/src/io/dcap.rs
+--- a/crates/rhizoid-io/src/io/dcap.rs
++++ b/crates/rhizoid-io/src/io/dcap.rs
+@@ -262,0 +263,1 @@
++                None if after.is_empty() => None,
+@@ -432,0 +434,1 @@
++            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(set_error),
+@@ -628,0 +631,1 @@
++        IOCMD_SEEK => "seek",
+@@ -637,0 +641,1 @@
++        self.reader
+@@ -755,0 +760,1 @@
++            let left = out.len() - filled;
+@@ -777,0 +783,1 @@
++            let left = total - filled;
+@@ -782,0 +789,1 @@
++                if n > MAX_REPLY {
+@@ -821,0 +829,1 @@
++        if !matches!(code, IOCMD_FIN | IOCMD_ACK) || cmd != IOCMD_READV {
+@@ -907,0 +916,1 @@
++            cmd.extend_from_slice(&(8 + 12 * count).to_be_bytes());
+@@ -957,0 +967,1 @@
++        Self { ids: None }
+@@ -1170,0 +1181,1 @@
++            Err(Failure::Retry(e)) if n == options.retries => {
+@@ -1176,0 +1188,1 @@
++                n += 1;
+diff --git a/crates/rhizoid-io/src/io/dcap/gsi.rs b/crates/rhizoid-io/src/io/dcap/gsi.rs
+--- a/crates/rhizoid-io/src/io/dcap/gsi.rs
++++ b/crates/rhizoid-io/src/io/dcap/gsi.rs
+@@ -194,0 +195,1 @@
++    if e.raw_os_error() == Some(libc::EPROTOTYPE) {
 diff --git a/crates/rhizoid-io/src/io/http_common.rs b/crates/rhizoid-io/src/io/http_common.rs
 --- a/crates/rhizoid-io/src/io/http_common.rs
 +++ b/crates/rhizoid-io/src/io/http_common.rs
-@@ -49,0 +50,1 @@
-+        self.retries = n;
-@@ -56,0 +58,1 @@
-+        self.backoff = first;
-@@ -63,0 +66,1 @@
-+        self.max_parallel = n.max(1);
-@@ -69,0 +73,1 @@
-+        self.multi_range = yes;
-@@ -81,0 +86,1 @@
-+    io::Error::new(io::ErrorKind::InvalidData, message.into())
-@@ -85,0 +91,1 @@
-+    let v = headers.get(CONTENT_RANGE)?.to_str().ok()?;
-@@ -89,0 +96,1 @@
-+    let rest = v.trim().strip_prefix("bytes ")?;
-@@ -93,0 +101,1 @@
-+    (a <= b).then_some((a, b + 1, total))
-@@ -96,0 +105,1 @@
-+    headers.get(name)?.to_str().ok().map(str::to_owned)
-@@ -99,0 +109,1 @@
-+    let secs: u64 = header(headers, &RETRY_AFTER)?.trim().parse().ok()?;
-@@ -115,0 +126,1 @@
-+    if status == StatusCode::PRECONDITION_FAILED {
-@@ -126,0 +138,1 @@
-+    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-@@ -131,0 +144,1 @@
-+    if status == StatusCode::NOT_FOUND {
-@@ -136,0 +150,1 @@
-+    if !status.is_success() {
-@@ -205,0 +220,1 @@
-+    if connect || e.is_timeout() || e.is_request() || e.is_body() || e.is_decode() {
-@@ -213,0 +229,1 @@
-+    let ct = header(headers, &CONTENT_TYPE)?;
-@@ -213,0 +230,1 @@
-+    if !ct.to_ascii_lowercase().contains("multipart/byteranges") {
-@@ -224,0 +242,1 @@
-+    match (header(headers, &ETAG), header(headers, &LAST_MODIFIED)) {
-@@ -224,0 +243,1 @@
-+        (Some(etag), _) if !etag.starts_with("W/") => Some((IF_MATCH, etag)),
-@@ -224,0 +244,1 @@
-+        (_, Some(date)) => Some((IF_UNMODIFIED_SINCE, date)),
-@@ -235,0 +256,1 @@
-+    match got {
-@@ -236,0 +258,1 @@
-+            if a == want.start && b == want.end && total.is_none_or(|t| t == len) =>
-@@ -239,0 +262,1 @@
-+        Some((a, b, Some(t))) if t != len => Err(Failure::Fatal(invalid(format!(
-@@ -253,0 +277,1 @@
-+    let mut out = Vec::with_capacity(ranges.len());
-@@ -254,0 +279,1 @@
-+        let Some((a, _, bytes)) = parts.iter().find(|(a, e, _)| *a <= r.start && r.end <= *e)
-@@ -258,0 +284,1 @@
-+            usize::try_from(r.start - a).map_err(|e| Failure::Fatal(io::Error::other(e)))?,
-@@ -258,0 +285,1 @@
-+            usize::try_from(r.end - a).map_err(|e| Failure::Fatal(io::Error::other(e)))?,
-@@ -266,0 +294,1 @@
-+    let spec: Vec<String> = ranges
-@@ -274,0 +303,1 @@
-+    let delim = format!("--{boundary}");
-@@ -277,0 +307,1 @@
-+            .position(|w| w == needle)
-@@ -277,0 +308,1 @@
-+            .map(|p| p + from)
-@@ -281,0 +313,1 @@
-+        pos += delim.len();
-@@ -281,0 +314,1 @@
-+        if body.get(pos..pos + 2) == Some(b"--") {
-@@ -295,0 +329,1 @@
-+        let start = headers_end + 4;
-@@ -295,0 +330,1 @@
-+        let len = usize::try_from(range.1 - range.0).map_err(io::Error::other)?;
-@@ -295,0 +331,1 @@
-+        let end = start + len;
-@@ -295,0 +332,1 @@
-+        if end > body.len() {
-diff --git a/crates/rhizoid-io/src/io/inline.rs b/crates/rhizoid-io/src/io/inline.rs
---- a/crates/rhizoid-io/src/io/inline.rs
-+++ b/crates/rhizoid-io/src/io/inline.rs
-@@ -21,0 +22,1 @@
-+        Box::pin(async move { self.0.len() })
-@@ -24,0 +26,1 @@
-+        Box::pin(async move { self.0.read_at(range) })
-@@ -27,0 +30,1 @@
-+        Box::pin(async move { self.0.read_ranges(&ranges) })
-@@ -32,0 +36,1 @@
-+        Box::pin(async move { self.0.len() })
-@@ -35,0 +40,1 @@
-+        Box::pin(async move { self.0.read_at(range) })
-@@ -41,0 +47,1 @@
-+        Box::pin(async move { self.0.read_ranges(&ranges) })
-diff --git a/crates/rhizoid-io/src/io/stats.rs b/crates/rhizoid-io/src/io/stats.rs
---- a/crates/rhizoid-io/src/io/stats.rs
-+++ b/crates/rhizoid-io/src/io/stats.rs
-@@ -49,0 +50,1 @@
-+        SourceStats {
-@@ -67,0 +69,1 @@
-+        let s = &self.stats;
-@@ -78,0 +81,1 @@
-+        self.inner.len()
-@@ -81,0 +85,1 @@
-+        Box::pin(async move {
-@@ -88,0 +93,1 @@
-+        Box::pin(async move {
-@@ -98,0 +104,1 @@
-+        self.inner.len()
-@@ -101,0 +108,1 @@
-+        Box::pin(async move {
-@@ -111,0 +119,1 @@
-+        Box::pin(async move {
-@@ -121,0 +130,1 @@
-+        self.inner.len()
-@@ -124,0 +134,1 @@
-+        let b = self.inner.read_at(range)?;
-@@ -129,0 +140,1 @@
-+        let out = self.inner.read_ranges(ranges)?;
-diff --git a/crates/rhizoid-io/src/ntuple/format.rs b/crates/rhizoid-io/src/ntuple/format.rs
---- a/crates/rhizoid-io/src/ntuple/format.rs
-+++ b/crates/rhizoid-io/src/ntuple/format.rs
-@@ -31,0 +32,1 @@
-+        let end = self.pos.checked_add(n).ok_or_else(|| short("a field"))?;
-@@ -40,0 +42,1 @@
-+        <[u8; N]>::try_from(self.take(N)?).map_err(|_| short("a field"))
-@@ -43,0 +46,1 @@
-+        Ok(u16::from_le_bytes(self.array()?))
-@@ -45,0 +49,1 @@
-+        Ok(u32::from_le_bytes(self.array()?))
-@@ -47,0 +52,1 @@
-+        Ok(i32::from_le_bytes(self.array()?))
-@@ -49,0 +55,1 @@
-+        Ok(u64::from_le_bytes(self.array()?))
-@@ -51,0 +58,1 @@
-+        Ok(i64::from_le_bytes(self.array()?))
-@@ -53,0 +61,1 @@
-+        Ok(f64::from_le_bytes(self.array()?))
-@@ -57,0 +66,1 @@
-+        let n = usize::try_from(self.u32()?).map_err(|_| short("a string"))?;
-@@ -63,0 +73,1 @@
-+        let start = self.pos;
-@@ -68,0 +79,1 @@
-+            .filter(|&e| e <= self.data.len() && size >= 8)
-@@ -84,0 +96,1 @@
-+        let start = self.pos;
-@@ -85,0 +98,1 @@
-+        if size >= 0 {
-@@ -92,0 +106,1 @@
-+            .filter(|&e| e <= self.data.len() && size >= 12)
-@@ -109,0 +124,1 @@
-+        self.list_with_tail(f).map(|(items, _)| items)
-@@ -130,0 +146,1 @@
-+            obj.get(at..at + 2)
-@@ -134,0 +151,1 @@
-+            obj.get(at..at + 8)
-@@ -138,0 +156,1 @@
-+        if obj.len() < 78 {
-@@ -141,0 +160,1 @@
-+        if class_version < 2 {
-@@ -147,0 +167,1 @@
-+        let end = obj.len() - 8;
-@@ -152,0 +173,1 @@
-+        let field = |i: usize| be64(14 + 8 * i).ok_or_else(bad);
-@@ -167,0 +189,1 @@
-+        if anchor.version[0] != 1 {
-@@ -187,0 +210,1 @@
-+    if data.len() < 16 {
-@@ -189,0 +213,1 @@
-+    let (body, sum) = data.split_at(data.len() - 8);
-@@ -196,0 +221,1 @@
-+    let kind = u16::try_from(preamble & 0xFFFF).unwrap_or(0);
-@@ -196,0 +222,1 @@
-+    let len = preamble >> 16;
-@@ -196,0 +223,1 @@
-+    if kind != expected {
-@@ -200,0 +228,1 @@
-+    if usize::try_from(len).ok() != Some(data.len()) {
-@@ -336,0 +365,1 @@
-+    let kind = (size.unsigned_abs() >> 24) & 0x7F;
-@@ -336,0 +366,1 @@
-+    if kind == 1 {
-@@ -370,0 +401,1 @@
-+    Ok(EnvLink {
-@@ -422,0 +454,1 @@
-+    let source = if flags & 0x02 != 0 {
-@@ -457,0 +490,1 @@
-+    let kind = le.u16()?;
-@@ -461,0 +495,1 @@
-+    let first_element = if flags & 0x01 != 0 {
-@@ -465,0 +500,1 @@
-+    let range = if flags & 0x02 != 0 {
-@@ -487,0 +523,1 @@
-+    Ok(AliasColumn {
-@@ -502,0 +539,1 @@
-+        let fields = le.list(|l| l.record(field_record))?;
-@@ -513,0 +551,1 @@
-+        self.fields.extend(other.fields);
-@@ -530,0 +569,1 @@
-+        let (mut le, checksum) = envelope(data, HEADER)?;
-@@ -638,0 +678,1 @@
-+        let mut s = header.schema.clone();
-@@ -701,0 +742,1 @@
-+                    checksum: n < 0,
-@@ -706,0 +748,1 @@
-+            if offset >= 0 {
-@@ -715,0 +758,1 @@
-+    if summaries.len() != columns_per_cluster.len() {
+@@ -207,0 +208,1 @@
++        if let Some(url) = e.url().filter(|u| u.scheme() == "https")
+diff --git a/crates/rhizoid-io/src/io/memory.rs b/crates/rhizoid-io/src/io/memory.rs
+--- a/crates/rhizoid-io/src/io/memory.rs
++++ b/crates/rhizoid-io/src/io/memory.rs
+@@ -64,0 +65,1 @@
++        self.len() == 0
+diff --git a/crates/rhizoid-io/src/io/tls.rs b/crates/rhizoid-io/src/io/tls.rs
+--- a/crates/rhizoid-io/src/io/tls.rs
++++ b/crates/rhizoid-io/src/io/tls.rs
+@@ -44,0 +45,1 @@
++    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+diff --git a/crates/rhizoid-io/src/io/xrootd.rs b/crates/rhizoid-io/src/io/xrootd.rs
+--- a/crates/rhizoid-io/src/io/xrootd.rs
++++ b/crates/rhizoid-io/src/io/xrootd.rs
+@@ -434,0 +435,1 @@
++            if !s.map.contains_key(&sid) {
+@@ -815,0 +817,1 @@
++    Failure::Fatal(io::Error::new(
+@@ -836,0 +839,1 @@
++    Ok(proto::ABLE_TLS | if want_tls { proto::WANT_TLS } else { 0 })
+@@ -845,0 +849,1 @@
++        | tls_flags(options, want_tls, super::tls::cpu_supported()).map_err(Failure::Fatal)?;
+@@ -903,0 +908,1 @@
++                    if e.kind() == io::ErrorKind::InvalidData {
+diff --git a/crates/rhizoid-io/src/io/xrootd_async.rs b/crates/rhizoid-io/src/io/xrootd_async.rs
+--- a/crates/rhizoid-io/src/io/xrootd_async.rs
++++ b/crates/rhizoid-io/src/io/xrootd_async.rs
+@@ -64,0 +65,1 @@
++        if !s.1.iter().any(|w| w.will_wake(cx.waker())) {
+diff --git a/crates/rhizoid-io/src/io/xrootd_env.rs b/crates/rhizoid-io/src/io/xrootd_env.rs
+--- a/crates/rhizoid-io/src/io/xrootd_env.rs
++++ b/crates/rhizoid-io/src/io/xrootd_env.rs
+@@ -29,0 +30,1 @@
++    None
+@@ -87,0 +89,1 @@
++    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+@@ -359,0 +362,1 @@
++            let _ = std::fs::remove_dir_all(&self.0);
+diff --git a/crates/rhizoid-io/src/io/xrootd_gsi.rs b/crates/rhizoid-io/src/io/xrootd_gsi.rs
+--- a/crates/rhizoid-io/src/io/xrootd_gsi.rs
++++ b/crates/rhizoid-io/src/io/xrootd_gsi.rs
+@@ -346,0 +347,1 @@
++            if cert.is_ca() || cert.self_issued() {
+@@ -360,0 +362,1 @@
++        let name = match self.chain.iter().find(|c| c.is_ca() || c.self_issued()) {
+@@ -404,0 +407,1 @@
++    if size == 0 || data.is_empty() || !data.len().is_multiple_of(size) {
+@@ -558,0 +562,1 @@
++        out.push(digit(high)? << 4 | digit(low)?);
+@@ -580,0 +585,1 @@
++    let in_range = |v: &BoxedUint| v > &one && v < &p_minus_one;
+@@ -596,0 +602,1 @@
++    if !in_range(&ours) || !in_range(&secret) {
+@@ -774,0 +781,1 @@
++        if proxy.user_certificate && offer.version < VERSION_CERT_KEY {
+@@ -795,0 +803,1 @@
++            options |= OPTIONS_DELEGATE | OPTIONS_SIGN_REQUEST;
+diff --git a/crates/rhizoid-io/src/io/xrootd_gsi/delegate.rs b/crates/rhizoid-io/src/io/xrootd_gsi/delegate.rs
+--- a/crates/rhizoid-io/src/io/xrootd_gsi/delegate.rs
++++ b/crates/rhizoid-io/src/io/xrootd_gsi/delegate.rs
+@@ -127,0 +128,1 @@
++    if now > not_after.to_unix_duration() {
+@@ -159,0 +161,1 @@
++    if bits < MIN_RSA_BITS {
+diff --git a/crates/rhizoid-io/src/io/xrootd_proto.rs b/crates/rhizoid-io/src/io/xrootd_proto.rs
+--- a/crates/rhizoid-io/src/io/xrootd_proto.rs
++++ b/crates/rhizoid-io/src/io/xrootd_proto.rs
+@@ -155,0 +156,1 @@
++    p[2..4].copy_from_slice(&(0x0002u16 | 0x0020 | 0x0100).to_be_bytes());
+@@ -163,0 +165,1 @@
++    p[2..4].copy_from_slice(&(0x0020u16 | 0x0400).to_be_bytes());
+@@ -652,0 +655,1 @@
++            "roots" | "xroots" if cfg!(feature = "xrootd-tls") => true,
+@@ -652,0 +656,1 @@
++            "roots" | "xroots" => {
+diff --git a/crates/rhizoid-io/src/io/xrootd_sign.rs b/crates/rhizoid-io/src/io/xrootd_sign.rs
+--- a/crates/rhizoid-io/src/io/xrootd_sign.rs
++++ b/crates/rhizoid-io/src/io/xrootd_sign.rs
+@@ -56,0 +57,1 @@
++const OPEN_CHANGES: u16 = 0x0002 | 0x0008 | 0x0020 | 0x0200;
+@@ -235,0 +237,1 @@
++                .get(at..at + 2)
+diff --git a/crates/rhizoid-io/src/io/xrootd_tls.rs b/crates/rhizoid-io/src/io/xrootd_tls.rs
+--- a/crates/rhizoid-io/src/io/xrootd_tls.rs
++++ b/crates/rhizoid-io/src/io/xrootd_tls.rs
+@@ -115,0 +116,1 @@
++            let digit = |s: &str| s.len() == 1 && s.bytes().all(|b| b.is_ascii_digit());
 diff --git a/crates/rhizoid-io/src/ntuple/mod.rs b/crates/rhizoid-io/src/ntuple/mod.rs
 --- a/crates/rhizoid-io/src/ntuple/mod.rs
 +++ b/crates/rhizoid-io/src/ntuple/mod.rs
-@@ -196,0 +197,1 @@
-+            && let Some(index) = cols.first()
-@@ -213,0 +215,1 @@
-+                ([c], 0, []) => scalar_of(c).map_or_else(
-@@ -219,0 +222,1 @@
-+                ([c], n, []) => scalar_of(c).map_or_else(
-@@ -226,0 +230,1 @@
-+                ([index, chars], 0, []) => Kind::Text {
-@@ -229,0 +234,1 @@
-+                ([], n, [child]) if n > 0 => Kind::Repeated { child: *child, n },
-@@ -229,0 +235,1 @@
-+                ([], 0, [child]) => Kind::Transparent { child: *child },
-@@ -235,0 +242,1 @@
-+                [index] => Kind::Collection {
-@@ -247,0 +255,1 @@
-+                [switch] => Kind::Variant {
-@@ -267,0 +276,1 @@
-+        static MISSING: Kind = Kind::Transparent { child: u32::MAX };
-@@ -328,0 +338,1 @@
-+        self.columns.get(usize::try_from(c).ok()?)
-@@ -346,0 +357,1 @@
-+        let cl = self.clusters.get(cluster)?;
-@@ -443,0 +455,1 @@
-+                Kind::Scalar { scalar, .. } => Interpretation::FixedArray {
-@@ -451,0 +464,1 @@
-+                [c] => match self.kind_of(*c) {
-@@ -451,0 +465,1 @@
-+                    Kind::Scalar { scalar, .. } => Interpretation::Jagged {
-@@ -564,0 +579,1 @@
-+        match self {
-@@ -575,0 +591,1 @@
-+        match self {
-@@ -593,0 +610,1 @@
-+        self.inner.entries
-@@ -595,0 +613,1 @@
-+        &self.inner.clusters
-@@ -632,0 +651,1 @@
-+        RNTuple::with_source(self, source)
-@@ -639,0 +659,1 @@
-+        self.file.len()
-@@ -926,0 +947,1 @@
-+        let entries = clusters.last().map_or(0, |c| c.first_entry + c.entries);
-@@ -928,0 +950,1 @@
-+            .map(|c| c.first_entry..c.first_entry + c.entries)
-@@ -1013,0 +1036,1 @@
-+                .any(|r| r.start < c.first_entry.saturating_add(c.entries) && r.end > c.first_entry)
-@@ -1017,0 +1041,1 @@
-+                if matches!(need, Need::Clusters) && !touched(cl) {
-@@ -1029,0 +1054,1 @@
-+                        Need::Elements(rs) => rs.iter().any(|r| start < r.end && end > r.start),
-@@ -1030,0 +1056,1 @@
-+                    if wanted && page.elements > 0 {
-@@ -1043,0 +1070,1 @@
-+        let d = depth + 1;
-@@ -1083,0 +1111,1 @@
-+        &self.inner.name
-@@ -1087,0 +1116,1 @@
-+        &self.inner.description
-@@ -1162,0 +1192,1 @@
-+        &self.inner.writer
-@@ -1166,0 +1197,1 @@
-+        self.inner.version
-@@ -1170,0 +1202,1 @@
-+        self.inner.entries
-@@ -1179,0 +1212,1 @@
-+        &self.inner.clusters
-@@ -1183,0 +1217,1 @@
-+        self.inner
-@@ -1193,0 +1228,1 @@
-+        let m = &self.inner.model;
-@@ -1199,0 +1235,1 @@
-+                    .is_some_and(|r| r.name == part)
-@@ -1431,0 +1468,1 @@
-+                let end = start + page.elements;
-@@ -1431,0 +1469,1 @@
-+                if start < range.end && end > range.start && page.elements > 0 {
-@@ -1557,0 +1596,1 @@
-+            let end = seg.start + u64::try_from(a.len()).unwrap_or(0);
-@@ -1558,0 +1598,1 @@
-+            if lo >= hi {
-@@ -1784,0 +1825,1 @@
-+                if children.len() == 1 && matches!(m.kind_of(children[0]), Kind::Scalar { .. }) =>
-@@ -2035,0 +2077,1 @@
-+                let g = seg.start + u64::try_from(k).unwrap_or(0);
-@@ -2035,0 +2078,1 @@
-+                if g < range.start || g >= range.end || tag == 0 {
-@@ -2037,0 +2081,1 @@
-+                let alt = usize::try_from(tag - 1).unwrap_or(usize::MAX);
-@@ -2117,0 +2162,1 @@
-+            .get(n..n + 8)
-@@ -2186,0 +2232,1 @@
-+        self.ntuple
-@@ -2194,0 +2241,1 @@
-+        self.record().map_or("", |r| r.name.as_str())
-@@ -2198,0 +2246,1 @@
-+        self.record().map_or("", |r| r.type_name.as_str())
-@@ -2202,0 +2251,1 @@
-+        self.record().map_or("", |r| r.description.as_str())
-@@ -2206,0 +2256,1 @@
-+        self.ntuple
-diff --git a/crates/rhizoid-io/src/ntuple/pages.rs b/crates/rhizoid-io/src/ntuple/pages.rs
---- a/crates/rhizoid-io/src/ntuple/pages.rs
-+++ b/crates/rhizoid-io/src/ntuple/pages.rs
-@@ -53,0 +54,1 @@
-+    Some(match column {
-@@ -53,0 +55,1 @@
-+        BIT => Scalar::Bool,
-@@ -53,0 +56,1 @@
-+        BYTE | CHAR | UINT8 => Scalar::U8,
-@@ -53,0 +57,1 @@
-+        INT8 => Scalar::I8,
-@@ -53,0 +58,1 @@
-+        INT16 | SPLIT_INT16 => Scalar::I16,
-@@ -53,0 +59,1 @@
-+        UINT16 | SPLIT_UINT16 => Scalar::U16,
-@@ -53,0 +60,1 @@
-+        INT32 | SPLIT_INT32 => Scalar::I32,
-@@ -53,0 +61,1 @@
-+        UINT32 | SPLIT_UINT32 => Scalar::U32,
-@@ -53,0 +62,1 @@
-+        INT64 | SPLIT_INT64 => Scalar::I64,
-@@ -53,0 +63,1 @@
-+        UINT64 | SPLIT_UINT64 | INDEX32 | INDEX64 | SPLIT_INDEX32 | SPLIT_INDEX64 => Scalar::U64,
-@@ -53,0 +64,1 @@
-+        REAL16 | SPLIT_REAL16 | REAL32 | SPLIT_REAL32 | REAL32_TRUNC | REAL32_QUANT => Scalar::F32,
-@@ -53,0 +65,1 @@
-+        REAL64 | SPLIT_REAL64 => Scalar::F64,
-@@ -59,0 +72,1 @@
-+    let bits = if column == SWITCH {
-@@ -63,0 +77,1 @@
-+    (n * bits).div_ceil(8)
-@@ -136,0 +151,1 @@
-+    if raw.len() < n * S {
-@@ -166,0 +182,1 @@
-+    if !(1..=32).contains(&nbits) {
-@@ -169,0 +186,1 @@
-+    if raw.len() < (n * width).div_ceil(8) {
-@@ -171,0 +189,1 @@
-+    let mask = (1u64 << nbits) - 1;
-@@ -173,0 +192,1 @@
-+            let bit = i * width;
-@@ -175,0 +195,1 @@
-+                *slot = raw.get(bit / 8 + k).copied().unwrap_or(0);
-@@ -176,0 +197,1 @@
-+            (u64::from_le_bytes(word) >> (bit % 8)) & mask
-@@ -182,0 +204,1 @@
-+    let sign = u32::from(h >> 15) << 31;
-@@ -182,0 +205,1 @@
-+    let exp = u32::from((h >> 10) & 0x1F);
-@@ -182,0 +206,1 @@
-+    let man = u32::from(h & 0x3FF);
-@@ -186,0 +211,1 @@
-+            let shift = m.leading_zeros() - 21;
-@@ -186,0 +212,1 @@
-+            sign | ((113 - shift) << 23) | (((m << shift) & 0x3FF) << 13)
-@@ -187,0 +214,1 @@
-+        (0x1F, m) => sign | 0x7F80_0000 | (m << 13),
-@@ -187,0 +215,1 @@
-+        (e, m) => sign | ((e + 112) << 23) | (m << 13),
-@@ -201,0 +230,1 @@
-+    i64::from_ne_bytes((u >> 1).to_ne_bytes()) ^ -i64::from_ne_bytes((u & 1).to_ne_bytes())
-@@ -215,0 +245,1 @@
-+            if raw.len() < n.div_ceil(8) {
-@@ -219,0 +250,1 @@
-+                    .map(|i| raw.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1))
-@@ -296,0 +328,1 @@
-+                    .map(|&v| f32::from_bits(u32::try_from(v << (32 - nbits)).unwrap_or_default()))
-@@ -313,0 +346,1 @@
-+                    .map(|&q| narrow(min + to_f64(q) * (max - min) / steps))
-@@ -330,0 +364,1 @@
-+    x as f32
-@@ -333,0 +368,1 @@
-+    f64::from(u32::try_from(q).unwrap_or(u32::MAX))
+@@ -298,0 +299,1 @@
++        if depth > MAX_DEPTH {
+@@ -346,0 +348,1 @@
++        Some(if scalar == Scalar::F32 && field.type_name == "double" {
+@@ -374,0 +377,1 @@
++            } if class.starts_with("std::bitset<") => {
+@@ -413,0 +417,1 @@
++                FieldType::Scalar(scalar) if class.starts_with("std::atomic<") => {
+@@ -432,0 +437,1 @@
++                ty if name.starts_with(":_") => record.base(ty),
+@@ -540,0 +546,1 @@
++                if depth < PRINTED_DEPTH {
+@@ -1060,0 +1067,1 @@
++        if depth > MAX_DEPTH {
+@@ -1199,0 +1207,1 @@
++        self.len() == 0
+@@ -1781,0 +1790,1 @@
++                self.spend(range.end - range.start, size_of::<usize>())?;
+@@ -1849,0 +1859,1 @@
++                self.spend(range.end - range.start, size_of::<usize>())?;
+@@ -2081,0 +2092,1 @@
++                        .filter(|&g| g < u64::MAX)
 diff --git a/crates/rhizoid-io/src/ntuple/write.rs b/crates/rhizoid-io/src/ntuple/write.rs
 --- a/crates/rhizoid-io/src/ntuple/write.rs
 +++ b/crates/rhizoid-io/src/ntuple/write.rs
-@@ -195,0 +196,1 @@
-+        self.description = description.into();
-@@ -203,0 +205,1 @@
-+        self.cluster_bytes = bytes.clamp(1, 512 << 20);
-@@ -209,0 +212,1 @@
-+        self.page_bytes = bytes.clamp(8, 64 << 20);
-@@ -243,0 +247,1 @@
-+        self.0.extend_from_slice(&v.to_le_bytes());
-@@ -245,0 +250,1 @@
-+        self.0.extend_from_slice(&v.to_le_bytes());
-@@ -247,0 +253,1 @@
-+        self.0.extend_from_slice(&v.to_le_bytes());
-@@ -249,0 +256,1 @@
-+        self.0.extend_from_slice(&v.to_le_bytes());
-@@ -251,0 +259,1 @@
-+        self.0.extend_from_slice(&v.to_le_bytes());
-@@ -260,0 +269,1 @@
-+        let start = self.0.len();
-@@ -271,0 +281,1 @@
-+        let start = self.0.len();
-@@ -280,0 +291,1 @@
-+        let size = i64::try_from(self.0.len() - start).map_err(|_| too_large())?;
-@@ -280,0 +292,1 @@
-+        let size = if list { -size } else { size };
-@@ -280,0 +293,1 @@
-+        self.0[start..start + 8].copy_from_slice(&size.to_le_bytes());
-@@ -285,0 +299,1 @@
-+        self.i32(i32::try_from(nbytes).map_err(|_| too_large())?);
-@@ -291,0 +306,1 @@
-+        let len = body.len() as u64 + 16;
-@@ -292,0 +308,1 @@
-+        out.extend_from_slice(&(u64::from(kind) | len << 16).to_le_bytes());
-@@ -340,0 +357,1 @@
-+    match s {
-@@ -340,0 +358,1 @@
-+        Scalar::Bool => (kind::BIT, 1),
-@@ -340,0 +359,1 @@
-+        Scalar::I8 => (kind::INT8, 8),
-@@ -340,0 +360,1 @@
-+        Scalar::U8 => (kind::UINT8, 8),
-@@ -340,0 +361,1 @@
-+        Scalar::I16 => (kind::SPLIT_INT16, 16),
-@@ -340,0 +362,1 @@
-+        Scalar::U16 => (kind::SPLIT_UINT16, 16),
-@@ -340,0 +363,1 @@
-+        Scalar::I32 => (kind::SPLIT_INT32, 32),
-@@ -340,0 +364,1 @@
-+        Scalar::U32 => (kind::SPLIT_UINT32, 32),
-@@ -340,0 +365,1 @@
-+        Scalar::I64 => (kind::SPLIT_INT64, 64),
-@@ -340,0 +366,1 @@
-+        Scalar::U64 => (kind::SPLIT_UINT64, 64),
-@@ -340,0 +367,1 @@
-+        Scalar::F32 => (kind::SPLIT_REAL32, 32),
-@@ -346,0 +374,1 @@
-+    match s {
-@@ -346,0 +375,1 @@
-+        Scalar::Bool => "bool",
-@@ -346,0 +376,1 @@
-+        Scalar::I8 => "std::int8_t",
-@@ -346,0 +377,1 @@
-+        Scalar::U8 => "std::uint8_t",
-@@ -346,0 +378,1 @@
-+        Scalar::I16 => "std::int16_t",
-@@ -346,0 +379,1 @@
-+        Scalar::U16 => "std::uint16_t",
-@@ -346,0 +380,1 @@
-+        Scalar::I32 => "std::int32_t",
-@@ -346,0 +381,1 @@
-+        Scalar::U32 => "std::uint32_t",
-@@ -346,0 +382,1 @@
-+        Scalar::I64 => "std::int64_t",
-@@ -346,0 +383,1 @@
-+        Scalar::U64 => "std::uint64_t",
-@@ -346,0 +384,1 @@
-+        Scalar::F32 => "float",
-@@ -469,0 +508,1 @@
-+                if b != 0 {
-@@ -469,0 +509,1 @@
-+                    out[i / 8] |= 1 << (i % 8);
-@@ -697,0 +738,1 @@
-+            header[header.len() - 8..]
-@@ -722,0 +764,1 @@
-+                if f.repetition > 0 {
-@@ -1052,0 +1095,1 @@
-+        if entries == 0 {
-@@ -1058,0 +1102,1 @@
-+            let per_page = if c.kind == kind::BIT {
-@@ -1058,0 +1103,1 @@
-+                self.options.page_bytes * 8
-@@ -1059,0 +1105,1 @@
-+                (self.options.page_bytes / width).max(1)
-@@ -1060,0 +1107,1 @@
-+            for chunk in le.chunks(per_page * width) {
-@@ -1081,0 +1129,1 @@
-+            self.columns[*ci].written += u64::from(*n);
-@@ -1238,0 +1287,1 @@
-+                    b.i32(-i32::try_from(p.elements).map_err(|_| too_large())?);
-@@ -1309,0 +1359,1 @@
-+    let one = |raw: &Vec<u8>| -> Result<Vec<u8>> {
-@@ -1326,0 +1377,1 @@
-+    a.extend_from_slice(&(0x4000_0000u32 | 0x42).to_be_bytes());
-diff --git a/crates/rhizoid-io/src/objects/axis.rs b/crates/rhizoid-io/src/objects/axis.rs
---- a/crates/rhizoid-io/src/objects/axis.rs
-+++ b/crates/rhizoid-io/src/objects/axis.rs
-@@ -56,0 +57,1 @@
-+        let ok = edges.len() >= 2
-@@ -56,0 +58,1 @@
-+            && edges.iter().all(|e| e.is_finite())
-@@ -56,0 +59,1 @@
-+            && edges.windows(2).all(|w| matches!(w, [a, b] if a < b));
-@@ -64,0 +68,1 @@
-+            bins: edges.to_vec(),
-@@ -70,0 +75,1 @@
-+        Self {
-@@ -82,0 +88,1 @@
-+        name.clone_into(&mut self.name);
-@@ -88,0 +95,1 @@
-+        self.title = title.into();
-@@ -93,0 +101,1 @@
-+        &self.name
-@@ -97,0 +106,1 @@
-+        &self.title
-@@ -101,0 +111,1 @@
-+        self.title = title.into();
-@@ -105,0 +116,1 @@
-+        self.nbins
-@@ -109,0 +121,1 @@
-+        self.min
-@@ -113,0 +126,1 @@
-+        self.max
-@@ -154,0 +168,1 @@
-+        &self.labels
-@@ -158,0 +173,1 @@
-+        !self.bins.is_empty()
-@@ -166,0 +182,1 @@
-+        if self.is_variable() {
-@@ -170,0 +187,1 @@
-+        let width = (self.max - self.min) / f64::from(self.nbins);
-@@ -171,0 +189,1 @@
-+            .map(|i| self.min + f64::from(i) * width)
-@@ -186,0 +205,1 @@
-+            Some(Value::Object(a)) => Vec::<f64>::try_from(a.member("fArray")?)?,
-@@ -188,0 +208,1 @@
-+        if !bins.is_empty() && bins.len() != usize::try_from(nbins).unwrap_or(0) + 1 {
+@@ -758,0 +759,1 @@
++                b.u16(u16::from(f.repetition > 0) | (u16::from(f.class.is_some()) << 2));
+@@ -994,0 +996,1 @@
++            && extension.columns.is_empty()
+@@ -994,0 +997,1 @@
++            && extension.aliases.is_empty()
+@@ -994,0 +998,1 @@
++            && old.header.schema.aliases.is_empty())
+@@ -1204,0 +1209,1 @@
++            .filter(|(field, id)| field.parent == *id)
+@@ -1297,0 +1303,1 @@
++            entries: self.entries - first_new,
+@@ -1613,0 +1620,1 @@
++        self.len() == 0
+diff --git a/crates/rhizoid-io/src/ntuple/write/attributes.rs b/crates/rhizoid-io/src/ntuple/write/attributes.rs
+--- a/crates/rhizoid-io/src/ntuple/write/attributes.rs
++++ b/crates/rhizoid-io/src/ntuple/write/attributes.rs
+@@ -105,0 +106,1 @@
++        description: String::new(),
+@@ -105,0 +107,1 @@
++        names: None,
+@@ -105,0 +108,1 @@
++        precisions: Vec::new(),
+@@ -163,0 +167,1 @@
++            || values.len() != self.fields.len()
+@@ -163,0 +168,1 @@
++            || values.iter().any(|v| v.len() != n)
+@@ -178,0 +184,1 @@
++        let bytes = |k: usize| 16 * k + self.values.iter().map(|c| c.bytes(&(0..k))).sum::<usize>();
+diff --git a/crates/rhizoid-io/src/ntuple/write/schema.rs b/crates/rhizoid-io/src/ntuple/write/schema.rs
+--- a/crates/rhizoid-io/src/ntuple/write/schema.rs
++++ b/crates/rhizoid-io/src/ntuple/write/schema.rs
+@@ -215,0 +216,1 @@
++            nodes.push(self.node(Some(id), name, ty, depth + 1)?);
+@@ -282,0 +284,1 @@
++                let item = self.node(Some(id), "_0", item, depth + 1)?;
+@@ -289,0 +292,1 @@
++                let item = self.node(Some(id), "_0", &FieldType::Scalar(*scalar), depth + 1)?;
+@@ -335,0 +339,1 @@
++                        depth + 1,
+@@ -392,0 +397,1 @@
++            (Kind::Bits(len), Column::Fixed { len: found, values }) if len == found => {
+@@ -410,0 +416,1 @@
++                    Kind::Bits(len) => (*len, Scalar::Bool, &**item),
+@@ -410,0 +417,1 @@
++                    Kind::Array(len, of) => match of.number() {
+@@ -419,0 +427,1 @@
++                let own: Vec<usize> = offsets.iter().map(|o| o / per).collect();
+@@ -419,0 +428,1 @@
++                ends(&own, items / per, slot(out, self.column)?)?;
+@@ -426,0 +436,1 @@
++            (Kind::Array(len, item), Column::Fixed { len: found, values }) if len == found => {
+@@ -431,0 +442,1 @@
++            (Kind::Array(len, item), Column::Array { len: found, items }) if len == found => {
 diff --git a/crates/rhizoid-io/src/objects/function/formula.rs b/crates/rhizoid-io/src/objects/function/formula.rs
 --- a/crates/rhizoid-io/src/objects/function/formula.rs
 +++ b/crates/rhizoid-io/src/objects/function/formula.rs
-@@ -1100,0 +1101,1 @@
-+                if last < f.len() {
-@@ -1100,0 +1102,1 @@
-+                    normalized = f.at(last) == b'n';
-@@ -1101,0 +1104,1 @@
-+                        last += 1;
-@@ -1104,0 +1108,1 @@
-+                        && (c.is_ascii_alphanumeric()
-diff --git a/crates/rhizoid-io/src/objects/graph.rs b/crates/rhizoid-io/src/objects/graph.rs
---- a/crates/rhizoid-io/src/objects/graph.rs
-+++ b/crates/rhizoid-io/src/objects/graph.rs
-@@ -19,0 +20,1 @@
-+    if arrays.iter().all(|a| a.len() == n) {
-@@ -29,0 +31,1 @@
-+    match obj.get(member) {
-@@ -49,0 +52,1 @@
-+        super::expect_class(obj, class)?;
-@@ -51,0 +55,1 @@
-+        if x.len() != n || y.len() != n {
-@@ -73,0 +78,1 @@
-+        let mut o = self.origin.as_deref().cloned().unwrap_or_else(|| {
-@@ -207,0 +213,1 @@
-+        &self.1
-@@ -211,0 +218,1 @@
-+        &self.2
-@@ -241,0 +249,1 @@
-+        &self.1[0]
-@@ -245,0 +254,1 @@
-+        &self.1[1]
-@@ -249,0 +259,1 @@
-+        &self.1[2]
-@@ -253,0 +264,1 @@
-+        &self.1[3]
-@@ -264,0 +276,1 @@
-+        Points::from_dyn(obj, Self::CLASS_NAME).map(Self)
-@@ -269,0 +282,1 @@
-+        self.0.to_dyn(Self::CLASS_NAME)
-@@ -278,0 +292,1 @@
-+        let mut p = Points::from_dyn(obj, Self::CLASS_NAME)?;
-@@ -291,0 +306,1 @@
-+        let mut o = self.0.to_dyn(Self::CLASS_NAME);
-@@ -302,0 +318,1 @@
-+        let mut p = Points::from_dyn(obj, Self::CLASS_NAME)?;
-@@ -323,0 +340,1 @@
-+        let mut o = self.0.to_dyn(Self::CLASS_NAME);
+@@ -166,0 +167,1 @@
++        rest = after.get(len + 1..).unwrap_or_default();
+@@ -521,0 +523,1 @@
++            .and_then(|i| isize::try_from(i + from).ok())
+@@ -591,0 +594,1 @@
++            if i < 0 {
+@@ -596,0 +600,1 @@
++                _ => i -= 1,
+@@ -603,0 +608,1 @@
++            i += 1;
+@@ -620,0 +626,1 @@
++        while start > 0 && is_name_char(self.at(start - 1)) {
+@@ -620,0 +627,1 @@
++            start -= 1;
+@@ -622,0 +630,1 @@
++        while end < self.len() && is_name_char(self.at(end)) {
+@@ -622,0 +631,1 @@
++            end += 1;
+@@ -843,0 +853,1 @@
++    while start >= 0 && is_name_char(f.at(start)) && f.at(start) != b':' {
+@@ -843,0 +854,1 @@
++        start -= 1;
+@@ -888,0 +900,1 @@
++        at = f.index(pattern, at + 1);
+@@ -1007,0 +1020,1 @@
++                let inside = f.sub(open + 1, close - open - 1);
+@@ -1018,0 +1032,1 @@
++                    end += 1;
+@@ -1025,0 +1040,1 @@
++                    atoi(&f.sub(open + 1, close - open))?,
+@@ -1274,0 +1290,1 @@
++    !is_bracket(b) && !is_operator(b) && b != b',' && b != b' '
+@@ -1307,0 +1324,1 @@
++                temp -= 1;
+@@ -1311,0 +1329,1 @@
++            temp -= 1;
+@@ -1314,0 +1333,1 @@
++            if !(temp >= 0 && !is_operator(f.at(temp)) && !is_bracket(f.at(temp))) {
+@@ -1334,0 +1354,1 @@
++                temp += 1;
+@@ -1339,0 +1360,1 @@
++            while temp < f.len() && (depth > 0 || !is_operator(f.at(temp))) {
+@@ -1459,0 +1481,1 @@
++        pol = f.index(b"pol", pol + 1);
+@@ -1472,0 +1495,1 @@
++        while pos != NPOS {
+@@ -1475,0 +1499,1 @@
++                    last += 1;
+@@ -1478,0 +1503,1 @@
++                last += 1;
+@@ -1488,0 +1514,1 @@
++            pos = f.index(n, pos + 1);
+@@ -1493,0 +1520,1 @@
++        while pos != NPOS {
+@@ -1507,0 +1535,1 @@
++            pos = f.index(name.as_bytes(), pos + 1);
+@@ -1556,0 +1585,1 @@
++        let next = b.get(i + 1).copied();
+@@ -1580,0 +1610,1 @@
++            i = end + 1;
+@@ -1582,0 +1613,1 @@
++                .get(i + 1..)
+@@ -1586,0 +1618,1 @@
++            i += len + 2;
+@@ -1587,0 +1620,1 @@
++            && prev.is_some_and(|p| p.is_ascii_digit() || p == b'.')
+@@ -1587,0 +1621,1 @@
++            && next.is_some_and(|n| n.is_ascii_digit() || n == b'+' || n == b'-')
+@@ -1589,0 +1624,1 @@
++            i += 1;
+@@ -1590,0 +1626,1 @@
++            && prev == Some(b'0')
+@@ -1593,0 +1630,1 @@
++            while b.get(i).is_some_and(|&c| !is_operator(c)) {
+@@ -1593,0 +1631,1 @@
++                i += 1;
+@@ -1594,0 +1633,1 @@
++            i += 1;
+@@ -1597,0 +1637,1 @@
++                if c == b':' {
+@@ -1597,0 +1638,1 @@
++                    if b.get(i + 1) != Some(&b':') {
+@@ -1599,0 +1641,1 @@
++                    i += 1;
+@@ -1600,0 +1643,1 @@
++                i += 1;
+@@ -1604,0 +1648,1 @@
++            i += 1;
+diff --git a/crates/rhizoid-io/src/objects/function/mod.rs b/crates/rhizoid-io/src/objects/function/mod.rs
+--- a/crates/rhizoid-io/src/objects/function/mod.rs
++++ b/crates/rhizoid-io/src/objects/function/mod.rs
+@@ -745,0 +746,1 @@
++                c.constant.map_or(-1, |k| i32::try_from(k).unwrap_or(-1)),
 diff --git a/crates/rhizoid-io/src/objects/hist.rs b/crates/rhizoid-io/src/objects/hist.rs
 --- a/crates/rhizoid-io/src/objects/hist.rs
 +++ b/crates/rhizoid-io/src/objects/hist.rs
-@@ -64,0 +65,1 @@
-+    x as f64
-@@ -117,0 +119,1 @@
-+        Some(match member {
-@@ -117,0 +120,1 @@
-+            "fTsumw" => &mut self.tsumw,
-@@ -117,0 +121,1 @@
-+            "fTsumw2" => &mut self.tsumw2,
-@@ -117,0 +122,1 @@
-+            "fTsumwx" => &mut self.tsumwx,
-@@ -117,0 +123,1 @@
-+            "fTsumwx2" => &mut self.tsumwx2,
-@@ -117,0 +124,1 @@
-+            "fTsumwy" => &mut self.tsumwy,
-@@ -117,0 +125,1 @@
-+            "fTsumwy2" => &mut self.tsumwy2,
-@@ -117,0 +126,1 @@
-+            "fTsumwxy" => &mut self.tsumwxy,
-@@ -117,0 +127,1 @@
-+            "fTsumwz" => &mut self.tsumwz,
-@@ -117,0 +128,1 @@
-+            "fTsumwz2" => &mut self.tsumwz2,
-@@ -117,0 +129,1 @@
-+            "fTsumwxz" => &mut self.tsumwxz,
-@@ -117,0 +130,1 @@
-+            "fTsumwyz" => &mut self.tsumwyz,
-@@ -122,0 +136,1 @@
-+        STATS_1D
-@@ -123,0 +138,1 @@
-+            .chain(STATS_2D.into_iter().filter(move |_| dim >= 2))
-@@ -123,0 +139,1 @@
-+            .chain(STATS_3D.into_iter().filter(move |_| dim >= 3))
-@@ -145,0 +162,1 @@
-+    usize::try_from(a.nbins()).unwrap_or(usize::MAX)
-@@ -185,0 +203,1 @@
-+        self.axes
-@@ -192,0 +211,1 @@
-+        check_len("cells", values.len(), self.ncells(), false)?;
-@@ -197,0 +217,1 @@
-+        check_len("sums of squared weights", sumw2.len(), self.ncells(), true)?;
-@@ -203,0 +224,1 @@
-+        let n: Vec<usize> = (0..3)
-@@ -204,0 +226,1 @@
-+                if d < self.dim {
-@@ -212,0 +235,1 @@
-+                .map(|e| if e < self.dim { n[e] + 2 } else { 1 })
-@@ -215,0 +239,1 @@
-+        let off = |d: usize| usize::from(d < self.dim);
-@@ -219,0 +244,1 @@
-+                    let i = (x + off(0)) + (y + off(1)) * sy + (z + off(2)) * sz;
-@@ -234,0 +260,1 @@
-+            Some(Value::Object(list)) => list
-@@ -267,0 +294,1 @@
-+            entries: obj.f64("fEntries")?,
-@@ -286,0 +314,1 @@
-+        if c.values.len() != n || !(c.sumw2.is_empty() || c.sumw2.len() == n) {
-@@ -306,0 +335,1 @@
-+        let mut out = self.origin.as_deref().cloned().unwrap_or_else(|| {
-@@ -320,0 +350,1 @@
-+                .with("fMaximum", -1111.0)
-@@ -320,0 +351,1 @@
-+                .with("fMinimum", -1111.0)
-@@ -323,0 +355,1 @@
-+            if self.dim == 2 {
-@@ -366,0 +399,1 @@
-+    match obj.get(member) {
-@@ -366,0 +400,1 @@
-+        Some(Value::Object(a)) => match a.get("fArray") {
-@@ -375,0 +410,1 @@
-+    if got == cells || (may_be_empty && got == 0) {
-@@ -530,0 +566,1 @@
-+        let n = nbins(&self.0.axes[0]);
-@@ -540,0 +577,1 @@
-+        self.0.axes[0].edges()
-@@ -559,0 +597,1 @@
-+        &self.0.axes[1]
-@@ -563,0 +602,1 @@
-+        &mut self.0.axes[1]
-@@ -569,0 +609,1 @@
-+        self.0.in_range(&self.0.values)
-@@ -604,0 +645,1 @@
-+        &self.0.axes[1]
-@@ -608,0 +650,1 @@
-+        &mut self.0.axes[1]
-@@ -612,0 +655,1 @@
-+        &self.0.axes[2]
-@@ -616,0 +660,1 @@
-+        &mut self.0.axes[2]
-@@ -622,0 +667,1 @@
-+        self.0.in_range(&self.0.values)
-diff --git a/crates/rhizoid-io/src/objects/mod.rs b/crates/rhizoid-io/src/objects/mod.rs
---- a/crates/rhizoid-io/src/objects/mod.rs
-+++ b/crates/rhizoid-io/src/objects/mod.rs
-@@ -54,0 +55,1 @@
-+    if obj.class() == class {
-diff --git a/crates/rhizoid-io/src/objects/named.rs b/crates/rhizoid-io/src/objects/named.rs
---- a/crates/rhizoid-io/src/objects/named.rs
-+++ b/crates/rhizoid-io/src/objects/named.rs
-@@ -23,0 +24,1 @@
-+        &self.name
-@@ -27,0 +29,1 @@
-+        &self.title
-@@ -36,0 +39,1 @@
-+        super::expect_class(obj, Self::CLASS_NAME)?;
-@@ -42,0 +46,1 @@
-+        DynObject::new(Self::CLASS_NAME)
-diff --git a/crates/rhizoid-io/src/objects/object.rs b/crates/rhizoid-io/src/objects/object.rs
---- a/crates/rhizoid-io/src/objects/object.rs
-+++ b/crates/rhizoid-io/src/objects/object.rs
-@@ -31,0 +32,1 @@
-+        super::expect_class(obj, Self::CLASS_NAME)?;
-@@ -40,0 +42,1 @@
-+        DynObject::new(Self::CLASS_NAME)
-diff --git a/crates/rhizoid-io/src/objects/profile.rs b/crates/rhizoid-io/src/objects/profile.rs
---- a/crates/rhizoid-io/src/objects/profile.rs
-+++ b/crates/rhizoid-io/src/objects/profile.rs
-@@ -33,0 +34,1 @@
-+        match v {
-@@ -42,0 +44,1 @@
-+        match self {
-@@ -52,0 +55,1 @@
-+        match self {
-@@ -83,0 +87,1 @@
-+        let [min, max, sum, sum2] = MEMBERS[dim - 1];
-@@ -102,0 +107,1 @@
-+        let [min, max, sum, sum2] = MEMBERS[dim - 1];
-@@ -266,0 +272,1 @@
-+        &self.0.axes[1]
-@@ -272,0 +279,1 @@
-+        &self.0.axes[1]
-@@ -276,0 +284,1 @@
-+        &self.0.axes[2]
-diff --git a/crates/rhizoid-io/src/objects/string.rs b/crates/rhizoid-io/src/objects/string.rs
---- a/crates/rhizoid-io/src/objects/string.rs
-+++ b/crates/rhizoid-io/src/objects/string.rs
-@@ -19,0 +20,1 @@
-+        &self.0
-@@ -23,0 +25,1 @@
-+        self.0
-@@ -32,0 +35,1 @@
-+        super::expect_class(obj, Self::CLASS_NAME)?;
-@@ -38,0 +42,1 @@
-+        DynObject::new(Self::CLASS_NAME).with("fString", self.0.as_str())
-@@ -43,0 +48,1 @@
-+        f.write_str(&self.0)
-@@ -48,0 +54,1 @@
-+        Self::new(s)
-@@ -53,0 +60,1 @@
-+        Self(s)
+@@ -678,0 +679,1 @@
++            .get(((iz + 1) * (ny + 2) + iy + 1) * (nx + 2) + ix + 1)
+diff --git a/crates/rhizoid-io/src/other_files.rs b/crates/rhizoid-io/src/other_files.rs
+--- a/crates/rhizoid-io/src/other_files.rs
++++ b/crates/rhizoid-io/src/other_files.rs
+@@ -119,0 +120,1 @@
++                _ if !d.is_absolute() => format!("`{}`, which is not a directory", d.display()),
+@@ -270,0 +272,1 @@
++    if as_path.has_root() || as_path.is_absolute() {
+diff --git a/crates/rhizoid-io/src/read/chain.rs b/crates/rhizoid-io/src/read/chain.rs
+--- a/crates/rhizoid-io/src/read/chain.rs
++++ b/crates/rhizoid-io/src/read/chain.rs
+@@ -431,0 +432,1 @@
++                        && matches!(
+@@ -484,0 +486,1 @@
++            if !core::mem::replace(&mut self.checked, true) && self.part == self.chain.num_parts() {
+@@ -492,0 +495,1 @@
++        self.part += 1;
+@@ -823,0 +827,1 @@
++        &self.names
+diff --git a/crates/rhizoid-io/src/read/mod.rs b/crates/rhizoid-io/src/read/mod.rs
+--- a/crates/rhizoid-io/src/read/mod.rs
++++ b/crates/rhizoid-io/src/read/mod.rs
+@@ -92,0 +93,1 @@
++        Self {
+@@ -107,0 +109,1 @@
++                (r.start < r.end).then_some((r.start, r.end))
+@@ -130,0 +133,1 @@
++        v.retain(|(a, b)| a < b);
+@@ -170,0 +174,1 @@
++            if lo < hi {
+@@ -172,0 +177,1 @@
++            if a1 < b1 { i += 1 } else { j += 1 }
+@@ -191,0 +197,1 @@
++                if lo < hi {
+@@ -191,0 +198,1 @@
++                    let end = if b == u64::MAX && hi == r1 && r1 == u64::MAX {
+@@ -298,0 +306,1 @@
++        Self::all()
+@@ -326,0 +335,1 @@
++        Self { names: None }
+@@ -601,0 +611,1 @@
++            FieldType::Any => Self::Values,
+@@ -801,0 +812,1 @@
++                    Err(e) if e.kind() == ErrorKind::NotFound && is_pattern(name) => {
+@@ -886,0 +898,1 @@
++        &self.absent
+@@ -990,0 +1003,1 @@
++            let start = r.start + skip.min(r.end - r.start);
+@@ -993,0 +1007,1 @@
++            if start < end {
+@@ -1000,0 +1015,1 @@
++                if runs.last().is_some_and(|r| r.end > covered) {
+@@ -1008,0 +1024,1 @@
++                                (a < b).then_some(a..b)
+@@ -1212,0 +1229,1 @@
++        self.plan.size_hint()
+diff --git a/crates/rhizoid-io/src/references.rs b/crates/rhizoid-io/src/references.rs
+--- a/crates/rhizoid-io/src/references.rs
++++ b/crates/rhizoid-io/src/references.rs
+@@ -166,0 +167,1 @@
++                (None, Unattributed::Process { of, .. }) if referenced => of(uid & ID),
+@@ -195,0 +197,1 @@
++            if b.class() != "TObject" {
+@@ -240,0 +243,1 @@
++                if k.cycle() > last.1 {
 diff --git a/crates/rhizoid-io/src/streamer/decode.rs b/crates/rhizoid-io/src/streamer/decode.rs
 --- a/crates/rhizoid-io/src/streamer/decode.rs
 +++ b/crates/rhizoid-io/src/streamer/decode.rs
-@@ -157,0 +158,1 @@
-+    Some(match class {
-@@ -157,0 +159,1 @@
-+        "TArrayC" => Scalar::I8,
-@@ -157,0 +160,1 @@
-+        "TArrayS" => Scalar::I16,
-@@ -157,0 +161,1 @@
-+        "TArrayI" => Scalar::I32,
-@@ -157,0 +162,1 @@
-+        "TArrayL" | "TArrayL64" => Scalar::I64,
-@@ -157,0 +163,1 @@
-+        "TArrayF" => Scalar::F32,
-@@ -157,0 +164,1 @@
-+        "TArrayD" => Scalar::F64,
-@@ -162,0 +170,1 @@
-+    NOT_IMPLEMENTED.contains(&class)
-@@ -523,0 +532,1 @@
-+        self.diagnostics
-@@ -826,0 +836,1 @@
+@@ -410,0 +411,1 @@
++        self.kept_layout
+@@ -930,0 +932,1 @@
++        if info.is_none() && class.starts_with("pair<") {
+@@ -1149,0 +1152,1 @@
++                Err(e) if e.kind() == ErrorKind::Unsupported && h.end.is_some() => {
+@@ -1567,0 +1571,1 @@
++            CppType::Template(_) if t.is_collection() => self.value_of(r, &t, false),
+@@ -1787,0 +1792,1 @@
++        self.kept_layout |= other_layout;
+@@ -1803,0 +1809,1 @@
 +        self.depth -= 1;
-@@ -1445,0 +1456,1 @@
+@@ -1838,0 +1845,1 @@
 +            ElementKind::StdString if matches!(el.type_code(), 300 | 500) => {
-@@ -2599,0 +2611,1 @@
-+    Ok(match s {
-@@ -2599,0 +2612,1 @@
-+        Scalar::Bool => Value::Bool(r.read_u8()? != 0),
+@@ -2860,0 +2868,1 @@
++        self.items().is_some() || matches!(self, Self::Template(t) if t.is_map())
+@@ -2941,0 +2950,1 @@
++    tarray_scalar(class).is_some() || is_not_implemented(class) || OWN_STREAMERS.contains(&class)
+@@ -2977,0 +2987,1 @@
++        ) && self.parts.len() >= 2
 diff --git a/crates/rhizoid-io/src/streamer/encode.rs b/crates/rhizoid-io/src/streamer/encode.rs
 --- a/crates/rhizoid-io/src/streamer/encode.rs
 +++ b/crates/rhizoid-io/src/streamer/encode.rs
-@@ -45,0 +46,1 @@
-+    class.starts_with("TLeaf") || class == "TBranchElement"
-@@ -99,0 +101,1 @@
-+        &mut self.tags
-@@ -139,0 +142,1 @@
-+        if !self.used.iter().any(|c| c == class) {
-@@ -175,0 +179,1 @@
-+        let at = ptr::from_ref(obj).addr();
-@@ -178,0 +183,1 @@
-+                Value::Object(o) => self.mark_consumed(o),
-@@ -178,0 +184,1 @@
-+                Value::List(items) => {
-@@ -200,0 +207,1 @@
-+                Value::Object(o) => self.check_consumed(o)?,
-@@ -200,0 +208,1 @@
-+                Value::List(items) => {
-@@ -225,0 +234,1 @@
-+        if self.source.is_none() {
-@@ -285,0 +295,1 @@
-+            (version > 0).then(|| s.get(class, version)).flatten()
-@@ -476,0 +487,1 @@
-+                if n == 0 {
-@@ -505,0 +517,1 @@
-+            ElementKind::StdString if matches!(el.type_code(), 300 | 500) => {
-@@ -956,0 +969,1 @@
-+                    .and_then(|v| v.iter().find(|(_, s)| s == &**o))
-@@ -998,0 +1012,1 @@
-+            Some(Value::Opaque { class, bytes }) if class.starts_with(REFERENCE) => {
-@@ -1069,0 +1084,1 @@
-+            "TList" | "THashList" | "TObjArray" => {
-@@ -1081,0 +1097,1 @@
-+        let is_array = class == "TObjArray";
-@@ -1082,0 +1099,1 @@
-+        match obj.bases().iter().find(|b| b.class() == "TObject") {
-@@ -1119,0 +1137,1 @@
-+            if !is_array {
-@@ -1184,0 +1203,1 @@
-+    x as f32
-@@ -1221,0 +1241,1 @@
-+    match packing {
-@@ -1224,0 +1245,1 @@
-+            w.write_u32((0.5 + factor * (clamped - min)) as u32);
-@@ -1228,0 +1250,1 @@
-+            let exp = ((bits << 1) >> 24) & 0xff;
-@@ -1228,0 +1251,1 @@
-+            let mut man = ((1 << (nbits + 1)) - 1) & (bits >> (23 - nbits - 1));
-@@ -1228,0 +1252,1 @@
-+            man += 1;
-@@ -1228,0 +1253,1 @@
-+            man >>= 1;
-@@ -1228,0 +1254,1 @@
-+            if man & (1 << nbits) != 0 {
-@@ -1228,0 +1255,1 @@
-+                man = (1 << nbits) - 1;
-@@ -1229,0 +1257,1 @@
-+            if single < 0.0 {
-@@ -1229,0 +1258,1 @@
-+                man |= 1 << (nbits + 1);
+@@ -386,0 +387,1 @@
++            i.class_name() == class
+@@ -386,0 +388,1 @@
++                && i.class_version() == info.class_version()
+@@ -1002,0 +1005,1 @@
++                if at == KEY_OBJECT_TAG {
+@@ -1155,0 +1159,1 @@
++    let start = begin_object(w, STL_VERSION | MEMBER_WISE);
+@@ -1293,0 +1298,1 @@
++        (Scalar::F64, Scalars::F64(v)) => v.iter().for_each(|&x| w.write_f64(x)),
+@@ -1293,0 +1299,1 @@
++        (Scalar::F32, Scalars::F32(v)) => v.iter().for_each(|&x| w.write_f32(x)),
+@@ -1293,0 +1300,1 @@
++        (Scalar::I32, Scalars::I32(v)) => v.iter().for_each(|&x| w.write_i32(x)),
 diff --git a/crates/rhizoid-io/src/streamer/frame.rs b/crates/rhizoid-io/src/streamer/frame.rs
 --- a/crates/rhizoid-io/src/streamer/frame.rs
 +++ b/crates/rhizoid-io/src/streamer/frame.rs
-@@ -50,0 +51,1 @@
-+    let end = if word & BYTE_COUNT_MASK == 0 {
-@@ -53,0 +55,1 @@
-+        let count = usize::try_from(word & !BYTE_COUNT_MASK)
-@@ -97,0 +100,1 @@
-+    let Some(end) = end else { return Ok(()) };
-@@ -98,0 +102,1 @@
-+    if at == end {
-@@ -150,0 +155,1 @@
-+    let (tag, tag_key, end) = if word & BYTE_COUNT_MASK == 0 || word == NEW_CLASS_TAG {
-@@ -153,0 +159,1 @@
-+        let count = usize::try_from(word & !BYTE_COUNT_MASK)
-@@ -166,0 +173,1 @@
-+    if tag & CLASS_MASK == 0 {
-@@ -166,0 +174,1 @@
-+        return Ok(if tag == 0 { Tag::Null } else { Tag::Ref(tag) });
-@@ -170,0 +179,1 @@
-+        let at = tag & !CLASS_MASK;
-@@ -209,0 +219,1 @@
-+        self
-@@ -238,0 +249,1 @@
-+    let start = w.len();
-@@ -264,0 +276,1 @@
-+    w.write_i16(1);
-@@ -265,0 +278,1 @@
-+    w.write_u32(bits & !IS_REFERENCED);
+@@ -48,0 +49,1 @@
++    let bare = r.remaining() < 4 && r.clone().read_u8().is_ok_and(|b| b & 0x40 == 0);
 diff --git a/crates/rhizoid-io/src/streamer/info.rs b/crates/rhizoid-io/src/streamer/info.rs
 --- a/crates/rhizoid-io/src/streamer/info.rs
 +++ b/crates/rhizoid-io/src/streamer/info.rs
-@@ -51,0 +52,1 @@
-+        Some(match code {
-@@ -51,0 +53,1 @@
-+            1 => Self::I8,
-@@ -51,0 +54,1 @@
-+            2 => Self::I16,
-@@ -51,0 +55,1 @@
-+            3 | 6 => Self::I32,
-@@ -51,0 +56,1 @@
-+            4 | 16 => Self::I64,
-@@ -51,0 +57,1 @@
-+            5 => Self::F32,
-@@ -51,0 +58,1 @@
-+            8 => Self::F64,
-@@ -51,0 +59,1 @@
-+            9 => Self::Double32(Packing::from_title(title, false)),
-@@ -51,0 +60,1 @@
-+            11 => Self::U8,
-@@ -51,0 +61,1 @@
-+            12 => Self::U16,
-@@ -51,0 +62,1 @@
-+            13 | 15 => Self::U32,
-@@ -51,0 +63,1 @@
-+            14 | 17 => Self::U64,
-@@ -51,0 +64,1 @@
-+            18 => Self::Bool,
-@@ -51,0 +65,1 @@
-+            19 => Self::Float16(Packing::from_title(title, true)),
-@@ -57,0 +72,1 @@
-+        Some(match name {
-@@ -57,0 +73,1 @@
-+            "bool" | "Bool_t" => Self::Bool,
-@@ -57,0 +74,1 @@
-+            "char" | "Char_t" | "signed char" | "int8_t" => Self::I8,
-@@ -57,0 +75,1 @@
-+            "unsigned char" | "UChar_t" | "uint8_t" => Self::U8,
-@@ -57,0 +76,1 @@
-+            "short" | "Short_t" | "int16_t" => Self::I16,
-@@ -57,0 +77,1 @@
-+            "unsigned short" | "UShort_t" | "uint16_t" => Self::U16,
-@@ -57,0 +78,1 @@
-+            "int" | "Int_t" | "int32_t" => Self::I32,
-@@ -57,0 +79,1 @@
-+            "unsigned int" | "unsigned" | "UInt_t" | "uint32_t" => Self::U32,
-@@ -57,0 +80,1 @@
-+            "long" | "Long_t" | "long long" | "Long64_t" | "int64_t" => Self::I64,
-@@ -57,0 +81,1 @@
-+            "unsigned long" | "ULong_t" | "unsigned long long" | "ULong64_t" | "uint64_t" => {
-@@ -59,0 +84,1 @@
-+            "float" | "Float_t" => Self::F32,
-@@ -59,0 +85,1 @@
-+            "double" | "Double_t" => Self::F64,
-@@ -59,0 +86,1 @@
-+            "Double32_t" => Self::Double32(Packing::None),
-@@ -59,0 +87,1 @@
-+            "Float16_t" => Self::Float16(Packing::Bits(12)),
-@@ -65,0 +94,1 @@
-+        match self {
-@@ -100,0 +130,1 @@
-+        let default = if float16 { Self::Bits(12) } else { Self::None };
-@@ -103,0 +134,1 @@
-+        let bigint = if bits < 32 {
-@@ -103,0 +135,1 @@
-+            f64::from(1_u32 << bits)
-@@ -106,0 +139,1 @@
-+        if min < max {
-@@ -109,0 +143,1 @@
-+                factor: bigint / (max - min),
-@@ -110,0 +145,1 @@
-+        } else if bits < 15 {
-@@ -119,0 +155,1 @@
-+        let left = s.find('[')?;
-@@ -119,0 +156,1 @@
-+        let rest = s.get(left + 1..)?;
-@@ -123,0 +161,1 @@
-+    if !inner.contains(',') {
-@@ -126,0 +165,1 @@
-+        if !inner.contains(',') {
-@@ -146,0 +186,1 @@
-+    let s: String = s
-@@ -147,0 +188,1 @@
-+        .filter(|c| !c.is_whitespace())
-@@ -152,0 +194,1 @@
-+    let (before, after) = (s.get(..at)?, s.get(at + 2..)?);
-@@ -152,0 +195,1 @@
-+    let sign = if before.starts_with('-') { -1.0 } else { 1.0 };
-@@ -158,0 +202,1 @@
-+        None if after.is_empty() => 1.0,
-@@ -160,0 +205,1 @@
-+    Some(sign * factor * core::f64::consts::PI / divisor)
-@@ -268,0 +314,1 @@
-+        match self {
-@@ -284,0 +331,1 @@
-+        Self::ALL.into_iter().find(|c| c.name() == name)
-@@ -315,0 +363,1 @@
-+        let s = begin_object(w, self.version);
-@@ -388,0 +437,1 @@
-+        &self.named.name
-@@ -392,0 +442,1 @@
-+        &self.named.title
-@@ -396,0 +447,1 @@
-+        &self.type_name
-@@ -413,0 +465,1 @@
-+        if self.type_code == 11 && matches!(self.type_name.as_str(), "Bool_t" | "bool") {
-@@ -421,0 +474,1 @@
-+        &self.kind
-@@ -427,0 +481,1 @@
-+        match self.class {
-@@ -427,0 +482,1 @@
-+            ElementClass::Base => true,
-@@ -427,0 +483,1 @@
-+            ElementClass::Stl => {
-@@ -428,0 +485,1 @@
-+                self.named.name == self.type_name || self.named.name == short
-@@ -451,0 +509,1 @@
-+            || [
-@@ -469,0 +528,1 @@
-+        self.type_name.trim_end_matches('*').trim()
-@@ -581,0 +641,1 @@
-+            ElementClass::Base => ElementKind::Base {
-@@ -583,0 +644,1 @@
-+            ElementClass::StlString => ElementKind::StdString,
-@@ -586,0 +648,1 @@
-+                    _ if t == "string" || self.type_code == 365 => ElementKind::StdString,
-@@ -586,0 +649,1 @@
-+                    (Some(l), Some(r)) if l < r => ElementKind::Stl {
-@@ -602,0 +666,1 @@
-+                        (Some(scalar), Ok(len)) if len > 1 => {
-@@ -608,0 +673,1 @@
-+                        Scalar::from_code(c - 20, title),
-@@ -610,0 +676,1 @@
-+                        (Some(scalar), Ok(len)) => ElementKind::FixedArray { scalar, len },
-@@ -612,0 +679,1 @@
-+                    c @ 41..=59 => match Scalar::from_code(c - 40, title) {
-@@ -612,0 +680,1 @@
-+                        Some(scalar) if !self.count_name.is_empty() => ElementKind::VarArray {
-@@ -642,0 +711,1 @@
-+        let has_element_header = !matches!(class, ElementClass::StlString);
-@@ -657,0 +727,1 @@
-+        if eh.version == 1 {
-@@ -698,0 +769,1 @@
-+            ElementClass::Base if outer.version > 2 => e.base_version = r.read_i32()?,
-@@ -698,0 +770,1 @@
-+            ElementClass::BasicPointer | ElementClass::Loop => {
-@@ -702,0 +775,1 @@
-+            ElementClass::Stl | ElementClass::StlString => {
-@@ -726,0 +800,1 @@
-+        let outer = begin_object(w, self.version);
-@@ -727,0 +802,1 @@
-+            (self.class == ElementClass::StlString).then(|| begin_object(w, self.stl_version));
-@@ -733,0 +809,1 @@
-+        if self.element_version == 1 {
-@@ -741,0 +818,1 @@
-+            ElementClass::Base if self.version > 2 => w.write_i32(self.base_version),
-@@ -741,0 +819,1 @@
-+            ElementClass::BasicPointer | ElementClass::Loop => {
-@@ -745,0 +824,1 @@
-+            ElementClass::Stl | ElementClass::StlString => {
-@@ -768,0 +848,1 @@
-+        Self {
-@@ -796,0 +877,1 @@
-+        self.classify();
-@@ -801,0 +883,1 @@
-+        match s {
-@@ -830,0 +913,1 @@
-+        let code = match class {
-@@ -830,0 +914,1 @@
-+            "TObject" => 66,
-@@ -830,0 +915,1 @@
-+            "TNamed" => 67,
-@@ -840,0 +926,1 @@
-+        let (code, size, type_name) = Self::scalar_info(s);
-@@ -845,0 +932,1 @@
-+        Self::blank(ElementClass::BasicType, 2, name, 6, 4, "int").done()
-@@ -849,0 +937,1 @@
-+        let (code, size, type_name) = Self::scalar_info(s);
-@@ -853,0 +942,1 @@
-+            code + 20,
-@@ -870,0 +960,1 @@
-+        let (code, size, type_name) = Self::scalar_info(s);
-@@ -874,0 +965,1 @@
-+            code + 40,
-@@ -886,0 +978,1 @@
-+        Self::blank(ElementClass::String, 2, name, 65, 24, "TString").done()
-@@ -890,0 +983,1 @@
-+        let mut e = Self::blank(ElementClass::StlString, 2, name, 500, 32, "string");
-@@ -917,0 +1011,1 @@
-+        let (kind, code) = if tobject {
-@@ -1006,0 +1101,1 @@
-+        self.size
-@@ -1081,0 +1177,1 @@
-+    let start = title.find(|c: char| c != '*' && !c.is_whitespace())?;
-@@ -1246,0 +1343,1 @@
-+        &self.named.name
-@@ -1250,0 +1348,1 @@
-+        self.class_version
-@@ -1254,0 +1353,1 @@
-+        self.checksum
-@@ -1258,0 +1358,1 @@
-+        self.version
-@@ -1262,0 +1363,1 @@
-+        &self.elements
-@@ -1377,0 +1479,1 @@
-+            s.bytes().fold(id, |id, b| {
-@@ -1395,0 +1498,1 @@
-+        if !is_collection {
-@@ -1405,0 +1509,1 @@
-+        for el in self.elements.iter().filter(|e| !e.is_base()) {
-@@ -1442,0 +1547,1 @@
-+        let header = read_header(r)?;
-@@ -1448,0 +1554,1 @@
-+            Tag::Object { class, end, .. } if class == "TObjArray" => {
-@@ -1449,0 +1556,1 @@
-+                if array.version > 2 {
-@@ -1451,0 +1559,1 @@
-+                if array.version > 1 {
-@@ -1520,0 +1629,1 @@
-+        writeln!(
-@@ -1532,0 +1642,1 @@
-+            if !e.title().is_empty() {
-@@ -1556,0 +1667,1 @@
-+            Tag::Object { class, end, .. } if class == "TStreamerInfo" => {
-@@ -1675,0 +1787,1 @@
-+    if count & 0x4000_0000 == 0 {
-@@ -1968,0 +2081,1 @@
-+            .find(|info| info.class_version == version)
-@@ -2099,0 +2213,1 @@
-+        self.infos.iter()
+@@ -693,0 +694,1 @@
++                    501 if self.array_length <= 1 && !self.count_name.is_empty() => {
+@@ -1171,0 +1173,1 @@
++                .find(|old| old.class == ElementClass::Base && old.name() == el.name());
+@@ -1423,0 +1426,1 @@
++                    (Kind::ObjectPointer, kind) => a.kind == *kind && same_type(),
+@@ -1453,0 +1457,1 @@
++        let has_base = |name: &str| ours().any(|a| a.is_base() && a.name() == name);
+@@ -1455,0 +1460,1 @@
++            .filter(|b| b.is_base() && !has_base(b.name()))
+@@ -2121,0 +2127,1 @@
++        self.describes(name) || super::builtin().describes(name)
+diff --git a/crates/rhizoid-io/src/streamer/known.rs b/crates/rhizoid-io/src/streamer/known.rs
+--- a/crates/rhizoid-io/src/streamer/known.rs
++++ b/crates/rhizoid-io/src/streamer/known.rs
+@@ -790,0 +791,1 @@
++    let n = if filled > 0 {
+@@ -848,0 +850,1 @@
++        let per_row = size_of::<Value>() + size_of::<DynObject>() + members;
 diff --git a/crates/rhizoid-io/src/streamer/mod.rs b/crates/rhizoid-io/src/streamer/mod.rs
 --- a/crates/rhizoid-io/src/streamer/mod.rs
 +++ b/crates/rhizoid-io/src/streamer/mod.rs
-@@ -137,0 +138,1 @@
-+        Ok(obj.clone())
-@@ -149,0 +151,1 @@
-+        self.clone()
-@@ -180,0 +183,1 @@
-+    static SET: OnceLock<StreamerSet> = OnceLock::new();
-@@ -198,0 +202,1 @@
-+        if out.iter().any(|i| i.class_name() == class) {
-diff --git a/crates/rhizoid-io/src/streamer/value.rs b/crates/rhizoid-io/src/streamer/value.rs
---- a/crates/rhizoid-io/src/streamer/value.rs
-+++ b/crates/rhizoid-io/src/streamer/value.rs
-@@ -87,0 +88,1 @@
-+        true
-@@ -271,0 +273,1 @@
-+        &self.class
-@@ -275,0 +278,1 @@
-+        self.version
-@@ -279,0 +283,1 @@
-+        &self.bases
-@@ -338,0 +343,1 @@
-+        self.set(name, value);
-@@ -344,0 +350,1 @@
-+        self.bases.push(base);
-@@ -348,0 +355,1 @@
-+        self.bases.push(base);
-@@ -368,0 +376,1 @@
-+        self.members.push((name.into(), value));
-@@ -384,0 +393,1 @@
-+        &self.members
-@@ -478,0 +488,1 @@
-+        for_each_array!(self, v => v.len())
-@@ -482,0 +493,1 @@
-+        self.len() == 0
-@@ -491,0 +503,1 @@
-+        Some(match self {
-@@ -507,0 +520,1 @@
-+        Some(match self {
-@@ -536,0 +550,1 @@
-+        (0..self.len()).filter_map(|i| self.get_f64(i)).collect()
-@@ -540,0 +555,1 @@
-+        match self {
-@@ -636,0 +652,1 @@
-+        Some(match *self {
-@@ -636,0 +653,1 @@
-+            Self::Bool(v) => f64::from(u8::from(v)),
-@@ -636,0 +654,1 @@
-+            Self::I8(v) => f64::from(v),
-@@ -636,0 +655,1 @@
-+            Self::U8(v) => f64::from(v),
-@@ -636,0 +656,1 @@
-+            Self::I16(v) => f64::from(v),
-@@ -636,0 +657,1 @@
-+            Self::U16(v) => f64::from(v),
-@@ -636,0 +658,1 @@
-+            Self::I32(v) => f64::from(v),
-@@ -636,0 +659,1 @@
-+            Self::U32(v) => f64::from(v),
-@@ -636,0 +660,1 @@
-+            Self::I64(v) => v as f64,
-@@ -636,0 +661,1 @@
-+            Self::U64(v) => v as f64,
-@@ -636,0 +662,1 @@
-+            Self::F32(v) => f64::from(v),
-@@ -636,0 +663,1 @@
-+            Self::F64(v) => v,
-@@ -643,0 +671,1 @@
-+        Some(match *self {
-@@ -643,0 +672,1 @@
-+            Self::Bool(v) => i64::from(v),
-@@ -643,0 +673,1 @@
-+            Self::I8(v) => i64::from(v),
-@@ -643,0 +674,1 @@
-+            Self::U8(v) => i64::from(v),
-@@ -643,0 +675,1 @@
-+            Self::I16(v) => i64::from(v),
-@@ -643,0 +676,1 @@
-+            Self::U16(v) => i64::from(v),
-@@ -643,0 +677,1 @@
-+            Self::I32(v) => i64::from(v),
-@@ -643,0 +678,1 @@
-+            Self::U32(v) => i64::from(v),
-@@ -643,0 +679,1 @@
-+            Self::I64(v) => v,
-@@ -643,0 +680,1 @@
-+            Self::U64(v) => i64::try_from(v).ok()?,
-@@ -649,0 +687,1 @@
-+        match self {
-@@ -649,0 +688,1 @@
-+            Self::String(s) => Some(s),
-@@ -655,0 +695,1 @@
-+        match self {
-@@ -655,0 +696,1 @@
-+            Self::Array(a) => Some(a),
-@@ -661,0 +703,1 @@
-+        match self {
-@@ -661,0 +704,1 @@
-+            Self::List(l) => Some(l),
-@@ -668,0 +712,1 @@
-+        match self {
-@@ -668,0 +713,1 @@
-+            Self::Object(o) => Some(o),
-@@ -682,0 +728,1 @@
-+        matches!(self, Self::Null)
-@@ -714,0 +761,1 @@
-+        Self::String(v)
-@@ -719,0 +767,1 @@
-+        Self::String(v.to_owned())
-@@ -724,0 +773,1 @@
-+        Self::Array(v)
-@@ -729,0 +779,1 @@
-+        Self::Object(Box::new(v))
-@@ -740,0 +791,1 @@
-+        Self::List(v)
-@@ -745,0 +797,1 @@
-+        v.map_or(Self::Null, Into::into)
-@@ -751,0 +804,1 @@
-+        v.as_f64().ok_or_else(|| v.mismatch("a number"))
-@@ -757,0 +811,1 @@
-+        v.as_i64().ok_or_else(|| v.mismatch("an integer"))
-@@ -777,0 +832,1 @@
-+        match v {
-@@ -777,0 +833,1 @@
-+            Value::Bool(b) => Ok(*b),
-@@ -779,0 +836,1 @@
-+                .map(|i| i != 0)
-@@ -787,0 +845,1 @@
-+        v.as_str()
-@@ -795,0 +854,1 @@
-+        match v {
-@@ -795,0 +855,1 @@
-+            Value::Array(a) => Ok(a.to_f64_vec()),
-@@ -795,0 +856,1 @@
-+            Value::Null => Ok(Vec::new()),
-@@ -820,0 +882,1 @@
-+                    if i > 0 {
-@@ -824,0 +887,1 @@
-+                if a.len() > 8 {
-diff --git a/crates/rhizoid-io/src/tree/basket.rs b/crates/rhizoid-io/src/tree/basket.rs
---- a/crates/rhizoid-io/src/tree/basket.rs
-+++ b/crates/rhizoid-io/src/tree/basket.rs
-@@ -87,0 +88,1 @@
-+                *o.get(i).ok_or_else(out_of_range)?..*o.get(i + 1).ok_or_else(out_of_range)?
-@@ -105,0 +107,1 @@
-+    Error::malformed("entry outside its basket")
+@@ -207,0 +208,1 @@
++            written.iter().filter(|i| i.class_name() == class).collect();
+diff --git a/crates/rhizoid-io/src/streamer/stack.rs b/crates/rhizoid-io/src/streamer/stack.rs
+--- a/crates/rhizoid-io/src/streamer/stack.rs
++++ b/crates/rhizoid-io/src/streamer/stack.rs
+@@ -336,0 +337,1 @@
++            let first = if self.first == 0 { here } else { self.first };
+@@ -505,0 +507,1 @@
++    f()
+@@ -656,0 +659,1 @@
++        if start.saturating_sub(here) > FIRST + FIRST / 4 {
+diff --git a/crates/rhizoid-io/src/tree/lists.rs b/crates/rhizoid-io/src/tree/lists.rs
+--- a/crates/rhizoid-io/src/tree/lists.rs
++++ b/crates/rhizoid-io/src/tree/lists.rs
+@@ -122,0 +123,1 @@
++            if count != following | BYTE_COUNT || version & MEMBER_WISE != 0 {
+@@ -128,0 +130,1 @@
++                taken += self.items.read(&mut r, 1)?;
+@@ -187,0 +190,1 @@
++        let count = u32::try_from(data.len().saturating_add(2)).unwrap_or(0) | 0x4000_0000;
 diff --git a/crates/rhizoid-io/src/tree/mod.rs b/crates/rhizoid-io/src/tree/mod.rs
 --- a/crates/rhizoid-io/src/tree/mod.rs
 +++ b/crates/rhizoid-io/src/tree/mod.rs
-@@ -661,0 +662,1 @@
-+        &self.name
-@@ -665,0 +667,1 @@
-+        &self.title
-@@ -669,0 +672,1 @@
-+        &self.class
-@@ -674,0 +678,1 @@
-+        self.count.as_deref()
-@@ -678,0 +683,1 @@
-+        self.is_counter
-@@ -681,0 +687,1 @@
-+        let u = self.unsigned;
-@@ -682,0 +689,1 @@
-+            "TLeafO" => Scalar::Bool,
-@@ -682,0 +690,1 @@
-+            "TLeafB" if u => Scalar::U8,
-@@ -682,0 +691,1 @@
-+            "TLeafB" => Scalar::I8,
-@@ -682,0 +692,1 @@
-+            "TLeafS" if u => Scalar::U16,
-@@ -682,0 +693,1 @@
-+            "TLeafS" => Scalar::I16,
-@@ -682,0 +694,1 @@
-+            "TLeafI" if u => Scalar::U32,
-@@ -682,0 +695,1 @@
-+            "TLeafI" => Scalar::I32,
-@@ -682,0 +696,1 @@
-+            "TLeafL" | "TLeafG" if u => Scalar::U64,
-@@ -682,0 +697,1 @@
-+            "TLeafL" | "TLeafG" => Scalar::I64,
-@@ -682,0 +698,1 @@
-+            "TLeafF" => Scalar::F32,
-@@ -682,0 +699,1 @@
-+            "TLeafD" => Scalar::F64,
-@@ -682,0 +700,1 @@
-+            "TLeafF16" => Scalar::Float16(Packing::from_title(&self.title, true)),
-@@ -682,0 +701,1 @@
-+            "TLeafD32" => Scalar::Double32(Packing::from_title(&self.title, false)),
-@@ -773,0 +793,1 @@
-+            let element = if obj.class() == "TBranchElement" {
-@@ -838,0 +859,1 @@
-+            "TBranch" if self.leaves.len() > 1 => self.interpret_leaf_list(),
-@@ -869,0 +891,1 @@
-+        if !self.leaves.first().is_some_and(|l| l.unsigned) {
-@@ -901,0 +924,1 @@
-+        if !self.branches.is_empty() {
-@@ -903,0 +927,1 @@
-+        if e.kind == -1 || e.id < 0 {
-@@ -981,0 +1006,1 @@
-+            (ElementKind::Scalar(_), true) if el.type_code() == 15 => (
-@@ -1177,0 +1203,1 @@
-+        !self.branches.is_empty()
-@@ -1177,0 +1204,1 @@
-+            && self.baskets.is_empty()
-@@ -1177,0 +1205,1 @@
-+            && self
-@@ -1179,0 +1208,1 @@
-+                .is_some_and(|e| !matches!(e.kind, 3 | 4))
-@@ -1182,0 +1212,1 @@
-+        let [leaf] = self.leaves.as_slice() else {
-@@ -1188,0 +1219,1 @@
-+        if leaf.class == "TLeafC" {
-@@ -1195,0 +1227,1 @@
-+        } else if len > 1 {
-@@ -1204,0 +1237,1 @@
-+        &self.name
-@@ -1228,0 +1262,1 @@
-+        &self.title
-@@ -1232,0 +1267,1 @@
-+        &self.class
-@@ -1236,0 +1272,1 @@
-+        &self.leaves
-@@ -1240,0 +1277,1 @@
-+        &self.branches
-@@ -1244,0 +1282,1 @@
-+        self.entries
-@@ -1253,0 +1292,1 @@
-+        self.baskets.len()
-@@ -1257,0 +1297,1 @@
-+        self.tot_bytes
-@@ -1261,0 +1302,1 @@
-+        self.zip_bytes
-@@ -1308,0 +1350,1 @@
-+        let mut out: Vec<&Branch> = if self.interpretation.is_ok() {
-@@ -1346,0 +1389,1 @@
-+        let tree = if obj.class() == "TTree" {
-@@ -1429,0 +1473,1 @@
-+        Self {
-@@ -1477,0 +1522,1 @@
-+        &self.file
-@@ -1580,0 +1626,1 @@
-+        &self.inner.name
-@@ -1584,0 +1631,1 @@
-+        &self.inner.title
-@@ -1588,0 +1636,1 @@
-+        self.inner.entries
-@@ -1597,0 +1646,1 @@
-+        &self.inner.branches
-@@ -1667,0 +1717,1 @@
-+        &self.inner.clusters
-@@ -1671,0 +1722,1 @@
-+        let s = &self.inner.stats;
-@@ -2362,0 +2414,1 @@
-+        let element = scalar.size() * (*inner).max(1);
-@@ -2448,0 +2501,1 @@
-+        let header = if t == "string" && !custom { 6 } else { 0 };
-@@ -2455,0 +2509,1 @@
-+        && let Some(scalar) = Scalar::from_type_name(item)
-@@ -2624,0 +2679,1 @@
-+        if let Some(dst) = slot {
-@@ -2671,0 +2727,1 @@
-+            } if self.bits => push_bits(basket, lo..hi, offsets, values),
-@@ -2762,0 +2819,1 @@
-+    let bytes = basket.entry(e)?;
-@@ -2777,0 +2835,1 @@
-+    let n = entries.len() * len;
-@@ -2780,0 +2839,1 @@
-+        let size = scalar.size() * len;
-@@ -2782,0 +2842,1 @@
-+            .get(entries.start * size..entries.end * size)
-@@ -2784,0 +2845,1 @@
-+    if bytes.len() != n * scalar.size() {
-@@ -2804,0 +2866,1 @@
-+    let element = size * inner;
-@@ -2864,0 +2927,1 @@
-+        if body.len() % element != 0 {
-@@ -2869,0 +2933,1 @@
-+        total += body.len() / size;
-@@ -2872,0 +2937,1 @@
-+    if header == 0 {
-@@ -2895,0 +2961,1 @@
-+        while r.remaining() > 0 {
-@@ -2896,0 +2963,1 @@
-+            if bits & 0x10 != 0 {
-@@ -2899,0 +2967,1 @@
-+            total += 1;
-@@ -3194,0 +3263,1 @@
-+                let n = if reader.read_u8()? == 0 { 0 } else { n };
-@@ -3196,0 +3266,1 @@
-+            if reader.remaining() != 0 {
-@@ -3560,0 +3631,1 @@
-+        while *start < end {
-@@ -3573,0 +3645,1 @@
-+            .filter(|&s| s > 0);
-@@ -3580,0 +3653,1 @@
-+    if start < entries {
-@@ -3580,0 +3654,1 @@
-+        if let Some(size) = u64::try_from(auto_flush).ok().filter(|&s| s > 0) {
-@@ -3594,0 +3669,1 @@
-+            cuts.retain(|&c| c > start && c < entries);
+@@ -150,0 +151,1 @@
++        self.keys.is_empty()
+@@ -171,0 +173,1 @@
++        let version = if r.peek_u32()? & BYTE_COUNT != 0 {
+@@ -178,0 +181,1 @@
++        if base & BYTE_COUNT == 0 {
+@@ -186,0 +190,1 @@
++        let arrays = if version > 1 { 3 } else { 2 };
+@@ -186,0 +191,1 @@
++        if n.checked_mul(8 * arrays)
+@@ -186,0 +192,1 @@
++            .is_none_or(|need| need > r.remaining())
+@@ -192,0 +199,1 @@
++        let keys: Vec<(i64, i64)> = if version > 1 {
+@@ -197,0 +205,1 @@
++                .map(|v| (v >> 31, v & 0x7FFF_FFFF))
+@@ -381,0 +390,1 @@
++                if depth < PRINTED_DEPTH {
+@@ -381,0 +391,1 @@
++                    lines(&b.branches, depth + 1, out);
+@@ -1276,0 +1287,1 @@
++        self.len() == 0
+@@ -2430,0 +2442,1 @@
++            Scalars::I8(v) => walk!(v),
+@@ -2430,0 +2443,1 @@
++            Scalars::U8(v) => walk!(v),
+@@ -2430,0 +2444,1 @@
++            Scalars::I16(v) => walk!(v),
+@@ -2432,0 +2447,1 @@
++            Scalars::U32(v) => walk!(v),
+@@ -2432,0 +2448,1 @@
++            Scalars::I64(v) => walk!(v),
+@@ -2432,0 +2449,1 @@
++            Scalars::U64(v) => walk!(v),
+@@ -2671,0 +2689,1 @@
++            Kind::Values {
+@@ -2677,0 +2696,1 @@
++                reserve_array(a, n.min(e.bytes / scalar.size().max(1)));
+@@ -2683,0 +2703,1 @@
++            } if !self.bits => {
+@@ -2683,0 +2704,1 @@
++                let _ = offsets.try_reserve_exact(e.entries.min(e.bytes / size_of::<usize>()));
+@@ -2683,0 +2705,1 @@
++                let here = basket.entries(lo, hi).map_or(0, <[u8]>::len) / scalar.size().max(1);
+@@ -2683,0 +2706,1 @@
++                let mut n = here.saturating_mul(e.entries) / (hi - lo).max(1);
+@@ -2683,0 +2707,1 @@
++                if hi - lo < e.entries {
+@@ -2684,0 +2709,1 @@
++                    n = n.saturating_add(n / 16);
+@@ -2686,0 +2712,1 @@
++                reserve_array(a, n.min(e.bytes / scalar.size().max(1)));
+@@ -3054,0 +3081,1 @@
++    (per > 0 && varying % per == 0).then(|| varying / per)
+@@ -3574,0 +3602,1 @@
++const MORE_CLUSTERS: usize = 1 << 16;
+@@ -3599,0 +3628,1 @@
++        if end.saturating_sub(*start).div_ceil(size) > left {
 diff --git a/crates/rhizoid-io/src/tree/objects.rs b/crates/rhizoid-io/src/tree/objects.rs
 --- a/crates/rhizoid-io/src/tree/objects.rs
 +++ b/crates/rhizoid-io/src/tree/objects.rs
-@@ -245,0 +246,1 @@
-+                if e.kind == 1 {
-@@ -299,0 +301,1 @@
-+        let n = usize::try_from(runs.iter().map(|r| r.end - r.start).sum::<u64>())
+@@ -27,0 +28,1 @@
++                    u32::try_from(bits | HEAP_BITS).unwrap_or(0)
+@@ -120,0 +122,1 @@
++                Some(ElementKind::FixedArray { len, .. }) if *len > 0 => {
+@@ -133,0 +136,1 @@
++                    (Value::List(own), [a, b]) if own.len() == b - a => items.extend(own),
+@@ -133,0 +137,1 @@
++                    (Value::Null, [a, b]) if a == b => {}
+@@ -322,0 +327,1 @@
++                bases += 1;
+@@ -629,0 +635,1 @@
++                bases += 1;
+@@ -653,0 +660,1 @@
++            let part = build(&class, layouts, members, &inner, len, depth + 1, parts)?;
 diff --git a/crates/rhizoid-io/src/tree/split.rs b/crates/rhizoid-io/src/tree/split.rs
 --- a/crates/rhizoid-io/src/tree/split.rs
 +++ b/crates/rhizoid-io/src/tree/split.rs
-@@ -148,0 +149,1 @@
-+    name.bytes()
-@@ -153,0 +155,1 @@
-+    let code = el.type_code();
-@@ -155,0 +158,1 @@
-+        ElementKind::Scalar(s) if !matches!(code, 6 | 15) => {
-@@ -157,0 +161,1 @@
-+        ElementKind::FixedArray { scalar, len } => (
-@@ -161,0 +166,1 @@
-+        ElementKind::VarArray { scalar, .. } => (size_of_scalar(*scalar), is_unsigned(*scalar), -1),
-@@ -166,0 +172,1 @@
-+    i32::try_from(s.size()).unwrap_or(0)
-@@ -169,0 +176,1 @@
-+    use streamer::Scalar::{U8, U16, U32, U64};
-@@ -200,0 +208,1 @@
-+    match el.kind() {
-@@ -200,0 +209,1 @@
-+        ElementKind::Scalar(s) if el.type_code() != 15 => Some(s.size()),
-@@ -255,0 +265,1 @@
-+        let mut top = Self::container(name.to_owned(), 0, -2, -1, &info, 99);
-@@ -262,0 +273,1 @@
-+            id: -2,
-@@ -262,0 +274,1 @@
-+            kind: -1,
-@@ -320,0 +333,1 @@
-+        let mut top = Self::container(name.to_owned(), 4, -1, -1, &info, 99);
-@@ -335,0 +349,1 @@
+@@ -290,0 +291,1 @@
++        let mut top = Self::blank(name.to_owned(), 0, -1, -1, 99);
+@@ -302,0 +304,1 @@
 +            id: -1,
-@@ -335,0 +350,1 @@
+@@ -302,0 +305,1 @@
 +            kind: -1,
-@@ -352,0 +368,1 @@
-+        &self.name
-@@ -449,0 +466,1 @@
-+        if !matches!(self.fill, Fill::None) {
-@@ -483,0 +501,1 @@
-+        self.children
-@@ -486,0 +505,1 @@
-+                (t + ct, z + cz)
-@@ -490,0 +510,1 @@
-+        match path.split_first() {
-@@ -496,0 +517,1 @@
-+        let l = self.leaf.as_ref()?;
-@@ -524,0 +546,1 @@
-+        if let Some(l) = self.leaf_object(root) {
-@@ -590,0 +613,1 @@
-+        let holds = !matches!(self.fill, Fill::None);
-@@ -914,0 +938,1 @@
-+            ElementKind::Base { .. } => {
-@@ -929,0 +954,1 @@
-+            ElementKind::Object | ElementKind::ObjectAny => {
-@@ -946,0 +972,1 @@
-+                    ElementKind::FixedArray { len, .. } => (
-@@ -950,0 +977,1 @@
-+                    ElementKind::VarArray { count, .. } => (
-@@ -980,0 +1008,1 @@
-+                    if top && simple { 98 } else { 0 },
+@@ -426,0 +430,1 @@
++                if self.entry_offset_len > 0 {
+@@ -464,0 +469,1 @@
++                Fill::Member { element, .. } if self.counted_by.is_none() => {
+@@ -483,0 +489,1 @@
++            cut = self.baskets.len() > before + 1;
+@@ -487,0 +494,1 @@
++            cut |= c.flush(file, (dir, tree), first, count, how)?;
+@@ -763,0 +771,1 @@
++        (ElementKind::Scalar(scalar), Column::Values(values)) if values.scalar() == *scalar => {
+@@ -766,0 +775,1 @@
++            if values.scalar() == *scalar && usize::try_from(*len) == Ok(*n) =>
+@@ -770,0 +780,1 @@
++            if values.scalar() == *scalar =>
+@@ -791,0 +802,1 @@
++                data.push(u8::from(to > from));
+@@ -799,0 +811,1 @@
++                *el.kind() == ElementKind::StdString && matches!(el.type_code(), 300 | 365 | 500);
+@@ -815,0 +828,1 @@
++            if is_whole(column) =>
+@@ -898,0 +912,1 @@
++        FieldType::Map { key, value, .. } => is_streamed(key) && is_streamed(value),
+diff --git a/crates/rhizoid-io/src/tree/stored.rs b/crates/rhizoid-io/src/tree/stored.rs
+--- a/crates/rhizoid-io/src/tree/stored.rs
++++ b/crates/rhizoid-io/src/tree/stored.rs
+@@ -195,0 +196,1 @@
++    if (has_baskets || !holds) && counted.is_none_or(|n| n > entries || n < 0) {
 diff --git a/crates/rhizoid-io/src/tree/write.rs b/crates/rhizoid-io/src/tree/write.rs
 --- a/crates/rhizoid-io/src/tree/write.rs
 +++ b/crates/rhizoid-io/src/tree/write.rs
-@@ -41,0 +42,1 @@
-+const DEFAULT_AUTO_FLUSH: i64 = -30_000_000;
-@@ -183,0 +185,1 @@
-+        self.title = title.into();
-@@ -191,0 +194,1 @@
-+        self.cluster_entries = Some(n.max(1));
-@@ -199,0 +203,1 @@
-+        self.cluster_bytes = bytes.max(1);
-@@ -885,0 +890,1 @@
-+            if found != (b.name.as_str(), title.as_str(), class) {
-@@ -1112,0 +1118,1 @@
-+        if !last {
-@@ -1310,0 +1317,1 @@
-+                tot += t;
-@@ -1310,0 +1318,1 @@
-+                zip += z;
-@@ -1314,0 +1323,1 @@
-+            tot += b.tot_bytes;
-@@ -1314,0 +1324,1 @@
-+            zip += b.zip_bytes;
-@@ -1317,0 +1328,1 @@
-+            _ if !self.ranges.is_empty() => self
-@@ -1318,0 +1330,1 @@
-+                .or(Some(self.entries - self.first_new))
-@@ -1323,0 +1336,1 @@
-+            (false, None) => DEFAULT_AUTO_FLUSH,
-@@ -1359,0 +1373,1 @@
-+            .with("fAutoSave", -300_000_000i64)
-@@ -1493,0 +1508,1 @@
-+        Self {
-@@ -1734,0 +1750,1 @@
-+        rows.into_iter().try_for_each(|r| self.fill(r))
+@@ -230,0 +231,1 @@
++        Scalar::Bool => 723_642_738,
+@@ -230,0 +232,1 @@
++        Scalar::I8 => 723_640_794,
+@@ -230,0 +233,1 @@
++        Scalar::U8 => 1_634_559_415,
+@@ -230,0 +234,1 @@
++        Scalar::I16 => 2_170_962_476,
+@@ -230,0 +235,1 @@
++        Scalar::U16 => 608_751_043,
+@@ -230,0 +236,1 @@
++        Scalar::I32 => 302_296_425,
+@@ -230,0 +237,1 @@
++        Scalar::U32 => 4_220_325_614,
+@@ -230,0 +238,1 @@
++        Scalar::I64 => 2_589_173_317,
+@@ -230,0 +239,1 @@
++        Scalar::U64 => 4_042_251_808,
+@@ -230,0 +240,1 @@
++        Scalar::F32 => 2_219_069_760,
+@@ -297,0 +308,1 @@
++        Column::List { items, .. } => is_whole(items),
+@@ -308,0 +320,1 @@
++    counted.copy_from_slice(&(count | BYTE_COUNT).to_be_bytes());
+@@ -332,0 +345,1 @@
++            FieldType::Scalar(_) | FieldType::String => true,
+@@ -332,0 +346,1 @@
++            FieldType::Vec(item) | FieldType::Set { item, .. } => whole(item),
+@@ -338,0 +353,1 @@
++            FieldType::String => Some(2_038_122_176),
+@@ -340,0 +356,1 @@
++                FieldType::String => Some(2_984_708_039),
+@@ -556,0 +573,1 @@
++        Column::Jagged { offsets, values } if inner == 1 => Some((offsets.into(), values)),
+@@ -556,0 +574,1 @@
++        Column::Jagged { offsets, values } => {
+@@ -560,0 +579,1 @@
++            Column::Fixed { len, values } if *len == inner => Some((offsets.into(), values)),
+@@ -602,0 +622,1 @@
++            class::splits_tuples(key) && class::splits_tuples(value)
+@@ -627,0 +648,1 @@
++            FieldType::Array { len, item } if *len > 0 => match **item {
+@@ -637,0 +659,1 @@
++        FieldType::Tuple(_) if class::record(ty).is_none() => {
+@@ -806,0 +829,1 @@
++            match groups.iter_mut().find(|g| g.first() == Some(&first)) {
+@@ -952,0 +976,1 @@
++        !self.groups.is_empty()
+@@ -1038,0 +1063,1 @@
++                    let found = lists.iter().find(|(field, _)| *field == f);
+@@ -1058,0 +1084,1 @@
++                self.cut |= node.flush(file, (self.dir, &self.name), first, count, how)?;
+@@ -1158,0 +1185,1 @@
++                .with("fID", -1i32)
+@@ -1158,0 +1186,1 @@
++                .with("fType", -1i32));
+@@ -1176,0 +1205,1 @@
++            "TLeafO" => (Value::Bool(false), Value::Bool(false)),
+@@ -1177,0 +1207,1 @@
++            _ if is_range => (Value::I32(0), Value::I32(int(b.longest)?)),
+@@ -1258,0 +1289,1 @@
++            .with("fStreamerType", -1i32)
+@@ -1395,0 +1427,1 @@
++            (Layout::Fixed(scalar, n), Column::Fixed { len, values }) if n == len => {
+@@ -1433,0 +1466,1 @@
++            (Layout::Text, _) => Err(wrong("strings")),
+@@ -1433,0 +1467,1 @@
++            (Layout::One(_), _) => Err(wrong("numbers")),
+@@ -1433,0 +1468,1 @@
++            (Layout::Fixed(..), _) => Err(wrong("arrays of a fixed length")),
+@@ -1449,0 +1485,1 @@
++    while enough - short > 1 {
+@@ -1449,0 +1486,1 @@
++        let middle = short + (enough - short) / 2;
+@@ -1724,0 +1762,1 @@
++        self.len() == 0
+diff --git a/crates/rhizoid-io/src/write/columns.rs b/crates/rhizoid-io/src/write/columns.rs
+--- a/crates/rhizoid-io/src/write/columns.rs
++++ b/crates/rhizoid-io/src/write/columns.rs
+@@ -130,0 +131,1 @@
++        (FieldType::Array { len, item }, Column::Array { len: n, items }) => {
+@@ -130,0 +132,1 @@
++            len == n && holds(item, items)
+@@ -140,0 +143,1 @@
++                number(item, values) && offsets.iter().all(|o| o.is_multiple_of(*len))
+@@ -142,0 +146,1 @@
++                values.scalar() == Scalar::Bool && offsets.iter().all(|o| o.is_multiple_of(*len))
+@@ -161,0 +166,1 @@
++                && record
+@@ -163,0 +169,1 @@
++                    .all(|((name, ty), (field, c))| name == field && holds(ty, c))
+@@ -166,0 +173,1 @@
++                && items.iter().zip(alternatives).all(|(ty, c)| holds(ty, c))
+@@ -296,0 +304,1 @@
++        self.len() == 0
+@@ -381,0 +390,1 @@
++        while start < buffered {
+@@ -390,0 +400,1 @@
++            start += n;
 diff --git a/crates/rhizoid-io/src/write/mod.rs b/crates/rhizoid-io/src/write/mod.rs
 --- a/crates/rhizoid-io/src/write/mod.rs
 +++ b/crates/rhizoid-io/src/write/mod.rs
-@@ -210,0 +211,1 @@
-+        self.compression = c;
-@@ -217,0 +219,1 @@
-+        self.reproducible = yes;
-@@ -223,0 +226,1 @@
-+        self.title = title.into();
-@@ -322,0 +326,1 @@
-+        let at = match &self.key {
-@@ -403,0 +408,1 @@
-+    if name.is_empty() || name.contains(['/', ';']) {
-@@ -552,0 +558,1 @@
-+            + crate::core::buffer::string_len(&options.title);
-@@ -639,0 +646,1 @@
-+        let (version, begin, compress) = match &self.update {
-@@ -664,0 +672,1 @@
-+        if self.options.reproducible {
-@@ -671,0 +680,1 @@
-+        let mut at = from;
-@@ -671,0 +681,1 @@
-+        for part in path.split('/').filter(|p| !p.is_empty()) {
-@@ -893,0 +904,1 @@
-+        Ok(self.dirs.len() - 1)
-@@ -925,0 +937,1 @@
-+        let mut parts = Vec::new();
-@@ -947,0 +960,1 @@
-+        let d = &mut self.dirs[dir];
-@@ -950,0 +964,1 @@
-+            .position(|k| k.seek_key == key.seek_key && k.name == key.name)
-@@ -954,0 +969,1 @@
-+                && key.seek_key < u.old_end
-@@ -1121,0 +1137,1 @@
-+        self.update.as_ref().map(|u| &u.reader)
-@@ -1445,0 +1462,1 @@
-+        self.options.compression
-@@ -1467,0 +1485,1 @@
-+        let at = self.end.get() + u64::from(key.key_len);
-@@ -1699,0 +1718,1 @@
-+            && !self.sources.iter().any(|t| Arc::ptr_eq(&s, t))
-@@ -1796,0 +1816,1 @@
-+        if d.keys.is_empty() && d.parent.is_some() {
-@@ -1814,0 +1835,1 @@
-+        if key.seek_pdir != pdir {
-@@ -2031,0 +2053,1 @@
-+        let last = all.len() - 1;
-@@ -2055,0 +2078,1 @@
-+    let mut w = WBuffer::new();
-diff --git a/crates/rhizoid-io/src/write/scope.rs b/crates/rhizoid-io/src/write/scope.rs
---- a/crates/rhizoid-io/src/write/scope.rs
-+++ b/crates/rhizoid-io/src/write/scope.rs
-@@ -129,0 +130,1 @@
-+        self.file
-@@ -288,0 +290,1 @@
-+        let dir = with(self.file, |f| f.mkdir_in(self.dir, path))?;
-@@ -585,0 +588,1 @@
-+        DirWriter {
-@@ -606,0 +610,1 @@
-+        self.root().put(name, object)
-@@ -624,0 +629,1 @@
-+        self.root().mkdir(path)
+@@ -304,0 +305,1 @@
++            let older = (self.keys.iter()).position(|k| same(k) && k.cycle.unsigned_abs() < cycle);
+@@ -440,0 +442,1 @@
++    if f.metadata().map_err(created)?.len() > 0 {
+@@ -924,0 +927,1 @@
++            if k.cycle.unsigned_abs() > newest.cycle.unsigned_abs() {
+@@ -1589,0 +1593,1 @@
++        if !large && self.end.is_large() {
 diff --git a/crates/rhizoid-io/src/write/update.rs b/crates/rhizoid-io/src/write/update.rs
 --- a/crates/rhizoid-io/src/write/update.rs
 +++ b/crates/rhizoid-io/src/write/update.rs
-@@ -75,0 +76,1 @@
-+        self.copy_on_write = yes;
-@@ -83,0 +85,1 @@
-+        self.compression = Some(c);
-@@ -90,0 +93,1 @@
-+        self.reproducible = yes;
-@@ -216,0 +220,1 @@
-+        let _ = self.0.unlock();
-@@ -446,0 +451,1 @@
-+    ReadOptions::default().strictness(Strictness::Strict)
-@@ -531,0 +537,1 @@
-+    let raw = source.read_at(record_at..FileOffset::new(record_at.get() + len))?;
-@@ -828,0 +835,1 @@
-+        if dir.parent.is_none() || dir.new || !dir.dirty {
-@@ -857,0 +865,1 @@
-+        if !file.dirs[d].dirty {
-@@ -863,0 +872,1 @@
-+            .filter(|&c| file.dirs[c].parent == Some(d))
-@@ -867,0 +877,1 @@
-+                && let Some(entry) = file.dirs[d]
-@@ -869,0 +880,1 @@
-+                    .find(|k| k.seek_key == old.seek_key)
-@@ -993,0 +1005,1 @@
-+    moved
-@@ -1002,0 +1015,1 @@
-+    while i < out.len() {
-@@ -1005,0 +1019,1 @@
-+        i += 1;
-@@ -1010,0 +1025,1 @@
-+    if let Some(u) = file.update.as_mut()
-@@ -1010,0 +1026,1 @@
-+        && at.get() != 0
-@@ -1010,0 +1027,1 @@
-+        && nbytes > 0
-@@ -1010,0 +1028,1 @@
-+        && at < u.old_end
-@@ -1041,0 +1060,1 @@
-+            !u.old_infos
-@@ -1042,0 +1062,1 @@
-+                .any(|(n, v)| n == i.class_name() && *v == i.class_version())
-@@ -1137,0 +1158,1 @@
-+    if merged == free {
-diff --git a/crates/rhizoid-io/tests/support/server.rs b/crates/rhizoid-io/tests/support/server.rs
---- a/crates/rhizoid-io/tests/support/server.rs
-+++ b/crates/rhizoid-io/tests/support/server.rs
-@@ -56,0 +57,1 @@
-+    let mut n = counter.load(Ordering::Relaxed);
-@@ -56,0 +58,1 @@
-+    while n > 0 {
-@@ -56,0 +59,1 @@
-+        match counter.compare_exchange(n, n - 1, Ordering::Relaxed, Ordering::Relaxed) {
-@@ -66,0 +70,1 @@
-+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-@@ -68,0 +73,1 @@
-+            multipart: AtomicBool::new(true),
-@@ -68,0 +74,1 @@
-+            etag: Mutex::new("\"v1\"".to_owned()),
-@@ -84,0 +91,1 @@
-+        format!("http://127.0.0.1:{}/{name}", self.port)
-@@ -88,0 +96,1 @@
-+    let spec = v.trim().strip_prefix("bytes=")?;
-@@ -93,0 +102,1 @@
-+                len - 1
-@@ -96,0 +106,1 @@
-+            (a <= b && b < len).then_some((a, b))
-@@ -109,0 +120,1 @@
-+    let mut reader = BufReader::new(stream.try_clone()?);
-@@ -115,0 +127,1 @@
-+        if reader.read_line(&mut line)? == 0 {
-@@ -163,0 +176,1 @@
-+            if method != "HEAD" {
-@@ -167,0 +181,1 @@
-+        if method == "PUT" {
-@@ -198,0 +213,1 @@
-+        if method == "HEAD" {
-@@ -210,0 +226,1 @@
-+        if headers.get("if-match").is_some_and(|m| *m != etag) {
-@@ -216,0 +233,1 @@
-+            Some(r) if !b.ignore_ranges.load(Ordering::Relaxed) => r,
-@@ -225,0 +243,1 @@
-+        if ranges.len() > 1 && refuse != 0 {
-@@ -227,0 +246,1 @@
-+                501 => "501 Not Implemented",
-@@ -227,0 +247,1 @@
-+                416 => "416 Range Not Satisfiable",
-@@ -236,0 +257,1 @@
-+        if ranges.len() > 1 && !b.multipart.load(Ordering::Relaxed) {
-@@ -276,0 +298,1 @@
-+            out.write_all(&body[..body.len() / 2])?;
-@@ -281,0 +304,1 @@
-+            ranges.iter().map(|(a, e)| e - a + 1).sum::<u64>(),
-diff --git a/crates/rhizoid-object-store/src/lib.rs b/crates/rhizoid-object-store/src/lib.rs
---- a/crates/rhizoid-object-store/src/lib.rs
-+++ b/crates/rhizoid-object-store/src/lib.rs
-@@ -217,0 +218,1 @@
-+    let kind = match e {
-@@ -217,0 +219,1 @@
-+        object_store::Error::NotFound { .. } => io::ErrorKind::NotFound,
-@@ -217,0 +220,1 @@
-+        object_store::Error::Precondition { .. } => io::ErrorKind::InvalidData,
-@@ -217,0 +221,1 @@
-+        object_store::Error::NotSupported { .. } => io::ErrorKind::Unsupported,
-@@ -220,0 +225,1 @@
-+        object_store::Error::Precondition { .. } => {
-@@ -247,0 +253,1 @@
-+            if r.start >= r.end {
-@@ -249,0 +256,1 @@
-+            if r.end > len {
-@@ -255,0 +263,1 @@
-+                range: Some(GetRange::Bounded(r.clone())),
-@@ -255,0 +264,1 @@
-+                if_match: e_tag,
-@@ -264,0 +274,1 @@
-+            if u64::try_from(bytes.len()).ok() != Some(r.end - r.start) {
-diff --git a/crates/rhizoid-source/src/lib.rs b/crates/rhizoid-source/src/lib.rs
---- a/crates/rhizoid-source/src/lib.rs
-+++ b/crates/rhizoid-source/src/lib.rs
-@@ -69,0 +70,1 @@
-+        self.0
-@@ -74,0 +76,1 @@
-+        match self.0.checked_add(len) {
-@@ -82,0 +85,1 @@
-+        self.0 > Self::START_BIG_FILE.0
-@@ -87,0 +91,1 @@
-+        write!(f, "{:#x}", self.0)
-@@ -92,0 +97,1 @@
-+        o.0
-@@ -97,0 +103,1 @@
-+    let start = usize::try_from(range.start.get()).map_err(|_| io::ErrorKind::InvalidInput)?;
-@@ -98,0 +105,1 @@
-+    if start > end {
-@@ -124,0 +132,1 @@
-+        Ok(self.len()? == 0)
-@@ -141,0 +150,1 @@
-+        ranges.iter().map(|r| self.read_at(r.clone())).collect()
-@@ -145,0 +155,1 @@
-+    let r = usize_range(range)?;
-@@ -162,0 +173,1 @@
-+        u64::try_from(Bytes::len(self)).map_err(|_| io::ErrorKind::InvalidData.into())
-@@ -164,0 +176,1 @@
-+        let r = usize_range(&range)?;
-@@ -164,0 +177,1 @@
-+        if r.end > Bytes::len(self) {
-@@ -180,0 +194,1 @@
-+        u64::try_from(Vec::len(self)).map_err(|_| io::ErrorKind::InvalidData.into())
-@@ -182,0 +197,1 @@
-+        slice_range(self, &range)
-@@ -187,0 +203,1 @@
-+        Ok(self.metadata()?.len())
-@@ -214,0 +231,1 @@
-+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
-@@ -218,0 +236,1 @@
-+    use std::os::windows::fs::FileExt;
-@@ -218,0 +237,1 @@
-+    while !buf.is_empty() {
-@@ -222,0 +242,1 @@
-+                offset += u64::try_from(n).map_err(|_| io::ErrorKind::InvalidData)?;
-@@ -223,0 +244,1 @@
-+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-@@ -236,0 +258,1 @@
-+    use std::io::{Read as _, Seek as _};
-@@ -246,0 +269,1 @@
-+        (**self).len()
-@@ -248,0 +272,1 @@
-+        (**self).read_at(range)
-@@ -250,0 +275,1 @@
-+        (**self).read_ranges(ranges)
-@@ -255,0 +281,1 @@
-+        (**self).len()
-@@ -257,0 +284,1 @@
-+        (**self).read_at(range)
-@@ -259,0 +287,1 @@
-+        (**self).read_ranges(ranges)
-@@ -272,0 +301,1 @@
-+        Box::pin(async move { Ok(self.len().await? == 0) })
-@@ -277,0 +307,1 @@
-+        Box::pin(async move {
-@@ -293,0 +324,1 @@
-+        Box::pin(async move { Ok(self.len().await? == 0) })
-@@ -301,0 +333,1 @@
-+        Box::pin(async move {
-@@ -387,0 +420,1 @@
-+        (**self).len()
-@@ -389,0 +423,1 @@
-+        (**self).read_at(range)
-@@ -394,0 +429,1 @@
-+        (**self).read_ranges(ranges)
-@@ -421,0 +457,1 @@
-+        Err(io::ErrorKind::Unsupported.into())
-@@ -474,0 +511,1 @@
-+        let start = usize::try_from(offset.get()).map_err(|_| io::ErrorKind::InvalidInput)?;
-@@ -477,0 +515,1 @@
-+        if self.len() < end {
-@@ -503,0 +542,1 @@
-+        write_all_at(self, buf, offset.get())
-@@ -505,0 +545,1 @@
-+        io::Write::flush(self)
-@@ -507,0 +548,1 @@
-+        self.sync_data()
-@@ -515,0 +557,1 @@
-+    std::os::unix::fs::FileExt::write_all_at(file, buf, offset)
-@@ -519,0 +562,1 @@
-+    use std::os::windows::fs::FileExt;
-@@ -519,0 +563,1 @@
-+    while !buf.is_empty() {
-@@ -523,0 +568,1 @@
-+                offset += u64::try_from(n).map_err(|_| io::ErrorKind::InvalidData)?;
-@@ -524,0 +570,1 @@
-+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-@@ -532,0 +579,1 @@
-+    use std::io::{Seek as _, Write as _};
+@@ -276,0 +277,1 @@
++    lock_once(path)
+@@ -692,0 +694,1 @@
++                if !k.is_directory() {
+@@ -699,0 +702,1 @@
++    out.retain(|&(at, n)| at.get() != 0 && n > 0);
+@@ -731,0 +735,1 @@
++                    && at < seek.saturating_add(u64::from(nbytes))
+@@ -889,0 +894,1 @@
++        if !fresh && old_list.0.get() != 0 {
+diff --git a/crates/rhizoid-object-store/src/connector.rs b/crates/rhizoid-object-store/src/connector.rs
+--- a/crates/rhizoid-object-store/src/connector.rs
++++ b/crates/rhizoid-object-store/src/connector.rs
+@@ -108,0 +109,1 @@
++            ',' if depth == 0 => {
+@@ -334,0 +336,1 @@
++        None if flag(options, Key::RandomizeAddresses)? => Some(Arc::new(Shuffle)),
+@@ -387,0 +390,1 @@
++    use std::hash::{BuildHasher as _, Hasher as _};
+@@ -395,0 +399,1 @@
++        let bound = u64::try_from(i + 1).unwrap_or(u64::MAX);
+@@ -487,0 +492,1 @@
++    while kind == HttpErrorKind::Unknown
+@@ -490,0 +496,1 @@
++            if cause.is_closed() || cause.is_incomplete_message() || cause.is_body_write_aborted() {
+@@ -497,0 +504,1 @@
++                std::io::ErrorKind::TimedOut => kind = HttpErrorKind::Timeout,
+@@ -497,0 +505,1 @@
++                std::io::ErrorKind::ConnectionAborted
+diff --git a/crates/rhizoid-object-store/src/crypto.rs b/crates/rhizoid-object-store/src/crypto.rs
+--- a/crates/rhizoid-object-store/src/crypto.rs
++++ b/crates/rhizoid-object-store/src/crypto.rs
+@@ -160,0 +161,1 @@
++    Err(error(
+diff --git a/crates/rhizoid-object-store/src/stores.rs b/crates/rhizoid-object-store/src/stores.rs
+--- a/crates/rhizoid-object-store/src/stores.rs
++++ b/crates/rhizoid-object-store/src/stores.rs
+@@ -163,0 +164,1 @@
++    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))

@@ -2157,4 +2157,119 @@ mod tests {
         assert!(records(of("A"), "A").is_ok());
         assert!(records(of(""), "A").is_ok());
     }
+
+    /// What a builder holds: how many entries, and about how many bytes,
+    /// on which the writer of an `RNTuple` closes a cluster. A list's end
+    /// takes 4 bytes, besides its items'; a string 5, besides its text.
+    #[test]
+    fn builders_count_their_entries_and_bytes() {
+        use super::{Builder, Named, Object, Owned};
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut numbers = <i32 as Element>::Builder::default();
+        assert!(numbers.is_empty());
+        numbers.push(&1);
+        assert!(!numbers.is_empty());
+
+        let mut owned = <Owned<i32> as Element>::Builder::default();
+        owned.push(&Owned(Some(Box::new(1))));
+        owned.push(&Owned(None));
+        assert_eq!(owned.bytes(), 4 + 2 * 4);
+
+        let mut optional = <Option<i32> as Element>::Builder::default();
+        for item in [Some(1), None, Some(2)] {
+            optional.push(&item);
+        }
+        assert_eq!(optional.bytes(), 2 * 4 + 3 * 4);
+
+        let mut sets = <BTreeSet<i32> as Element>::Builder::default();
+        for set in [BTreeSet::from([1, 2]), BTreeSet::from([3]), BTreeSet::new()] {
+            sets.push(&set);
+        }
+        assert_eq!(sets.len(), 3);
+        assert_eq!(sets.bytes(), 3 * 4 + 3 * 4);
+
+        // Keys of 4 bytes, values of 8, and the ends of the maps.
+        let mut maps = <BTreeMap<i32, f64> as Element>::Builder::default();
+        for map in [
+            BTreeMap::from([(1, 1.0), (2, 2.0)]),
+            BTreeMap::new(),
+            BTreeMap::from([(3, 3.0)]),
+        ] {
+            maps.push(&map);
+        }
+        assert_eq!(maps.len(), 3);
+        assert_eq!(maps.bytes(), 3 * 4 + 3 * 8 + 3 * 4);
+
+        let mut values = <Value as Element>::Builder::default();
+        for value in [Value::I32(1), Value::Null, Value::I32(2)] {
+            values.push(&value);
+        }
+        assert_eq!(values.len(), 3);
+        assert_eq!(values.bytes(), 3 * size_of::<Value>());
+
+        let mut objects = <Object as Element>::Builder::default();
+        for _ in 0..3 {
+            objects.push(&Object::default());
+        }
+        assert_eq!(objects.bytes(), 3 * 8);
+
+        // Two `TObject`s, the names `ab` and `x`, the titles `cde` and ``.
+        let mut named = <Named as Element>::Builder::default();
+        named.push(&Named::new("ab", "cde"));
+        named.push(&Named::new("x", ""));
+        assert_eq!(named.len(), 2);
+        assert_eq!(named.bytes(), 2 * 8 + (3 + 2 * 5) + (3 + 2 * 5));
+    }
+
+    /// Records read from columns say how many there are.
+    #[test]
+    fn fields_say_how_many_records_they_hold() {
+        let fields = |len| super::Fields {
+            class: "C".to_owned(),
+            len,
+            columns: Vec::new(),
+            bases_left: 0,
+        };
+        assert!(fields(0).is_empty());
+        assert!(!fields(3).is_empty());
+        assert_eq!(fields(3).len(), 3);
+    }
+
+    /// A row counts one value for each field that is not a list, and the
+    /// items of each list.
+    #[test]
+    fn rows_count_the_values_of_their_fields() {
+        use super::Row;
+        let mut counts = Vec::new();
+        Row::counts(&(5_i32, vec![1_i32, 2, 3]), &mut counts);
+        assert_eq!(counts, [1, 3]);
+    }
+
+    /// A tuple row takes one name for each of its fields, no fewer.
+    #[test]
+    fn tuple_rows_take_a_name_for_each_field() {
+        use super::named_fields;
+        use crate::core::error::ErrorKind;
+        let e = named_fields::<(i32, f32)>(Some(vec!["a".to_owned()]))
+            .expect_err("one name for two fields");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        let fields = named_fields::<(i32, f32)>(Some(vec!["a".to_owned(), "b".to_owned()]))
+            .expect("two names");
+        let names: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+    }
+
+    /// Tag 0 is a variant that holds nothing; tag `n` is alternative `n - 1`.
+    #[test]
+    fn variant_tags_count_from_one() {
+        use super::__private::no_variant;
+        let e = no_variant(0, "E", 2).to_string();
+        assert!(e.contains("valueless by exception"), "{e}");
+        let e = no_variant(2, "E", 2).to_string();
+        assert!(
+            e.contains("alternative 1 of a variant read as `E`, which has 2"),
+            "{e}"
+        );
+    }
 }

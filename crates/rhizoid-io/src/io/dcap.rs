@@ -1688,4 +1688,208 @@ mod tests {
             "{read:?}"
         );
     }
+
+    /// A pool's line in memory: what it sends is read from `answer`, what
+    /// the client sends is kept, and so is the last deadline set.
+    #[derive(Default)]
+    struct Script {
+        answer: io::Cursor<Vec<u8>>,
+        sent: Vec<u8>,
+        deadline: Option<Instant>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.answer.read(buf)
+        }
+    }
+
+    impl Wire for Script {
+        fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.sent.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn set_deadline(&mut self, deadline: Instant) {
+            self.deadline = Some(deadline);
+        }
+    }
+
+    fn scripted(answer: Vec<u8>) -> Pool<Script> {
+        Pool {
+            reader: BufReader::new(Script {
+                answer: io::Cursor::new(answer),
+                ..Script::default()
+            }),
+            endpoint: "pool:1".to_owned(),
+            timeout: Duration::from_secs(60),
+        }
+    }
+
+    /// Integers as the pool sends them, big-endian.
+    fn ints(values: &[i32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    /// A failure's kind, in a word, and its message.
+    fn told(f: Failure) -> (&'static str, String) {
+        match f {
+            Failure::Fatal(e) => ("fatal", e.to_string()),
+            Failure::Retry(e) => ("retry", e.to_string()),
+            Failure::Ambiguous(e) => ("ambiguous", e.to_string()),
+        }
+    }
+
+    #[test]
+    fn commands_are_named_in_messages() {
+        assert_eq!(
+            [IOCMD_SEEK, IOCMD_SEEK_READ, IOCMD_READV, IOCMD_DATA].map(command_name),
+            ["seek", "read", "vector read", "command"]
+        );
+    }
+
+    #[test]
+    fn a_door_in_brackets_may_have_no_port() {
+        let u = Url::parse("dcap://[::1]/pnfs/f").expect("v6 without a port");
+        assert_eq!(u.endpoint(), "[::1]:22125");
+    }
+
+    /// A vector read is asked in one command, its length counted in, and
+    /// its answer read in blocks whose last one ends where the bytes do;
+    /// the time the answer may take starts with the request.
+    #[test]
+    fn a_vector_read_is_asked_and_read_as_dcache_answers_it() {
+        let mut answer = ints(&[12, IOCMD_ACK, IOCMD_READV, 0]);
+        answer.extend(ints(&[4, IOCMD_DATA]));
+        answer.extend(ints(&[5]));
+        answer.extend(b"abcde");
+        answer.extend(ints(&[12, IOCMD_FIN, IOCMD_READV, 0]));
+        let mut pool = scripted(answer);
+        let before = Instant::now();
+        let got = pool.read(&[(0, 2), (10, 3)]).map_err(told).expect("read");
+        assert_eq!(
+            got,
+            vec![Bytes::from_static(b"ab"), Bytes::from_static(b"cde")]
+        );
+        let mut asked = ints(&[8 + 12 * 2, IOCMD_READV, 2]);
+        asked.extend(0_i64.to_be_bytes());
+        asked.extend(2_i32.to_be_bytes());
+        asked.extend(10_i64.to_be_bytes());
+        asked.extend(3_i32.to_be_bytes());
+        let script = pool.reader.get_ref();
+        assert_eq!(script.sent, asked);
+        let deadline = script.deadline.expect("a deadline");
+        assert!(deadline >= before + pool.timeout);
+    }
+
+    /// A block longer than what is left of a read is refused, after other
+    /// blocks too; in a vector read, one that is the pool's end of it is
+    /// told as such.
+    #[test]
+    fn blocks_longer_than_what_is_left_are_refused() {
+        let mut answer = ints(&[4]);
+        answer.extend(b"abcd");
+        answer.extend(ints(&[8]));
+        answer.extend([0xFF; 8]);
+        let mut out = [0; 8];
+        let e = scripted(answer)
+            .read_blocks(&mut out)
+            .err()
+            .expect("too long");
+        assert_eq!(
+            told(e),
+            (
+                "fatal",
+                "the dcap pool pool:1 sent a block of 8 bytes, with 4 left to send".to_owned()
+            )
+        );
+
+        let mut answer = ints(&[4]);
+        answer.extend(b"abcd");
+        answer.extend(ints(&[12, IOCMD_FIN, IOCMD_READV, 0]));
+        let mut out = [0; 8];
+        let e = scripted(answer)
+            .readv_blocks(&mut out)
+            .err()
+            .expect("ended");
+        assert_eq!(
+            told(e),
+            (
+                "ambiguous",
+                "the dcap pool pool:1 ended a vector read after 4 of its 8 bytes".to_owned()
+            )
+        );
+    }
+
+    /// Only `IOCMD_FIN` or `IOCMD_ACK` to `IOCMD_READV` ends a vector read.
+    #[test]
+    fn only_the_answer_to_a_vector_read_ends_it() {
+        let pool = scripted(Vec::new());
+        let ends = |words: &[i32]| pool.ended(&ints(words), 0, 8).is_some();
+        assert!(ends(&[IOCMD_FIN, IOCMD_READV, 0]));
+        assert!(ends(&[IOCMD_ACK, IOCMD_READV, 0]));
+        assert!(!ends(&[IOCMD_FIN, IOCMD_SEEK_READ, 0]));
+        assert!(!ends(&[IOCMD_DATA, IOCMD_READV, 0]));
+    }
+
+    /// A read with nothing to read, when the timeout could not be set,
+    /// gives the error of setting it rather than wait.
+    #[test]
+    fn a_read_that_would_wait_gives_the_timeouts_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+        let (_server, _) = listener.accept().expect("accept");
+        let mut timed = Timed::new(client, Duration::from_secs(5));
+        let e = timed
+            .read_now(&mut [0; 8], io::Error::other("no timeout could be set"))
+            .expect_err("nothing to read");
+        assert_eq!(e.to_string(), "no timeout could be set");
+    }
+
+    /// Retries stop after as many as the options give, with the last
+    /// error.
+    #[test]
+    fn retries_end_after_as_many_as_asked() {
+        let options = DcapOptions::new().retries(2).backoff(Duration::ZERO);
+        let mut calls = 0;
+        let e = retrying(&options, "dcap://h/f", || -> Result<(), Failure> {
+            calls += 1;
+            Err(if calls < 10 {
+                Failure::Retry(io::Error::other("busy"))
+            } else {
+                Failure::Fatal(io::Error::other("given up"))
+            })
+        })
+        .expect_err("retried");
+        assert_eq!(calls, 3);
+        assert_eq!(e.to_string(), "busy (after 2 retries) for dcap://h/f");
+    }
+
+    /// In a vector read, a block too long for what is left may be the
+    /// pool's answer up to the largest reply, and is read: a line that ends
+    /// in it is lost, for now. One longer than any reply is refused for
+    /// good.
+    #[test]
+    fn long_blocks_are_read_up_to_the_largest_reply() {
+        let mut out = [0; 8];
+        let e = scripted(ints(&[MAX_REPLY]))
+            .readv_blocks(&mut out)
+            .err()
+            .expect("cut short");
+        assert_eq!(told(e).0, "retry");
+        let e = scripted(ints(&[MAX_REPLY + 1]))
+            .readv_blocks(&mut out)
+            .err()
+            .expect("too long");
+        assert_eq!(
+            told(e),
+            (
+                "fatal",
+                format!(
+                    "the dcap pool pool:1 sent a block of {} bytes, with 8 left to send",
+                    MAX_REPLY + 1
+                )
+            )
+        );
+    }
 }

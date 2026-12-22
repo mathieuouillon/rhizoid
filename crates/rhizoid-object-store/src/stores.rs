@@ -878,4 +878,19 @@ mod tests {
             .expect("the read ended");
         assert_eq!(read, Ok(b"root".to_vec()));
     }
+
+    /// The options of `from_url` are the environment's variables of
+    /// Unicode name and value, all of them.
+    #[test]
+    fn the_environment_is_every_unicode_variable() {
+        let expected: Vec<(String, String)> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+            .collect();
+        // Cargo runs the tests with its own variables set.
+        assert!(
+            expected.iter().any(|(k, _)| k == "CARGO_MANIFEST_DIR"),
+            "{expected:?}"
+        );
+        assert_eq!(environment().collect::<Vec<_>>(), expected);
+    }
 }

@@ -1993,4 +1993,28 @@ mod tests {
         is::<File>();
         is::<Directory>();
     }
+
+    /// The colons of a Windows drive and of a URL's scheme and host are the
+    /// file's; a digit before a colon is no drive.
+    #[test]
+    fn targets_split_after_drives_and_hosts() {
+        assert_eq!(split_target("root://h/a:b"), ("root://h/a", "b"));
+        assert_eq!(split_target("1:x"), ("1", "x"));
+        assert_eq!(
+            split_target("C:/data/run.root:Events"),
+            ("C:/data/run.root", "Events")
+        );
+    }
+
+    /// Values read as `Value` away from a file have the default budget,
+    /// 8 GiB: two numbers fit.
+    #[test]
+    fn values_read_away_from_a_file_have_a_budget() {
+        use crate::columnar::{Column, ColumnType};
+        use crate::streamer::{Scalars, Value};
+        assert_eq!(DEFAULT_READ_BUDGET, 8 << 30);
+        let values = <Value as ColumnType>::from_column(Column::Values(Scalars::I32(vec![1, 2])))
+            .expect("within the budget");
+        assert_eq!(values, [Value::I32(1), Value::I32(2)]);
+    }
 }
