@@ -70,13 +70,15 @@ jobs:
       # An exclusion that names no mutant has gone stale (its code moved or
       # changed), and the mutants it was written for are back unexplained.
       - name: Every exclusion names a mutant
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           cargo mutants --workspace --all-features --list --no-config > all-mutants.txt
           python3 - <<'EOF'
           import re, sys, tomllib
           with open(".cargo/mutants.toml", "rb") as f:
               patterns = tomllib.load(f).get("exclude_re", [])
-          mutants = open("all-mutants.txt").read().splitlines()
+          mutants = re.sub(r"\x1b\[[0-9;]*m", "", open("all-mutants.txt").read()).splitlines()
           stale = [p for p in patterns if not any(re.search(p, m) for m in mutants)]
           for p in stale:
               print(f"::error file=.cargo/mutants.toml::the exclusion {p!r} names no mutant")
