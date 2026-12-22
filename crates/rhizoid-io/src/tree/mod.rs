@@ -5641,7 +5641,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("rows.root");
         let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
-        let options = crate::TreeOptions::new().column_names(["v"]);
+        let options = TreeOptions::new().column_names(["v"]);
         let mut t = f.tree::<(Vec<[f32; 3]>,)>("t", options).expect("write");
         t.extend([
             (vec![[1.0_f32, 2.0, 3.0]],),
