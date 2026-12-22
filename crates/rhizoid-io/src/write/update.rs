@@ -1757,4 +1757,128 @@ mod tests {
         let marker = usize::try_from(left.first.get()).expect("small");
         assert_eq!(sink.bytes()[marker..marker + 4], (-len).to_be_bytes());
     }
+
+    /// An object written and removed in the same update is not freed: it
+    /// was never in the file as it was, and its bytes, at the old end, are
+    /// left as they are.
+    #[test]
+    fn what_an_update_writes_and_removes_is_not_freed() {
+        let b0 = base("written-removed.root");
+        let old_end = open(b0.clone()).header().end;
+        let b1 = update(&b0, UpdateOptions::default(), |w| {
+            w.put("x", &Named::new("x", "written, then removed"))?;
+            w.remove("x")
+        })
+        .expect("update");
+        let f1 = open(b1);
+        assert!(f1.keys().all(|k| k.name() != "x"));
+        let free = f1.free_list().expect("free list");
+        assert!(
+            !free.iter().any(|s| s.first <= old_end && old_end <= s.last),
+            "{old_end} is listed as free: {:?}",
+            free.iter()
+                .map(|s| (s.first.get(), s.last.get()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A directory made by an update stays where it was made: only old
+    /// directories that changed move.
+    #[test]
+    fn a_directory_made_by_an_update_stays_where_it_was_made() {
+        let b0 = base("made-here.root");
+        let old_end = open(b0.clone()).header().end;
+        let b1 = update(&b0, UpdateOptions::default(), |w| {
+            let e = w.mkdir("e")?;
+            e.put("k", &Named::new("k", "in e"))
+        })
+        .expect("update");
+        let f1 = open(b1);
+        let e = f1.keys().find(|k| k.name() == "e").expect("e");
+        assert_eq!(e.header().seek_key, old_end);
+        assert_eq!(f1.get::<Named>("e/k").expect("e/k").title(), "in e");
+    }
+
+    /// The key list of a directory an update moved names the directory's
+    /// new place as its parent.
+    #[test]
+    fn the_key_list_of_a_moved_directory_names_its_new_place() {
+        let b0 = base("moved-list.root");
+        let before = open(b0.clone()).root().dir_raw("d").expect("d").0;
+        let b1 = update(&b0, UpdateOptions::default(), |w| {
+            let d = w.mkdir("d")?;
+            d.put("m2", &Named::new("m2", "more in d"))
+        })
+        .expect("update");
+        let f1 = open(b1.clone());
+        let (record, _) = f1.root().dir_raw("d").expect("d");
+        assert_ne!(record.seek_dir, before.seek_dir, "d moved");
+        let at = record.seek_keys;
+        let raw = b1
+            .read_at(at..FileOffset::new(at.get() + u64::from(record.nbytes_keys)))
+            .expect("key list");
+        let key = KeyHeader::decode(&mut RBuffer::new(&raw, 0)).expect("key");
+        assert_eq!(key.seek_pdir, record.seek_dir);
+        assert_eq!(f1.get::<Named>("d/m2").expect("d/m2").title(), "more in d");
+    }
+
+    /// A tree whose table gives a basket of no size (a damaged one) is
+    /// removed without that basket being listed as free: a record of no
+    /// bytes is not freed.
+    #[test]
+    fn a_basket_of_no_size_is_not_freed() {
+        let sink = Shared::default();
+        let options = WriteOptions::new().compression(Compression::NONE);
+        let w = FileWriter::create_in(sink.clone(), "no-size.root", options).expect("create");
+        let mut t = w
+            .tree::<(i64,)>("t", crate::TreeOptions::new().column_names(["x"]))
+            .expect("tree");
+        t.extend([(1_i64,), (2,), (3,)]).expect("fill");
+        t.finish().expect("tree");
+        w.finish().expect("close");
+        let mut bytes = sink.bytes();
+        let records = open(bytes.clone())
+            .tree("t")
+            .expect("tree")
+            .basket_records();
+        assert_eq!(records.len(), 1, "one basket: {records:?}");
+        let (seek, nbytes) = records[0];
+        // In the tree's key, uncompressed: the basket's size (4 bytes) in
+        // `fBasketBytes`, before its position (8 bytes) in `fBasketSeek`.
+        let key = open(bytes.clone())
+            .keys()
+            .find(|k| k.name() == "t")
+            .expect("the tree's key")
+            .header()
+            .clone();
+        let start = usize::try_from(key.seek_key.get()).expect("small");
+        let end = start + usize::try_from(key.nbytes).expect("small");
+        let find = |pattern: &[u8], within: &[u8]| -> Vec<usize> {
+            within
+                .windows(pattern.len())
+                .enumerate()
+                .filter(|(_, w)| *w == pattern)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let places = find(&seek.get().to_be_bytes(), &bytes[start..end]);
+        assert_eq!(places.len(), 1, "the position is written once: {places:?}");
+        let before = &bytes[start..start + places[0]];
+        let size = *find(&nbytes.to_be_bytes(), before)
+            .last()
+            .expect("the size is written before the position");
+        bytes[start + size..start + size + 4].fill(0);
+        let records = open(bytes.clone())
+            .tree("t")
+            .expect("tree")
+            .basket_records();
+        assert_eq!(records, vec![(seek, 0)]);
+
+        let out = update(&bytes, UpdateOptions::default(), |w| w.remove("t")).expect("update");
+        let free = open(out).free_list().expect("free list");
+        assert!(
+            !free.iter().any(|s| s.first <= seek && seek <= s.last),
+            "the basket of no size at {seek} is listed as free: {free:?}"
+        );
+    }
 }

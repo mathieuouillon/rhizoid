@@ -598,4 +598,59 @@ mod tests {
     const INHERIT_ALL_INFO: [u8; 14] = [
         0x30, 0x0c, 0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x15, 0x01,
     ];
+
+    /// A proxy signs up to its last second; a request for a key smaller
+    /// than delegation takes is refused before its signature is looked at.
+    #[test]
+    fn the_last_second_signs_and_small_keys_do_not() {
+        let proxy = proxy(None);
+        let end = proxy.chain[0]
+            .cert
+            .tbs_certificate()
+            .validity()
+            .not_after
+            .to_unix_duration();
+        sign_request(&proxy, &request(&proxy, None, "server"), end).expect("its last second");
+
+        let pem = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/gsi/checks/weak-root.pem"),
+        )
+        .expect("a 1024-bit certificate");
+        let (_, der) = x509_cert::der::pem::decode_vec(&pem).expect("pem");
+        let weak = Cert::from_der(der).expect("cert");
+        let mut rdns = RdnSequence::from(proxy.chain[0].subject().clone());
+        rdns.push(
+            "CN=1610329101"
+                .parse::<RelativeDistinguishedName>()
+                .expect("rdn"),
+        );
+        let info = CertReqInfo {
+            version: x509_cert::request::Version::V1,
+            subject: Name::from_der(&rdns.to_der().expect("der")).expect("name"),
+            public_key: weak
+                .cert
+                .tbs_certificate()
+                .subject_public_key_info()
+                .clone(),
+            attributes: SetOfVec::default(),
+        };
+        let small = CertReq {
+            info,
+            algorithm: AlgorithmIdentifierOwned {
+                oid: x509_cert::der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11"),
+                parameters: Some(x509_cert::der::asn1::Null.into()),
+            },
+            signature: BitString::from_bytes(&[0; 128]).expect("bits"),
+        }
+        .to_pem(x509_cert::der::pem::LineEnding::LF)
+        .expect("pem")
+        .into_bytes();
+        let e = sign_request(&proxy, &small, now()).expect_err("1024 bits");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            e.to_string(),
+            "the server's certificate request is for a 1024-bit RSA key, and a proxy is \
+             delegated only to keys of at least 2048 bits: tell the server's administrators"
+        );
+    }
 }

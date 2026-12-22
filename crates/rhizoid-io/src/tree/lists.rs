@@ -293,4 +293,24 @@ mod tests {
             assert!(read(&entry(body)).is_err(), "{body:?}");
         }
     }
+
+    /// The items of a split collection's member, as many as its entry
+    /// holds, with no count and no header: what each decodes to adds up.
+    #[test]
+    fn uncounted_entries_add_up_what_they_take() {
+        let mut l = Lists::of(&Codec::Elements {
+            item: "TString".to_owned(),
+        })
+        .expect("lists");
+        let taken = l.entry(b"\x01a\x02bc").expect("read");
+        // The entry's `usize`, and each string's with its bytes.
+        assert_eq!(taken, 3 * size_of::<usize>() + 3);
+        assert_eq!(
+            l.finish(),
+            Column::List {
+                offsets: vec![0, 2],
+                items: Box::new(Column::Strings(["a", "bc"].into())),
+            }
+        );
+    }
 }

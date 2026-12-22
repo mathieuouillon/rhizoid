@@ -506,3 +506,47 @@ struct ReadmeDoctests;
 #[cfg(doctest)]
 #[doc = include_str!("../../../website/docs/guides/object-stores.md")]
 struct SiteObjectStores;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A store's error keeps its kind: an object not there, an object that
+    /// changed while read, an operation the store does not do, and any other.
+    #[test]
+    fn store_errors_keep_their_kind() {
+        let missing = store_error(&object_store::Error::NotFound {
+            path: "f.root".into(),
+            source: "no such key".into(),
+        });
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            missing.to_string(),
+            "Object at location f.root not found: no such key"
+        );
+        let changed = store_error(&object_store::Error::Precondition {
+            path: "f.root".into(),
+            source: "etag differs".into(),
+        });
+        assert_eq!(changed.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            changed.to_string(),
+            "the object changed in the store while it was read: \
+             Request precondition failure for path f.root: etag differs"
+        );
+        let unsupported = store_error(&object_store::Error::NotSupported {
+            source: "no ranges".into(),
+        });
+        assert_eq!(unsupported.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(
+            unsupported.to_string(),
+            "Operation not supported: no ranges"
+        );
+        let other = store_error(&object_store::Error::Generic {
+            store: "S3",
+            source: "broken".into(),
+        });
+        assert_eq!(other.kind(), io::ErrorKind::Other);
+        assert_eq!(other.to_string(), "Generic S3 error: broken");
+    }
+}

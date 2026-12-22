@@ -5430,4 +5430,286 @@ mod tests {
         keep_source(&mut number, &set);
         assert_eq!(number, Value::F32(2.5));
     }
+
+    /// A `TTreeIndex` as its streamer writes it, with a byte count before
+    /// it or not: the version, the base class (`TVirtualIndex`) by its word
+    /// and its bytes, the two names, the number of values, and `longs`.
+    fn index_bytes(counted: bool, version: i16, base: u32, n: i64, longs: &[i64]) -> Vec<u8> {
+        let mut body = version.to_be_bytes().to_vec();
+        body.extend_from_slice(&base.to_be_bytes());
+        let skipped = usize::try_from(base & 0x3FFF_FFFF).expect("small");
+        body.resize(body.len() + skipped, 0);
+        body.extend_from_slice(b"\x03run\x05event");
+        body.extend_from_slice(&n.to_be_bytes());
+        for l in longs {
+            body.extend_from_slice(&l.to_be_bytes());
+        }
+        if !counted {
+            return body;
+        }
+        let count = u32::try_from(body.len()).expect("small") | 0x4000_0000;
+        [&count.to_be_bytes()[..], &body].concat()
+    }
+
+    /// A tree index reads with a byte count before it or none, in version
+    /// 2 (the two values apart) and in version 1 (in one number); what is
+    /// not one is refused as malformed.
+    #[test]
+    fn tree_indexes_are_read_as_streamed() {
+        let pairs = |index: &TreeIndex| index.iter().collect::<Vec<_>>();
+        // Version 2, no byte count, a base of two bytes.
+        let two = TreeIndex::decode(&index_bytes(false, 2, 0x4000_0002, 2, &[1, 1, 5, 7, 0, 1]))
+            .expect("version 2");
+        assert_eq!((two.major_name(), two.minor_name()), ("run", "event"));
+        assert_eq!((two.len(), two.is_empty()), (2, false));
+        assert_eq!(pairs(&two), [((1, 5), 0), ((1, 7), 1)]);
+        // With a byte count, a base of no bytes, and no value.
+        let none = TreeIndex::decode(&index_bytes(true, 2, 0x4000_0000, 0, &[])).expect("empty");
+        assert_eq!((none.len(), none.is_empty()), (0, true));
+        assert_eq!(none.entry(0, 0), None);
+        // Version 1: the major value above bit 31, the minor below it.
+        let packed = |major: i64, minor: i64| (major << 31) | minor;
+        let one = TreeIndex::decode(&index_bytes(
+            false,
+            1,
+            0x4000_0000,
+            2,
+            &[packed(3, 5), packed(4, 6), 7, 8],
+        ))
+        .expect("version 1");
+        assert_eq!(pairs(&one), [((3, 5), 7), ((4, 6), 8)]);
+        assert_eq!(one.entry(4, 6), Some(8));
+        // A base without its byte count.
+        let e = TreeIndex::decode(&index_bytes(false, 2, 2, 1, &[1, 5, 0])).expect_err("no count");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+        // Fewer values than counted: refused before they are read.
+        let e = TreeIndex::decode(&index_bytes(false, 2, 0x4000_0000, 2, &[1, 1, 5, 7, 0]))
+            .expect_err("short");
+        assert_eq!(e.kind(), ErrorKind::Malformed, "{e}");
+        assert!(e.to_string().contains("longer than its bytes"), "{e}");
+    }
+
+    /// A branch is empty when it has no entry.
+    #[test]
+    fn branches_of_no_entries_are_empty() {
+        let mut b = bare("b", "TBranch");
+        assert_eq!((b.len(), b.is_empty()), (1, false));
+        b.entries = 0;
+        assert_eq!((b.len(), b.is_empty()), (0, true));
+    }
+
+    /// Counts from another branch, of numbers of fixed size and arrays: what
+    /// the fixed ones leave, shared out, or nothing when it does not divide.
+    #[test]
+    fn outside_counts_divide_what_is_left() {
+        let rest = [
+            LeafField::Values {
+                name: "a".to_owned(),
+                scalar: Scalar::I16,
+                len: 1,
+            },
+            LeafField::Outside {
+                name: "x".to_owned(),
+                scalar: Scalar::I32,
+                inner: 1,
+                counter: "n".to_owned(),
+            },
+        ];
+        assert_eq!(outside_count(&rest, 2 + 12), Some(3));
+        assert_eq!(outside_count(&rest, 2 + 13), None);
+        assert_eq!(outside_count(&rest, 1), None);
+        assert_eq!(outside_count(&rest[..1], 2), None);
+    }
+
+    /// The clusters of `fAutoFlush` entries, as many as there are when not
+    /// more than the room left for them, one when more.
+    #[test]
+    fn clusters_of_auto_flush_have_room() {
+        let tree = DynObject::new("TTree").with("fAutoFlush", 10_i64);
+        let ten = clusters(&tree, 100, &[]).expect("clusters");
+        assert_eq!(ten.len(), 10);
+        assert_eq!((ten[0].clone(), ten[9].clone()), (0..10, 90..100));
+        // As many as there is room for, exactly.
+        let one = DynObject::new("TTree").with("fAutoFlush", 1_i64);
+        let room = u64::try_from(MORE_CLUSTERS).expect("small");
+        let each = clusters(&one, room, &[]).expect("clusters");
+        assert_eq!(each.len(), MORE_CLUSTERS);
+        assert_eq!(each.last().cloned(), Some(room - 1..room));
+        // One more: one cluster of them all.
+        let all = clusters(&one, room + 1, &[]).expect("clusters");
+        assert_eq!(all, core::slice::from_ref(&(0..room + 1)));
+    }
+
+    /// A tree's branches print one under the other, two spaces deeper for
+    /// each level.
+    #[test]
+    fn trees_print_their_branches_by_depth() {
+        let tree = reshaped("root_user_tree", "t", |_| ());
+        let printed = tree.to_string();
+        // `event.`, its base `TNamed` and the members of that base.
+        assert!(printed.contains("\n    "), "{printed}");
+        assert!(printed.contains("\n      "), "{printed}");
+    }
+
+    /// Baskets without entry offsets are cut by what counts their entries,
+    /// whatever integer type it is read as: `n` of `root_odd_layout` (an
+    /// `int`) read as any other integer type gives counts the array reads
+    /// by (as `u32`, the same).
+    #[test]
+    fn counters_of_every_integer_type_cut_baskets() {
+        let whole = reshaped("root_odd_layout", "features", |_| ());
+        let wanted = whole.read("y", ..).expect("y");
+        for scalar in [Scalar::I8, Scalar::U8, Scalar::I16, Scalar::U32] {
+            let tree = reshaped("root_odd_layout", "features", |branches| {
+                top(branches, "n").interpretation = Ok(Interpretation::Primitive(scalar));
+            });
+            let read = tree.read("y", ..);
+            let read = read.unwrap_or_else(|e| unreachable!("{scalar:?}: {e}"));
+            assert!(matches!(read, Column::Jagged { .. }), "{scalar:?}");
+            if scalar == Scalar::U32 {
+                assert_eq!(read, wanted);
+            }
+        }
+    }
+
+    /// Clusters cut at the basket ends every branch shares start where the
+    /// stored ranges end, and none of them is empty: a basket that ends
+    /// where the ranges end cuts nothing.
+    #[test]
+    fn clusters_at_shared_basket_ends_are_never_empty() {
+        let mut b = bare("x", "TBranch");
+        b.entries = 20;
+        let holding = |entries: Range<u64>| BasketRef {
+            loc: basket().loc,
+            entries,
+        };
+        b.baskets = vec![holding(0..10), holding(10..20)];
+        let tree = DynObject::new("TTree")
+            .with("fClusterRangeEnd", Value::Array(Scalars::I64(vec![9])))
+            .with("fClusterSize", Value::Array(Scalars::I64(vec![10])));
+        let found = clusters(&tree, 20, core::slice::from_ref(&b)).expect("clusters");
+        assert_eq!(found, [0..10, 10..20]);
+    }
+
+    /// A `std::string` kept whole by the collection machinery has a header
+    /// of 6 bytes; a `TString`, or a string a custom streamer wrote, has
+    /// none.
+    #[test]
+    fn only_strings_of_the_collection_machinery_have_a_header() {
+        let header = |name: &str, custom: bool| match whole(name, custom, 0, Said::Nothing) {
+            (Interpretation::Strings, Codec::Plain { header }) => header,
+            other => unreachable!("{name}: {other:?}"),
+        };
+        assert_eq!(header("string", false), 6);
+        assert_eq!(header("std::string", false), 6);
+        assert_eq!(header("string", true), 0);
+        assert_eq!(header("TString", false), 0);
+        assert_eq!(header("TString", true), 0);
+    }
+
+    /// A member branch of `fType` -1 is a whole object, whatever its `fID`;
+    /// one of `fType` 1 (a base) is found in its owner's description, which
+    /// here there is none of.
+    #[test]
+    fn whole_objects_are_by_type_minus_one_and_bases_by_their_owner() {
+        let none = |_: &str, _: i32, _: Said| -> Result<Option<Arc<StreamerInfo>>> { Ok(None) };
+        let mut whole_one = bare("b", "TBranchElement");
+        whole_one.element = Some(element(-1, 0));
+        let Ok((interp, codec)) = whole_one.interpret_element(&none) else {
+            unreachable!("an object of fType -1 is read whole");
+        };
+        assert_eq!(
+            interp,
+            Interpretation::Objects {
+                class: "Event".to_owned()
+            }
+        );
+        assert_eq!(codec, Codec::Object("Event".to_owned()));
+        let mut base = bare("b", "TBranchElement");
+        base.element = Some(element(1, 0));
+        assert!(
+            base.interpret_element(&none).is_err(),
+            "a base needs its owner's description"
+        );
+    }
+
+    /// Entry offsets made from a counter step over whole rows: `v[n_v][3]`
+    /// of floats takes 12 bytes an element.
+    #[test]
+    fn offsets_made_from_a_counter_step_over_whole_rows() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-counted-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("rows.root");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let options = TreeOptions::new().column_names(["v"]);
+        let mut t = f.tree::<(Vec<[f32; 3]>,)>("t", options).expect("write");
+        t.extend([
+            (vec![[1.0_f32, 2.0, 3.0]],),
+            (vec![[4.0_f32, 5.0, 6.0], [7.0, 8.0, 9.0]],),
+        ])
+        .expect("write");
+        t.finish().expect("write");
+        f.finish().expect("write");
+        let tree = File::open(&path, ReadOptions::new())
+            .expect("open")
+            .tree("t")
+            .expect("tree");
+        let branch = tree.find_branch("v").expect("v");
+        let interp = branch.interpretation().expect("interpretation").clone();
+        assert_eq!(
+            interp,
+            Interpretation::Jagged {
+                scalar: Scalar::F32,
+                inner: 3
+            }
+        );
+        let mut basket = basket::Basket {
+            data: bytes::Bytes::from(vec![0_u8; 36]),
+            offsets: None,
+            entries: 2,
+            entry_size: 0,
+            uncompressed: 36,
+            key_len: 0,
+            displacements: None,
+            key: None,
+            io_bits: None,
+        };
+        tree.offsets_from_counter(branch, &interp, &(0..2), &mut basket)
+            .expect("offsets");
+        assert_eq!(basket.offsets, Some(vec![0, 12, 36]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Entry offsets are made from counters of 64 bits too, signed (`/L`)
+    /// and unsigned (`/l`), as ROOT writes them.
+    #[test]
+    fn offsets_are_made_from_64_bit_counters() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_counter_64.root"
+        );
+        let tree = File::open(path, ReadOptions::new())
+            .expect("open")
+            .tree("t")
+            .expect("tree");
+        // `a` counts 1 then 2 floats (by `nl/L`); `b` 2 then 1 (by `nu/l`).
+        for (name, want) in [("a", vec![0, 4, 12]), ("b", vec![0, 8, 12])] {
+            let branch = tree.find_branch(name).expect("branch");
+            let interp = branch.interpretation().expect("interpretation").clone();
+            let mut basket = basket::Basket {
+                data: bytes::Bytes::from(vec![0_u8; 12]),
+                offsets: None,
+                entries: 2,
+                entry_size: 0,
+                uncompressed: 12,
+                key_len: 0,
+                displacements: None,
+                key: None,
+                io_bits: None,
+            };
+            tree.offsets_from_counter(branch, &interp, &(0..2), &mut basket)
+                .expect("offsets");
+            assert_eq!(basket.offsets, Some(want), "{name}");
+        }
+    }
 }

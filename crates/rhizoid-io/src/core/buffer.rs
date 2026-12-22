@@ -436,6 +436,30 @@ mod tests {
     use proptest::prelude::*;
 
     #[test]
+    fn the_file_offset_follows_the_cursor() {
+        let data = [0u8; 8];
+        assert_eq!(RBuffer::new(&data, 0).file_offset(), None);
+        let mut r = RBuffer::new(&data, 0).at(FileOffset::new(100));
+        assert_eq!(r.file_offset(), Some(FileOffset::new(100)));
+        r.skip(3).expect("three bytes");
+        assert_eq!(r.file_offset(), Some(FileOffset::new(103)));
+    }
+
+    /// A string of 255 bytes or more takes the long form: 5 bytes of
+    /// length, as written.
+    #[test]
+    fn string_lengths_match_what_is_written() {
+        for n in [0, 1, 254, 255, 256] {
+            let s = "a".repeat(n);
+            let mut w = WBuffer::new();
+            w.write_string(&s).expect("write");
+            assert_eq!(string_len(&s), w.into_inner().len(), "{n} bytes");
+        }
+        assert_eq!(string_len(&"a".repeat(254)), 255);
+        assert_eq!(string_len(&"a".repeat(255)), 260);
+    }
+
+    #[test]
     fn short_reads_are_errors_with_offsets() {
         let data = [0u8, 1, 2];
         let mut r = RBuffer::new(&data, 0).at(FileOffset::new(100));

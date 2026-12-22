@@ -1145,4 +1145,109 @@ mod tests {
             ErrorKind::Unsupported
         );
     }
+
+    /// The heap bits are set in `fBits`, whether they were or not; other
+    /// columns are as read.
+    #[test]
+    fn bits_have_the_heap_bits() {
+        let bits = Column::Values(Scalars::U32(vec![0, 0x0100_0008, 0x0300_0000]));
+        assert_eq!(
+            restored(15, bits.clone()),
+            Column::Values(Scalars::U32(vec![0x0300_0000, 0x0300_0008, 0x0300_0000]))
+        );
+        assert_eq!(restored(3, bits.clone()), bits);
+    }
+
+    /// An array of no value an item is no column of items; lists of
+    /// objects are taken whole, each as long as its item says, and an
+    /// entry of no list has no item.
+    #[test]
+    fn items_are_as_long_as_their_entries_say() {
+        let none = ElementKind::FixedArray {
+            scalar: Scalar::F32,
+            len: 0,
+        };
+        let empty = Column::Jagged {
+            offsets: vec![0, 0, 0],
+            values: Scalars::F32(Vec::new()),
+        };
+        assert_eq!(per_item(empty, &[0, 1, 2], Some(&none)), None);
+        let one = |v: i32| Value::I32(v);
+        let objects = |entries: Vec<Value>| Column::Objects(entries);
+        // Three items in all, but two in an entry of one.
+        let entries = vec![Value::List(vec![one(1), one(2)]), Value::List(vec![one(3)])];
+        assert_eq!(per_item(objects(entries), &[0, 1, 3], None), None);
+        // An entry of no list where there is an item, which the next
+        // makes up for.
+        let entries = vec![Value::Null, Value::List(vec![one(1), one(2)])];
+        assert_eq!(per_item(objects(entries), &[1, 0, 2], None), None);
+        let entries = vec![
+            Value::List(vec![one(1)]),
+            Value::Null,
+            Value::List(vec![one(2), one(3)]),
+        ];
+        assert_eq!(
+            per_item(objects(entries), &[0, 1, 1, 3], None),
+            Some(Column::Objects(vec![one(1), one(2), one(3)]))
+        );
+    }
+
+    /// Bases each have their number, in order.
+    #[test]
+    fn bases_are_numbered_in_order() {
+        let class =
+            |name: &str, elements| StreamerInfo::new_class(9, name, 1, elements, |_, _| None);
+        let bases = vec![
+            StreamerElement::new_base("B1", 1, ""),
+            StreamerElement::new_base("B2", 1, ""),
+            StreamerElement::new_base("B3", 1, ""),
+        ];
+        let set = StreamerSet::new(vec![
+            class("D", bases),
+            class("B1", Vec::new()),
+            class("B2", Vec::new()),
+            class("B3", Vec::new()),
+        ]);
+        let info = set.latest("D").expect("described").clone();
+        let layouts = Layouts::of_branches(&set, &[]);
+        let got = build(&info, &layouts, &mut HashMap::new(), "", 3, 0, &mut {
+            MAX_PARTS
+        });
+        let names: Vec<String> = match got.expect("records") {
+            Column::Struct { fields, .. } => fields.into_iter().map(|(n, _)| n).collect(),
+            other => unreachable!("not records: {other:?}"),
+        };
+        assert_eq!(names, [":_0", ":_1", ":_2"]);
+    }
+
+    /// Objects in objects, each split into its members, as deep as bases
+    /// may be and no deeper.
+    #[test]
+    fn objects_in_objects_end() {
+        let chain = |n: usize| {
+            let inner = |i: usize| {
+                let el = StreamerElement::new_object("o", &format!("O{}", i + 1), 4, false);
+                StreamerInfo::new_class(9, &format!("O{i}"), 1, vec![el], |_, _| None)
+            };
+            let x = StreamerElement::new_scalar("x", Scalar::I32);
+            let last = StreamerInfo::new_class(9, &format!("O{n}"), 1, vec![x], |_, _| None);
+            let set = StreamerSet::new((0..n).map(inner).chain([last]).collect());
+            let path = vec!["o"; n].join(".");
+            let key = (path, format!("O{n}"), "x".to_owned());
+            let column = Column::Values(Scalars::I32(vec![1, 2, 3]));
+            let mut members = HashMap::from([(key, column)]);
+            let info = set.latest("O0").expect("described").clone();
+            let layouts = Layouts::of_branches(&set, &[]);
+            build(&info, &layouts, &mut members, "", 3, 0, &mut { MAX_PARTS })
+        };
+        let two = chain(2).expect("two deep");
+        let Column::Struct { fields, .. } = &two else {
+            unreachable!("not records: {two:?}");
+        };
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].0, "o");
+        assert!(chain(MAX_BASES).is_ok());
+        let e = chain(MAX_BASES + 1).expect_err("too deep");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+    }
 }

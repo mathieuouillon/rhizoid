@@ -188,6 +188,17 @@ mod tests {
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
     }
 
+    /// The first days of March, in the 400 years before 2000-03-01: the
+    /// days the century terms of the year count decide.
+    #[test]
+    fn early_march_before_2000_is_march() {
+        assert_eq!(civil_from_days(10_651), (1999, 3, 1));
+        assert_eq!(civil_from_days(9_921), (1997, 3, 1));
+        assert_eq!(civil_from_days(9_557), (1996, 3, 2));
+        let t = UNIX_EPOCH + std::time::Duration::from_secs(920_246_400 + 3_723);
+        assert_eq!(Datime::from(t).to_parts(), (1999, 3, 1, 1, 2, 3));
+    }
+
     #[test]
     fn uuid_round_trips() {
         let u = Uuid::new_random();

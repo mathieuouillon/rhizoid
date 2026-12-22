@@ -184,6 +184,54 @@ mod tests {
         assert_eq!(cache.get_ref().reads(), before + 1);
     }
 
+    /// Exactly `MAX_ENTRIES` reads are all kept: the first one is still
+    /// served from memory.
+    #[test]
+    fn as_many_reads_as_the_cap_are_all_kept() {
+        let cache = ReadCache::new(Counting::new(1_000_000));
+        for i in 0..MAX_ENTRIES as u64 {
+            cache
+                .read_at(at(10_000 + i * 100, 10_000 + i * 100 + 50))
+                .expect("read");
+        }
+        let before = cache.get_ref().reads();
+        assert_eq!(before, MAX_ENTRIES);
+        let got = cache.read_at(at(10_000, 10_010)).expect("read");
+        assert_eq!(&got[..], &cache.get_ref().data[10_000..10_010]);
+        assert_eq!(cache.get_ref().reads(), before, "the first read is kept");
+    }
+
+    /// A read of exactly `MAX_BYTES` is kept.
+    #[test]
+    fn a_read_as_large_as_the_cap_is_kept() {
+        let start = 5_000_usize;
+        let cache = ReadCache::new(Counting::new(start + MAX_BYTES + 100));
+        let whole = cache
+            .read_at(at(start as u64, (start + MAX_BYTES) as u64))
+            .expect("read");
+        assert_eq!(whole.len(), MAX_BYTES);
+        assert_eq!(cache.get_ref().reads(), 1);
+        let got = cache
+            .read_at(at(start as u64 + 10, start as u64 + 20))
+            .expect("read");
+        assert_eq!(&got[..], &cache.get_ref().data[start + 10..start + 20]);
+        assert_eq!(cache.get_ref().reads(), 1, "served from memory");
+    }
+
+    /// A newer read that holds only the start of the range asked does not
+    /// hide an older one that holds all of it.
+    #[test]
+    fn an_older_read_holding_the_whole_range_is_found() {
+        let cache = ReadCache::new(Counting::new(100_000));
+        cache.read_at(at(10_000, 10_300)).expect("read");
+        // Starts before, ends inside the first one: a read of its own.
+        cache.read_at(at(9_000, 10_100)).expect("read");
+        assert_eq!(cache.get_ref().reads(), 2);
+        let got = cache.read_at(at(10_150, 10_200)).expect("read");
+        assert_eq!(&got[..], &cache.get_ref().data[10_150..10_200]);
+        assert_eq!(cache.get_ref().reads(), 2, "served by the first read");
+    }
+
     #[test]
     fn batched_reads_go_to_the_source() {
         let cache = ReadCache::new(Counting::new(10_000));

@@ -1609,4 +1609,17 @@ mod tests {
         all.intersect(&Projection::from("x"));
         assert_eq!(all, Projection::from("x"));
     }
+
+    /// Selections that hold no entry are none: those of no entry at all,
+    /// and those that start at the last number there is.
+    #[test]
+    fn selections_of_nothing_are_none() {
+        let none = EntrySelection::none();
+        assert_eq!(none.selected(10), 0);
+        assert_eq!(runs(&none, 10), Vec::<Range<u64>>::new());
+        assert_eq!(EntrySelection::from_entry_list(&[u64::MAX]), none);
+        let last = EntrySelection::from(u64::MAX..);
+        assert_eq!(last.intersect(&EntrySelection::all()), none);
+        assert_eq!(EntrySelection::all().and_then(&last), none);
+    }
 }

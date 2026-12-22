@@ -717,5 +717,96 @@ mod tests {
             values: Scalars::I8(vec![1, 2, 3]),
         };
         assert!(fixed(3).is_sound() && !fixed(2).is_sound() && !fixed(0).is_sound());
+        // Arrays of items that are not a whole number of arrays.
+        let arrays = |n: usize| Column::Array {
+            len: 2,
+            items: Box::new(Column::Values(Scalars::I8(vec![1; n]))),
+        };
+        assert!(arrays(4).is_sound() && !arrays(3).is_sound());
+        // An unsound column has no entry to give.
+        let short = Column::Struct {
+            name: "R".into(),
+            len: 2,
+            fields: vec![("a".into(), Column::Values(Scalars::I8(vec![1])))],
+        };
+        assert_eq!(short.get(0), None);
+    }
+
+    /// Columns of objects join, and records and variants only of as many
+    /// fields or alternatives.
+    #[test]
+    fn columns_join_only_of_one_shape() {
+        let mut objects = Column::Objects(vec![Value::I32(1)]);
+        objects
+            .append(Column::Objects(vec![Value::I32(2)]))
+            .expect("objects");
+        assert_eq!(objects, Column::Objects(vec![Value::I32(1), Value::I32(2)]));
+        let record = |fields: usize| Column::Struct {
+            name: "R".into(),
+            len: 1,
+            fields: (0..fields)
+                .map(|i| (format!("f{i}"), Column::Values(Scalars::I8(vec![1]))))
+                .collect(),
+        };
+        assert!(record(1).append(record(2)).is_err());
+        assert!(record(2).append(record(1)).is_err());
+        let variant = |alternatives: usize| Column::Union {
+            tags: vec![1],
+            alternatives: (0..alternatives)
+                .map(|i| Column::Values(Scalars::I8(if i == 0 { vec![1] } else { vec![] })))
+                .collect(),
+        };
+        assert!(variant(1).append(variant(2)).is_err());
+        assert!(variant(2).append(variant(1)).is_err());
+    }
+
+    /// What gathering counts against the budget: the offsets and items of
+    /// lists, each string and each object with what it holds.
+    #[test]
+    fn gathering_counts_what_it_copies() {
+        let spent = std::cell::RefCell::new(Vec::new());
+        let budget = |n: usize| {
+            spent.borrow_mut().push(n);
+            Ok(())
+        };
+        let jagged = Column::Jagged {
+            offsets: vec![0, 2, 5],
+            values: Scalars::F32(vec![0.0; 5]),
+        };
+        jagged.gather(&[1], &budget).expect("gather");
+        // One entry of three items.
+        assert_eq!(*spent.borrow(), [(1 + 3) * size_of::<usize>()]);
+        spent.borrow_mut().clear();
+        let strings = Column::Strings(["abc"].into());
+        strings.gather(&[0], &budget).expect("gather");
+        assert_eq!(*spent.borrow(), [size_of::<String>() + 3]);
+        spent.borrow_mut().clear();
+        let value = Value::I32(7);
+        let weight = streamer::weight(&value).bytes;
+        assert!(weight > 0);
+        Column::Objects(vec![value])
+            .gather(&[0], &budget)
+            .expect("gather");
+        assert_eq!(*spent.borrow(), [size_of::<Value>() + weight]);
+    }
+
+    /// The bytes entries take: of arrays, their values; of variants, a tag
+    /// each and what they hold.
+    #[test]
+    fn bytes_are_counted_by_entry() {
+        let fixed = Column::Fixed {
+            len: 3,
+            values: Scalars::F64(vec![0.0; 9]),
+        };
+        assert_eq!(fixed.bytes(&(0..2)), 2 * 3 * 8);
+        let variant = Column::Union {
+            tags: vec![1, 2],
+            alternatives: vec![
+                Column::Values(Scalars::F64(vec![0.5])),
+                Column::Strings(["xy"].into()),
+            ],
+        };
+        // Tags, a number, and a string of two bytes after its length.
+        assert_eq!(variant.bytes(&(0..2)), 12 * 2 + 8 + (5 + 2));
     }
 }

@@ -1905,4 +1905,67 @@ mod tests {
         let formula = parse(&expression, 6).expect("bigaus");
         assert_eq!(formula.text.matches("bigaussian_pdf").count(), 28);
     }
+
+    #[test]
+    fn a_comma_in_brackets_after_a_polynomial_is_a_call_with_commas() {
+        // The first `(` and `)` after `pol1` are those inside the name in
+        // brackets: what is between them has a comma, as in `f(x,0)`.
+        assert_eq!(parse("pol1*[(a,)]", 3), Err(cannot_expand("pol1", "pol")));
+    }
+
+    #[test]
+    fn a_normalized_shortcut_next_to_linear_parts_is_left_unexpanded() {
+        // The byte after the `n` of `gausn` ends it, not the `n`.
+        let e = parse("x++gausn", 5).expect_err("x++gausn");
+        assert!(
+            e.starts_with("uses `gausn`, which ROOT reads as its shortcut but leaves unexpanded"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn every_parameter_name_is_checked_after_one_of_several_bytes() {
+        // The first name ends in a character of two bytes: the search goes
+        // on past its `]`, to the second name.
+        assert_eq!(
+            check_brackets("[é]+[a^b]"),
+            Err(
+                "has a parameter name `[a^b]` with `^`, which ROOT rewrites: name it without"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn the_scan_finds_x_where_root_finds_it() {
+        let uses_x = |s: &str| scan(s, 0).expect(s).uses_x;
+        // The exponent of a number, after a digit or a point, before a
+        // digit: what follows it is read on its own.
+        assert!(uses_x("1e5x"));
+        assert!(uses_x("1.e5x"));
+        // An `e` that is not one is a name's first byte.
+        assert!(!uses_x("ex"));
+        assert!(!uses_x("1ex"));
+        // A string is skipped whole.
+        assert!(!uses_x("\"a+x+\""));
+        // A hexadecimal number runs to the next operator, as in ROOT, over
+        // a comma.
+        assert!(!uses_x("0x1,x"));
+        // The operator that ends it is stepped over, not the byte before.
+        assert!(!uses_x("0x1x+1"));
+        // `::` is inside a name.
+        assert!(!uses_x("a::x"));
+    }
+
+    #[test]
+    fn the_scan_finds_each_parameter_after_another() {
+        assert_eq!(
+            scan("[a][b]", 0),
+            Ok(Scanned {
+                formula: "[a][b]".into(),
+                names: vec!["a".into(), "b".into()],
+                uses_x: false,
+            })
+        );
+    }
 }

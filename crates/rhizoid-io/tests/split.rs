@@ -6,12 +6,14 @@
 //! We read it into the Rust twins of the classes; we write the same rows,
 //! the tree object equal to ROOT's; ROOT (with `RHIZOID_ROOT`) reads ours,
 //! with its dictionary, as it reads its own; uproot (with
-//! `RHIZOID_ORACLE_PYTHON`) reads both the same.
+//! `RHIZOID_ORACLE_PYTHON`) reads both the same. The bases of a split
+//! object read as records are numbered in order.
 
 #![cfg(feature = "derive")]
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::objects::{Named, Object};
 use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
@@ -20,6 +22,11 @@ mod support;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
 use support::aclic::{BuildDir, user_classes};
+
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -649,4 +656,77 @@ fn classes_of_two_bases_round_trip() {
     assert_eq!(field.read(..).expect("read"), weights);
     let branch = tree.column::<f64>("best.Weighted.weight");
     assert_eq!(branch.expect("branch").read(..).expect("read"), weights);
+}
+
+#[derive(Root, Clone, Debug, PartialEq)]
+#[root(class = "SplitBaseFirst", version = 1)]
+struct BaseFirst {
+    a: i32,
+}
+
+#[derive(Root, Clone, Debug, PartialEq)]
+#[root(class = "SplitBaseSecond", version = 1)]
+struct BaseSecond {
+    b: f64,
+}
+
+/// A class of two bases, each split into a branch of its members.
+#[derive(Root, Clone, Debug, PartialEq)]
+#[root(class = "SplitTwoBases", version = 1)]
+struct TwoBases {
+    #[root(base)]
+    first: BaseFirst,
+    #[root(base)]
+    second: BaseSecond,
+    c: i8,
+}
+
+#[derive(Root, Clone, Debug, PartialEq)]
+struct TwoBasesRow {
+    two: TwoBases,
+}
+
+/// A split object read as records numbers its bases in order: the second
+/// is `:_1`.
+#[test]
+fn split_bases_are_numbered_in_order() {
+    let dir = TempDir::new("split-two-bases");
+    let path = dir.path("two_bases.root");
+    let rows: Vec<TwoBasesRow> = (0..3)
+        .map(|i| TwoBasesRow {
+            two: TwoBases {
+                first: BaseFirst { a: i },
+                second: BaseSecond {
+                    b: 0.5 * f64::from(i),
+                },
+                c: -1,
+            },
+        })
+        .collect();
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let mut t = f
+        .tree::<TwoBasesRow>("t", TreeOptions::new())
+        .expect("tree");
+    t.extend(&rows).expect("write");
+    t.finish().expect("finish");
+    f.finish().expect("close");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let tree = file.tree("t").expect("tree");
+    let top = tree.branches()[0].name().to_owned();
+    let names: Vec<String> = match tree.read(&top, ..).expect("read") {
+        Column::Struct { fields, .. } => fields.into_iter().map(|(n, _)| n).collect(),
+        other => unreachable!("not records: {other:?}"),
+    };
+    let bases: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| n.starts_with(":_"))
+        .collect();
+    assert_eq!(bases, [":_0", ":_1"], "{names:?}");
+    let read: Vec<TwoBasesRow> = tree
+        .rows::<TwoBasesRow>()
+        .expect("rows")
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(read, rows);
 }

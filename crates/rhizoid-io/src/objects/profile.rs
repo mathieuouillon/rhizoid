@@ -308,4 +308,21 @@ mod tests {
         assert!(p.set_bin_entries(vec![1.0]).is_err());
         assert_eq!(ErrorMode::SpreadG.option(), "g");
     }
+
+    /// Every error mode is stored as ROOT's number for it.
+    #[test]
+    fn error_modes_are_stored_as_root_s_numbers() {
+        let modes = [
+            ErrorMode::Mean,
+            ErrorMode::Spread,
+            ErrorMode::SpreadI,
+            ErrorMode::SpreadG,
+            ErrorMode::Other(7),
+        ];
+        let numbers: Vec<i32> = modes.iter().map(|m| m.to_i32()).collect();
+        assert_eq!(numbers, [0, 1, 2, 3, 7]);
+        for mode in modes {
+            assert_eq!(ErrorMode::from_i32(mode.to_i32()), mode);
+        }
+    }
 }

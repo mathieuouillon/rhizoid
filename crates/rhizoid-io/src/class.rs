@@ -1746,4 +1746,129 @@ mod tests {
             .member("fI", scalar(Scalar::I32));
         assert_eq!(sized(other), Some((4, 4)));
     }
+
+    /// What ROOT has no name for: a variant of nothing, a record of no name.
+    #[test]
+    fn nameless_types_have_no_root_name() {
+        assert_eq!(type_name(&FieldType::Variant(Vec::new())), None);
+        assert_eq!(type_name(&FieldType::Record(Record::new(""))), None);
+        assert_eq!(
+            type_name(&FieldType::Variant(vec![scalar(Scalar::I32)])).as_deref(),
+            Some("variant<int>")
+        );
+        assert_eq!(
+            type_name(&FieldType::Record(Record::new("Hit"))).as_deref(),
+            Some("Hit")
+        );
+    }
+
+    /// A class derives from `TObject` through its bases only: a member of
+    /// class `TObject`, or a base that is not one, does not make it one.
+    #[test]
+    fn only_bases_make_a_tobject() {
+        let tobject = || FieldType::Record(Record::new("TObject"));
+        let plain = Record::new("Plain").member("fX", scalar(Scalar::I32));
+        assert!(!inherits_tobject(
+            &Record::new("Derived").base(FieldType::Record(plain))
+        ));
+        assert!(!inherits_tobject(
+            &Record::new("Holder").member("fObject", tobject())
+        ));
+        assert!(inherits_tobject(&Record::new("Object").base(tobject())));
+    }
+
+    /// `rootcling` makes no dictionary of a `vector<atomic<int> >`: its
+    /// items cannot be copied.
+    #[test]
+    fn collections_of_atomics_have_no_dictionary() {
+        let atomic = FieldType::Atomic(Scalar::I32);
+        assert!(!root_has_dictionary(&FieldType::Vec(boxed(atomic))));
+        assert!(root_has_dictionary(&FieldType::Vec(boxed(scalar(
+            Scalar::I32
+        )))));
+    }
+
+    /// A tuple of other than two items is a `std::tuple`; of two, a
+    /// `std::pair`, unless one of them is a tuple.
+    #[test]
+    fn tuples_of_three_are_tuples() {
+        let three = FieldType::Tuple(vec![
+            scalar(Scalar::I32),
+            scalar(Scalar::F32),
+            scalar(Scalar::I32),
+        ]);
+        assert!(holds_tuple(&three));
+        let two = FieldType::Tuple(vec![scalar(Scalar::I32), scalar(Scalar::F32)]);
+        assert!(!holds_tuple(&two));
+    }
+
+    /// A map holds a tuple when its key is one, even if its value is not.
+    #[test]
+    fn maps_with_tuple_keys_hold_tuples() {
+        let three = FieldType::Tuple(vec![
+            scalar(Scalar::I32),
+            scalar(Scalar::F32),
+            scalar(Scalar::I32),
+        ]);
+        let map = FieldType::Map {
+            key: boxed(three),
+            value: boxed(scalar(Scalar::I32)),
+            ordered: true,
+        };
+        assert!(holds_tuple(&map));
+    }
+
+    /// `rootcling` makes no dictionary of an array of `std::unique_ptr`,
+    /// though it makes one of the pointer alone.
+    #[test]
+    fn arrays_of_unique_pointers_have_no_dictionary() {
+        let owned = FieldType::Owned(boxed(scalar(Scalar::I32)));
+        assert!(root_has_dictionary(&owned));
+        let array = FieldType::Array {
+            len: 2,
+            item: boxed(owned),
+        };
+        assert!(!root_has_dictionary(&array));
+    }
+
+    /// A pair with an optional value on either side is not streamed as an
+    /// object: it has no record.
+    #[test]
+    fn pairs_of_unstreamed_items_have_no_record() {
+        let number = scalar(Scalar::I32);
+        let optional = FieldType::Optional(boxed(scalar(Scalar::I32)));
+        assert!(pair(&number, &optional).is_none());
+        assert!(pair(&optional, &number).is_none());
+        let both = pair(&number, &scalar(Scalar::F32)).expect("a pair");
+        assert_eq!(both.name, "pair<int,float>");
+    }
+
+    /// A variant's index takes one byte below 255 alternatives, two from
+    /// 255 on: a variant of bytes is then twice as large.
+    #[test]
+    fn variant_indexes_grow_at_255_alternatives() {
+        let bytes = |n: usize| FieldType::Variant(vec![scalar(Scalar::U8); n]);
+        assert_eq!(layout(&bytes(2)), Some((2, 1)));
+        assert_eq!(layout(&bytes(254)), Some((2, 1)));
+        assert_eq!(layout(&bytes(255)), Some((4, 2)));
+    }
+
+    /// An array is counted by a counter member only: a plain `int` of the
+    /// name is not one.
+    #[test]
+    fn arrays_are_counted_by_counters_only() {
+        let counted = Record::new("Late")
+            .member("fN", scalar(Scalar::I32))
+            .counted("fPt", FieldType::Vec(boxed(scalar(Scalar::F32))), "fN");
+        let e = info(&counted, Holder::Streamer).expect_err("fN counts nothing");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("is counted by `fN`"), "{e}");
+        let other = Record::new("Late").counter("fM").counted(
+            "fPt",
+            FieldType::Vec(boxed(scalar(Scalar::F32))),
+            "fN",
+        );
+        let e = info(&other, Holder::Streamer).expect_err("fM counts nothing named fN");
+        assert!(e.to_string().contains("is counted by `fN`"), "{e}");
+    }
 }

@@ -904,6 +904,37 @@ mod tests {
     use super::*;
     use crate::core::error::ErrorKind;
 
+    /// Booleans and small unsigned integers are numbers too; integers are
+    /// true when not 0; a null array is empty.
+    #[test]
+    fn small_values_convert_as_numbers() {
+        assert_eq!(Value::Bool(true).as_f64(), Some(1.0));
+        assert_eq!(Value::Bool(false).as_f64(), Some(0.0));
+        assert_eq!(Value::U8(7).as_f64(), Some(7.0));
+        assert_eq!(Value::U16(300).as_f64(), Some(300.0));
+        assert!(bool::try_from(&Value::I32(5)).expect("bool"));
+        assert!(!bool::try_from(&Value::I32(0)).expect("bool"));
+        assert!(bool::try_from(&Value::Bool(true)).expect("bool"));
+        assert_eq!(
+            Vec::<f64>::try_from(&Value::Null).expect("empty"),
+            Vec::<f64>::new()
+        );
+    }
+
+    /// Arrays are shown with their first 8 values, separated by commas,
+    /// and an ellipsis only past 8.
+    #[test]
+    fn arrays_are_shown_up_to_8_values() {
+        let shown = |n: i32| {
+            let text = Value::Array(Scalars::I32((1..=n).collect())).to_string();
+            let start = text.find("] [").expect("values") + 2;
+            text.get(start..).expect("values").to_owned()
+        };
+        assert_eq!(shown(3), "[1, 2, 3]");
+        assert_eq!(shown(8), "[1, 2, 3, 4, 5, 6, 7, 8]");
+        assert_eq!(shown(9), "[1, 2, 3, 4, 5, 6, 7, 8, …]");
+    }
+
     #[test]
     fn members_are_found_through_bases() {
         let named = DynObject::new("TNamed")

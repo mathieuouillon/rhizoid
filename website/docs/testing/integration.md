@@ -4,8 +4,8 @@ sidebar_position: 4
 
 # Integration tests
 
-Each file of `crates/rhizoid-io/tests` is a program using the public API only: 63
-files, about 640 tests. By subject, with the main tests of some:
+Each file of `crates/rhizoid-io/tests` is a program using the public API only: 70
+files, about 710 tests. By subject, with the main tests of some:
 
 ## Reading
 
@@ -89,7 +89,9 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
   MGDO's events, against their bytes.
 - `geometry.rs`: geometries (`TGeoManager`), objects that point to one another, from
   ROOT and, with the corpus, nEXO's and EDepSim's.
-- `referenced.rs`: split objects a `TRef` refers to, whose `fBits` carries a process ID.
+- `referenced.rs`: split objects a `TRef` refers to, whose `fBits` carries a process ID;
+  referenced objects found in the members of a base of a base; a reference is not the
+  object it names.
 - `layouts.rs`: a class described with two layouts at one version: each object read
   with its own, and written again with it.
 - `base_members.rs`, `bases_as_members.rs`, `base_checksums.rs`: typed models find
@@ -115,6 +117,10 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 - `tuples.rs`: `std::tuple`s as ROOT on Linux writes them, their members last first: read
   by name, in an object and in branches; their columns written to an RNTuple by name; an
   object that holds one refused, and its key copied.
+- `batches_and_columns.rs`: the batches a reader plans, unknown columns told with the
+  closest name, the columns of chains, what a column writer typed at run time refuses,
+  parallel rows of files that lack a field, a file created over a longer one cut to its
+  own length, and the baskets a removed directory frees.
 
 ## Writing
 
@@ -123,7 +129,8 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 Histograms and other objects written and read back; objects read and rewritten keep what
 the models do not show; reproducible files are identical byte for byte; an aborted file
 is left not closed, and recovered as one (`an_aborted_file_is_left_not_closed`); unclosed and truncated files are recovered, or
-refused when strict; garbage is not a ROOT file.
+refused when strict; garbage is not a ROOT file. An object read from a file, whole or as
+a row's value, is written to another with the class descriptions only its file has.
 
 ### `tree_write.rs`
 
@@ -144,14 +151,24 @@ refused when strict; garbage is not a ROOT file.
 | `root_reads_a_large_tree` | many clusters |
 | `we_read_the_tree_this_root_writes` | the installed ROOT |
 
-### `ntuple_write.rs`
+### `tree_write_metadata.rs`, `tree_branches.rs`
+
+What the writer stores that reading the values back does not show: the checksums and
+type codes of collections kept whole, maps of objects kept whole, the cluster size of
+one cluster cut into baskets, two counters each shared by two fields; each leaf's name,
+title and class and which one counts the others; a split object's compression of its
+own, set by its field's name; a split object read from the middle of its tree.
+
+### `ntuple_write.rs`, `ntuple_writers.rs`
 
 The same for RNTuples: every field type, clusters and pages by size, empty ones and long
 strings, what is refused, extension in an update, damaged pages and backward offsets
 refused; `std::atomic`, `std::bitset` and `std::unique_ptr` fields from rows and from
 columns. ROOT reads them with its checks on, through `RNTupleReader` and
 `RNTupleInspector`, without a warning; the atomics, bitsets and pointers through their
-C++ types, as it reads its own (`root_ntuple_std.C`).
+C++ types, as it reads its own (`root_ntuple_std.C`). Attribute sets take neither the
+description nor the float precisions of their `RNTuple`, and their entries are cut into
+clusters by size; an `RNTuple` with a schema extension is not extended by an update.
 
 ### `writing.rs`, `writing_split.rs`, `columns.rs`, `nested.rs`, `tree_strings.rs`
 
@@ -170,7 +187,8 @@ values.
 User classes in trees: ROOT's split tree reads into the Rust twins of its classes; ours
 reads back; the tree object **equals ROOT's**; ROOT reads ours with its dictionary; the
 two byte totals agree; trees are extended, and only by their own rows; a collection
-larger than its members is refused.
+larger than its members is refused; the bases of a split object read as records are
+numbered in order.
 
 ### `twin_names.rs`
 
@@ -210,20 +228,26 @@ whole objects.
 
 ### `api.rs`
 
-The contract: paths and cycles; misuse and its errors; limits; edge values; reproducible
+The contract: paths and cycles; a directory listed inside itself walked once; misuse and its errors; limits; edge values; reproducible
 output; handles shared across threads; a `Send + Sync` check of every public type; a
 directory handle of one file refused by another.
 
-### `sources.rs`, `asynchronous.rs`, `xrootd.rs`, `dcap.rs`
+### `sources.rs`, `http_ranges.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
 
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
   changes) are retried or reported, never decoded; the over-read bound holds.
+- `http_ranges.rs`: the ranges an HTTP source asks for, sync and async: reads that end at
+  the end of the file, empty ranges not requested, one range never sent as a multi-range
+  request, one part answering several ranges, a connection hung up on retried.
 - `asynchronous.rs`: everything the sync API reads, the async API reads the same; a column
   is one request; futures are `Send`; damage fails the same way.
+- `async_handles.rs`: what async handles say of themselves: the title and description,
+  whether they are empty, what a read costs, a stream's columns, the batches it has left,
+  and the entries of a fetched batch.
 - `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
   partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
-  connections, refusals, GSI logins and delegation, requests signed at each
+  connections (a TLS handshake hung up on among them), refusals, GSI logins and delegation, requests signed at each
   `sec.level`, updates in place (commit, abort by `kXR_truncate`, lost connections, and
   a real server's under `RHIZOID_XROOTD_WRITABLE`). `a_real_gsi_server_serves_every_fixture` logs in to a real
   gsi-only `xrootd` when `RHIZOID_GSI_SERVER` is the URL of a directory with the fixtures on one (the
@@ -254,8 +278,9 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 
 | Crate | Tests |
 |---|---|
-| `rhizoid-cli` | 15: each command's output and exit code, directories inside themselves |
-| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 36: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; errors classed for retries as `object_store` classes them; URLs and their errors |
+| `rhizoid-cli` | 16: each command's output and exit code, directories inside themselves, the grid's credentials an XRootD or `gsidcap://` file takes from the environment |
+| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 44: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
+| `rhizoid-derive` | In the crate, 7: a type that holds itself refused, by its name, as `Self` or in an array, and one that only names a path through itself (`Self::LEN`, `other::Node`) accepted; a count names an earlier member; skipped fields not bound to be elements; a variant holds one value; every error of an expansion given; `rename_all = "none"`. What the derived code does is tested in `rhizoid-io`'s `derive.rs` and `ui.rs` |
 
 ## Fixtures
 
@@ -279,6 +304,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
 | `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
+| `root_counter_64.root` | ROOT, `root_counter_64.C` | arrays counted by 64-bit leaves, signed and unsigned |
 | `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |
 | `root_members.root` | ROOT, `root_members.C` | rare members |
 | `root_codecs.root` | ROOT, `root_codecs.C` | every codec |

@@ -733,4 +733,12 @@ mod tests {
         let here = std::env::current_dir().expect("cwd");
         assert_eq!(places.directories, [lexically_resolved(&here.join("b"))]);
     }
+
+    /// A directory that could not be made absolute (an empty one) is said
+    /// to be none, not to be missing.
+    #[test]
+    fn a_relative_directory_is_listed_as_none() {
+        let places = OtherFiles::new().directory("");
+        assert_eq!(places.listed_directories(), "``, which is not a directory");
+    }
 }

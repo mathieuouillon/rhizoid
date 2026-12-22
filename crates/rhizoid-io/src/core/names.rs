@@ -153,4 +153,34 @@ mod tests {
         }
         assert!(is_pattern("a*") && is_pattern("?") && !is_pattern("x[3]"));
     }
+
+    /// A name of nine letters may be three edits from the one suggested.
+    #[test]
+    fn longer_names_allow_more_edits() {
+        assert_eq!(
+            instead("abcdefghi", ["abcdefgXY"]),
+            "; did you mean `abcdefgXY`?"
+        );
+    }
+
+    /// Names past 256 bytes are not compared, whichever of the two it is.
+    #[test]
+    fn names_too_long_are_not_compared() {
+        let name = "a".repeat(256);
+        let long = "a".repeat(257);
+        assert_eq!(
+            instead(&name, [long.as_str()]),
+            format!("; there is `{long}`")
+        );
+        assert_eq!(
+            instead(&name, ["a".repeat(255).as_str()]),
+            format!("; did you mean `{}`?", "a".repeat(255))
+        );
+    }
+
+    /// Two letters are swapped at one edit only where each is the other.
+    #[test]
+    fn swaps_are_of_letters_each_the_other() {
+        assert_eq!(distance("xa", "ay", 2), Some(2));
+    }
 }

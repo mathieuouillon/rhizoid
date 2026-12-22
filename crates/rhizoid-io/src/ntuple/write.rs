@@ -2291,4 +2291,74 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// The field of a class says its type checksum follows: it reads back
+    /// with its version and checksum.
+    #[test]
+    fn class_fields_keep_their_checksum() {
+        let record = crate::columnar::Record::new("P").member("x", FieldType::Scalar(Scalar::I32));
+        let (version, checksum) = class::field_class(&record).expect("a class");
+        let fields = [("p".to_owned(), FieldType::Record(record))];
+        let state = NTupleState::build("t", RNTupleOptions::new(), &fields, 0).expect("schema");
+        let header = Header::decode(&state.header_envelope().expect("header")).expect("decode");
+        let p = &header.schema.fields[0];
+        assert_eq!(p.name, "p");
+        assert_eq!((p.type_version, p.checksum), (version, Some(checksum)));
+    }
+
+    /// Fields of other numbers of entries are refused, naming the field.
+    #[test]
+    fn fields_of_other_lengths_are_named() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-lengths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut file =
+            WritableFile::create(&dir.join("t.root"), crate::WriteOptions::new()).expect("create");
+        let fields = [
+            ("a".to_owned(), FieldType::Scalar(Scalar::I32)),
+            ("b".to_owned(), FieldType::Scalar(Scalar::I32)),
+        ];
+        let mut state = NTupleState::build("t", RNTupleOptions::new(), &fields, 0).expect("schema");
+        let columns = [
+            Column::Values(Scalars::I32(vec![1, 2])),
+            Column::Values(Scalars::I32(vec![3])),
+        ];
+        let e = state
+            .write_cluster(&mut file, &columns)
+            .expect_err("other lengths");
+        assert_eq!(e.to_string(), "field b has 1 entries, others 2");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An `RNTuple` continued by an update has a cluster group for the
+    /// entries added, which starts after the old ones.
+    #[test]
+    fn groups_of_entries_added_count_those_only() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-nt-added-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("t.root");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let mut w = f
+            .rntuple::<(i32,)>("t", RNTupleOptions::new().column_names(["x"]))
+            .expect("write");
+        w.fill((1,)).expect("fill");
+        w.fill((2,)).expect("fill");
+        w.finish().expect("finish");
+        f.finish().expect("finish");
+        let f = crate::FileWriter::update(&path, crate::UpdateOptions::new()).expect("update");
+        let options = RNTupleOptions::new()
+            .column_names(["x"])
+            .if_exists(IfExists::Extend);
+        let mut w = f.rntuple::<(i32,)>("t", options).expect("extend");
+        w.fill((3,)).expect("fill");
+        w.finish().expect("finish");
+        f.finish().expect("finish");
+        let groups: Vec<(u64, u64)> = meta(&path)
+            .footer
+            .groups
+            .iter()
+            .map(|g| (g.first_entry, g.entries))
+            .collect();
+        assert_eq!(groups, [(0, 2), (2, 1)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

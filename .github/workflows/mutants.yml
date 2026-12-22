@@ -67,6 +67,23 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-mutants@27.1.0
+      # An exclusion that names no mutant has gone stale (its code moved or
+      # changed), and the mutants it was written for are back unexplained.
+      - name: Every exclusion names a mutant
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo mutants --workspace --all-features --list --no-config > all-mutants.txt
+          python3 - <<'EOF'
+          import re, sys, tomllib
+          with open(".cargo/mutants.toml", "rb") as f:
+              patterns = tomllib.load(f).get("exclude_re", [])
+          mutants = re.sub(r"\x1b\[[0-9;]*m", "", open("all-mutants.txt").read()).splitlines()
+          stale = [p for p in patterns if not any(re.search(p, m) for m in mutants)]
+          for p in stale:
+              print(f"::error file=.cargo/mutants.toml::the exclusion {p!r} names no mutant")
+          sys.exit(1 if stale else 0)
+          EOF
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}

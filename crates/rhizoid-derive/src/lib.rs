@@ -791,3 +791,135 @@ fn bounds<'a>(types: impl Iterator<Item = &'a Type>) -> TokenStream2 {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The expansion of `#[derive(Root)]` on `input`, as text, whether it
+    /// is code or errors.
+    fn expand(input: &DeriveInput) -> String {
+        match root(input) {
+            Ok(t) | Err(t) => t.to_string(),
+        }
+    }
+
+    const HOLDS_ITSELF: &str = "cannot hold itself";
+
+    #[test]
+    fn a_type_that_holds_itself_is_refused() {
+        // By its name, inside angle brackets (punctuation, not a group).
+        let by_name = expand(&syn::parse_quote! { struct Node { next: Vec<Node> } });
+        assert!(by_name.contains(HOLDS_ITSELF), "{by_name}");
+        // As `Self`.
+        let by_self = expand(&syn::parse_quote! { struct Node { next: Vec<Self> } });
+        assert!(by_self.contains(HOLDS_ITSELF), "{by_self}");
+        // Inside a group: the brackets of an array.
+        let in_array = expand(&syn::parse_quote! { struct Node { next: [Node; 2] } });
+        assert!(in_array.contains(HOLDS_ITSELF), "{in_array}");
+    }
+
+    #[test]
+    fn paths_through_the_type_are_not_the_type_itself() {
+        // `Self::LEN` after a `;`, and `other::Node`: other things.
+        let constant = expand(&syn::parse_quote! { struct Node { x: [f32; Self::LEN] } });
+        assert!(!constant.contains(HOLDS_ITSELF), "{constant}");
+        let other = expand(&syn::parse_quote! { struct Node { x: Vec<other::Node> } });
+        assert!(!other.contains(HOLDS_ITSELF), "{other}");
+        // A type that holds nothing of itself.
+        let plain = expand(&syn::parse_quote! { struct Node { x: Vec<f32> } });
+        assert!(!plain.contains(HOLDS_ITSELF), "{plain}");
+    }
+
+    const NOT_EARLIER: &str = "must name an earlier `i32` field";
+
+    #[test]
+    fn count_names_an_earlier_member() {
+        // A later field: refused, though it is a plain member.
+        let later = expand(&syn::parse_quote! {
+            struct S {
+                #[root(count = n)]
+                v: Vec<f32>,
+                n: i32,
+            }
+        });
+        assert!(later.contains(NOT_EARLIER), "{later}");
+        // An earlier field that is not stored: refused, though it is earlier.
+        let skipped = expand(&syn::parse_quote! {
+            struct S {
+                #[root(skip)]
+                n: i32,
+                #[root(count = n)]
+                v: Vec<f32>,
+            }
+        });
+        assert!(skipped.contains(NOT_EARLIER), "{skipped}");
+        // An earlier member: its counter.
+        let earlier = expand(&syn::parse_quote! {
+            struct S {
+                n: i32,
+                #[root(count = n)]
+                v: Vec<f32>,
+            }
+        });
+        assert!(!earlier.contains(NOT_EARLIER), "{earlier}");
+        assert!(earlier.contains("counter (\"n\")"), "{earlier}");
+    }
+
+    #[test]
+    fn skipped_fields_are_not_bound_to_be_elements() {
+        let out = expand(&syn::parse_quote! {
+            struct S {
+                x: f32,
+                #[root(skip)]
+                cache: Cache,
+            }
+        });
+        assert!(out.contains("f32 : _p :: Element"), "{out}");
+        assert!(!out.contains("Cache : _p :: Element"), "{out}");
+    }
+
+    #[test]
+    fn a_variant_holds_one_value() {
+        const ONE_VALUE: &str = "a variant holds one value";
+        let two = expand(&syn::parse_quote! { enum E { A(f32, i32) } });
+        assert!(two.contains(ONE_VALUE), "{two}");
+        let one = expand(&syn::parse_quote! { enum E { A(f32), B(i32) } });
+        assert!(!one.contains(ONE_VALUE), "{one}");
+    }
+
+    /// Every error of an expansion is given, in one compile error each.
+    #[test]
+    fn errors_are_all_given() {
+        assert!(Errors::default().finish().is_ok());
+        let mut errors = Errors::default();
+        errors.push(Span::call_site(), "the first mistake");
+        errors.push(Span::call_site(), "the second mistake");
+        let out = errors.finish().expect_err("two errors").to_string();
+        assert_eq!(out.matches("compile_error").count(), 2, "{out}");
+        assert!(out.contains("the first mistake"), "{out}");
+        assert!(out.contains("the second mistake"), "{out}");
+    }
+
+    /// `rename_all = "none"` keeps the fields' names, after a `"root"` too,
+    /// and is no mistake.
+    #[test]
+    fn rename_all_none_keeps_the_names() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[root(rename_all = "root")]
+            #[root(rename_all = "none")]
+            struct S { x: f32 }
+        };
+        let mut errors = Errors::default();
+        let c = container(&input, &mut errors);
+        assert!(!c.rename_all);
+        assert!(errors.0.is_empty());
+        let renamed: DeriveInput = syn::parse_quote! {
+            #[root(rename_all = "root")]
+            struct S { x: f32 }
+        };
+        let mut errors = Errors::default();
+        assert!(container(&renamed, &mut errors).rename_all);
+        assert!(errors.0.is_empty());
+    }
+}

@@ -3987,6 +3987,23 @@ mod tests {
         );
     }
 
+    /// Only a pair is read at its latest version: a class without a
+    /// description of the version said is refused, though it has another.
+    #[test]
+    fn classes_other_than_pairs_need_the_version_said() {
+        let elements = vec![StreamerElement::new_scalar("fA", Scalar::I32)];
+        let info = StreamerInfo::new_class(9, "Hit", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(&[0, 0, 0, 7], 0);
+        assert!(d.object_members(&mut r, "Hit", 1, Said::Nothing).is_ok());
+        let mut r = RBuffer::new(&[0, 0, 0, 7], 0);
+        let e = d
+            .object_members(&mut r, "Hit", 11, Said::Nothing)
+            .expect_err("no version 11");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
     /// A symmetric matrix as ROOT writes it (`tests/cross/root_symmetric.C`):
     /// its triangle, unfolded, whatever follows it. One cut short, or not
     /// square, is refused.
@@ -5125,5 +5142,180 @@ mod tests {
             "{e}"
         );
         assert!(e.to_string().contains(", and nothing says which, "), "{e}");
+    }
+
+    /// Objects of one of two layouts, read member by member, keep the
+    /// checksum of theirs, and the decoder says it kept one; it is as deep
+    /// after them as before.
+    #[test]
+    fn objects_read_member_by_member_keep_their_layout() {
+        let (set, _, b) = two_tracks();
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        assert!(!d.kept_layout());
+        let body = [&2.5_f64.to_be_bytes()[..], &7_i32.to_be_bytes()].concat();
+        let objects = d
+            .member_wise_objects(&mut RBuffer::new(&body, 0), "Track", 1, Said::Branch(b), 1)
+            .expect("member by member");
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].get("fPt"), Some(&Value::F64(2.5)));
+        assert_eq!(objects[0].get("fId"), Some(&Value::I32(7)));
+        assert_eq!(objects[0].layout_checksum(), Some(b));
+        assert!(d.kept_layout());
+        assert_eq!(d.depth, 0);
+    }
+
+    /// The objects of a loop member (`Marker* fItems; //[fN]`) that cannot
+    /// be read are kept as their bytes, when a byte count says where they
+    /// end; without one, or of a damaged object, it is an error.
+    #[test]
+    fn loops_of_objects_not_read_are_kept_as_their_bytes() {
+        let holder = StreamerInfo::new_class(
+            9,
+            "Holder",
+            1,
+            vec![
+                StreamerElement::new_counter("fN"),
+                StreamerElement::new_loop("fItems", "Marker", "fN"),
+            ],
+            |_, _| None,
+        );
+        let marker = StreamerInfo::new_class(9, "Marker", 4, Vec::new(), |_, _| None);
+        let set = StreamerSet::new(vec![holder, marker]);
+        let read = |items: &[u8]| {
+            let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+            let bytes = counted(&[0, 1], &[&1_i32.to_be_bytes()[..], items].concat());
+            d.object(&mut RBuffer::new(&bytes, 0), "Holder")
+        };
+        // A marker of a version not described, with a byte: unsupported.
+        let item = counted(&[0, 3], &[7]);
+        let framed = counted(&[0, 1], &item);
+        let holder = read(&framed).expect("kept as bytes");
+        assert_eq!(
+            holder.get("fItems"),
+            Some(&Value::Opaque {
+                class: "Marker*".to_owned(),
+                bytes: framed.clone(),
+            })
+        );
+        // Without a byte count, nothing says where the loop ends.
+        let bare = [&[0, 1][..], &item].concat();
+        let e = read(&bare).expect_err("no byte count");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        // A marker cut short is damaged, not unsupported.
+        let short = counted(&[0, 1], &[0]);
+        let e = read(&short).expect_err("cut short");
+        assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
+    }
+
+    /// The object of a key of a class of a template that is no collection
+    /// is the key's own, at id 0, as one of any other class.
+    #[test]
+    fn objects_of_class_templates_are_the_key_s_own() {
+        let boxed = StreamerInfo::new_class(
+            9,
+            "Box<int,float>",
+            1,
+            vec![StreamerElement::new_scalar("fN", Scalar::I32)],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![boxed]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let bytes = counted(&[0, 1], &7_i32.to_be_bytes());
+        let v = d
+            .key(&mut RBuffer::new(&bytes, 0), "Box<int,float>")
+            .expect("the key's object");
+        let o = v.as_object().expect("an object");
+        assert_eq!(o.get("fN"), Some(&Value::I32(7)));
+        assert_eq!(o.id(), Some(0));
+    }
+
+    /// A base of a streamer of its own (`TArrayD`) of objects read member
+    /// by member is read whole, by that streamer, even where the file
+    /// describes it.
+    #[test]
+    fn bases_of_their_own_streamers_are_read_whole() {
+        let tarray = StreamerInfo::new_class(
+            9,
+            "TArrayD",
+            1,
+            vec![StreamerElement::new_scalar("fN", Scalar::I32)],
+            |_, _| None,
+        );
+        let wrapper = StreamerInfo::new_class(
+            9,
+            "Wrapper",
+            1,
+            vec![StreamerElement::new_base("TArrayD", 1, "")],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![tarray, wrapper]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let bytes = [&1_i32.to_be_bytes()[..], &1.5_f64.to_be_bytes()].concat();
+        let mut r = RBuffer::new(&bytes, 0);
+        let objects = d
+            .member_wise_objects(&mut r, "Wrapper", 1, Said::Nothing, 1)
+            .expect("member by member");
+        let base = objects[0].base("TArrayD").expect("the base");
+        assert_eq!(base.get("fN"), Some(&Value::I32(1)));
+        assert_eq!(
+            base.get("fArray")
+                .and_then(Value::as_array)
+                .map(Scalars::to_f64_vec),
+            Some(vec![1.5])
+        );
+        assert_eq!(r.remaining(), 0);
+    }
+
+    /// The members of an object without its header are read with the
+    /// description of the version said, not the newest.
+    #[test]
+    fn members_alone_are_read_with_the_version_said() {
+        let hit = |version, members: &[(&str, Scalar)]| {
+            let members = members
+                .iter()
+                .map(|&(name, s)| StreamerElement::new_scalar(name, s))
+                .collect();
+            StreamerInfo::new_class(9, "Hit", version, members, |_, _| None)
+        };
+        let set = StreamerSet::new(vec![
+            hit(1, &[("fA", Scalar::I32)]),
+            hit(2, &[("fA", Scalar::I32), ("fB", Scalar::F32)]),
+        ]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let bytes = 7_i32.to_be_bytes();
+        let mut r = RBuffer::new(&bytes, 0);
+        let hit = d
+            .object_members(&mut r, "Hit", 1, Said::Nothing)
+            .expect("version 1");
+        assert_eq!(hit.version(), 1);
+        assert_eq!(hit.get("fA"), Some(&Value::I32(7)));
+        assert_eq!(hit.get("fB"), None);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    /// Strings of a pair (`kSTLstring`, 365), of objects read member by
+    /// member, have no header: each is its length and bytes.
+    #[test]
+    fn strings_of_pairs_read_member_by_member_have_no_header() {
+        let named = StreamerInfo::new_class(
+            9,
+            "Named",
+            1,
+            vec![StreamerElement::new_pair_string("fS")],
+            |_, _| None,
+        );
+        let set = StreamerSet::new(vec![named]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let bytes = [2, b'h', b'i', 2, b'y', b'o'];
+        let mut r = RBuffer::new(&bytes, 0);
+        let objects = d
+            .member_wise_objects(&mut r, "Named", 1, Said::Nothing, 2)
+            .expect("member by member");
+        let strings: Vec<Option<&str>> = objects
+            .iter()
+            .map(|o| o.get("fS").and_then(Value::as_str))
+            .collect();
+        assert_eq!(strings, [Some("hi"), Some("yo")]);
+        assert_eq!(r.remaining(), 0);
     }
 }

@@ -891,4 +891,102 @@ mod tests {
             .expect_err("nothing listens");
         assert_eq!(http_error(e).kind(), HttpErrorKind::Connect);
     }
+
+    /// Commas inside brackets or parentheses do not end a field.
+    #[test]
+    fn commas_in_brackets_do_not_split_fields() {
+        assert_eq!(
+            debug_fields("ClientOptions { a: (1, 2), b: [3, 4], c: 5 }"),
+            Some(vec![("a", "(1, 2)"), ("b", "[3, 4]"), ("c", "5")])
+        );
+    }
+
+    /// `randomize_addresses` is read, and refused when it is no flag.
+    #[test]
+    fn randomize_addresses_that_does_not_parse_is_refused() {
+        assert_eq!(
+            refused(&ClientOptions::new().with_config(Key::RandomizeAddresses, "maybe")),
+            "Generic rhizoid-object-store error: the option `randomize_addresses` is \"maybe\", \
+             which is not true or false"
+        );
+    }
+
+    /// The source of the shuffle gives other numbers each time.
+    #[test]
+    fn random_numbers_differ() {
+        let numbers: Vec<u64> = (0..4).map(|_| random()).collect();
+        assert!(
+            numbers.iter().any(|n| *n != numbers[0]),
+            "the same number each time: {numbers:?}"
+        );
+    }
+
+    /// Each item may stay where it is: the last of two is swapped with
+    /// itself when the source picks its own index.
+    #[test]
+    fn shuffle_may_leave_an_item_in_place() {
+        let mut two = [0, 1];
+        shuffle(&mut two, || 1);
+        assert_eq!(two, [0, 1]);
+        let mut two = [0, 1];
+        shuffle(&mut two, || 0);
+        assert_eq!(two, [1, 0]);
+    }
+
+    /// The error of a request to a server that accepts one connection and
+    /// answers it with `answer`.
+    fn error_of_server(answer: fn(std::net::TcpStream)) -> HttpError {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("a free port").port();
+        let server = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                answer(stream);
+            }
+        });
+        let client = rhizoid_io::io::AsyncHttpSource::client_builder()
+            .expect("builder")
+            .no_proxy()
+            .build()
+            .expect("client");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let e = rt
+            .block_on(async { client.get(format!("http://127.0.0.1:{port}/")).send().await })
+            .expect_err("no answer");
+        server.join().expect("server");
+        http_error(e)
+    }
+
+    /// A connection closed before the answer is a `Request` error, which
+    /// `object_store` retries, as with its own client.
+    #[test]
+    fn a_connection_closed_before_the_answer_is_a_request_error() {
+        let e = error_of_server(|mut stream| {
+            use std::io::Read as _;
+            // The whole request is read, so the close is an orderly one.
+            let mut seen = Vec::new();
+            let mut buf = [0_u8; 1024];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+        });
+        assert_eq!(e.kind(), HttpErrorKind::Request, "{e}");
+    }
+
+    /// A connection reset (closed with the request unread) is an
+    /// `Interrupted` error, which `object_store` retries.
+    #[test]
+    fn a_connection_reset_is_interrupted() {
+        let e = error_of_server(|stream| {
+            // Wait for the request, then close without reading it: the
+            // system resets the connection.
+            let _ = stream.peek(&mut [0_u8; 1]);
+        });
+        assert_eq!(e.kind(), HttpErrorKind::Interrupted, "{e}");
+    }
 }

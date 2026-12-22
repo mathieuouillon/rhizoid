@@ -1993,4 +1993,112 @@ mod tests {
         is::<File>();
         is::<Directory>();
     }
+
+    /// The colons of a Windows drive and of a URL's scheme and host are the
+    /// file's; a digit before a colon is no drive.
+    #[test]
+    fn targets_split_after_drives_and_hosts() {
+        assert_eq!(split_target("root://h/a:b"), ("root://h/a", "b"));
+        assert_eq!(split_target("1:x"), ("1", "x"));
+        assert_eq!(
+            split_target("C:/data/run.root:Events"),
+            ("C:/data/run.root", "Events")
+        );
+    }
+
+    /// Values read as `Value` away from a file have the default budget,
+    /// 8 GiB: two numbers fit.
+    #[test]
+    fn values_read_away_from_a_file_have_a_budget() {
+        use crate::columnar::{Column, ColumnType};
+        use crate::streamer::{Scalars, Value};
+        assert_eq!(DEFAULT_READ_BUDGET, 8 << 30);
+        let values = <Value as ColumnType>::from_column(Column::Values(Scalars::I32(vec![1, 2])))
+            .expect("within the budget");
+        assert_eq!(values, [Value::I32(1), Value::I32(2)]);
+    }
+
+    /// A check is ok only with no error and no early stop.
+    #[test]
+    fn a_check_is_ok_only_without_errors_or_a_stop() {
+        let mut report = CheckReport::default();
+        assert!(report.is_ok());
+        report.stopped = Some("a record past the end".to_owned());
+        assert!(!report.is_ok());
+        report.stopped = None;
+        report
+            .errors
+            .push((FileOffset::new(100), "damaged".to_owned()));
+        assert!(!report.is_ok());
+    }
+
+    /// A free segment of one byte (first and last the same) is read; one
+    /// that ends before it starts is refused, and `check` reports it.
+    #[test]
+    fn free_segments_of_one_byte_are_read_and_inverted_ones_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("rhizoid-free-segments-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("free.root");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
+        f.finish().expect("finish");
+        let bytes = std::fs::read(&path).expect("read");
+        std::fs::remove_dir_all(&dir).ok();
+        let file = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+        assert!(!file.is_empty());
+        let segments = match file.free_list() {
+            Ok(segments) => segments,
+            Err(e) => unreachable!("free list: {e}"),
+        };
+        assert!(!segments.is_empty(), "a file lists the space past its end");
+        assert!(file.check().expect("check").is_ok());
+        let h = &file.inner.header;
+        let at = usize::try_from(h.seek_free.get()).expect("small");
+        let len = usize::try_from(h.nbytes_free).expect("small");
+        let key = KeyHeader::decode(&mut RBuffer::new(&bytes[at..at + len], 0)).expect("key");
+        // The first segment: its version, then its first and last places.
+        let data = at + usize::from(key.key_len);
+        let version = i16::from_be_bytes([bytes[data], bytes[data + 1]]);
+        let width = if version > 1000 { 8 } else { 4 };
+        let place = |b: &[u8]| b.iter().fold(0_u64, |acc, &x| (acc << 8) | u64::from(x));
+        let last = place(&bytes[data + 2 + width..data + 2 + 2 * width]);
+        assert_eq!(last, segments[0].last.get());
+        let with_first = |first: u64| {
+            let mut patched = bytes.clone();
+            patched[data + 2..data + 2 + width].copy_from_slice(&first.to_be_bytes()[8 - width..]);
+            File::from_source(patched, ReadOptions::new()).expect("open")
+        };
+        let one = match with_first(last).free_list() {
+            Ok(segments) => segments,
+            Err(e) => unreachable!("a segment of one byte: {e}"),
+        };
+        assert_eq!((one[0].first.get(), one[0].last.get()), (last, last));
+        let inverted = with_first(last + 1);
+        match inverted.free_list() {
+            Ok(_) => unreachable!("an inverted segment is refused"),
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Malformed, "{e}"),
+        }
+        let report = inverted.check().expect("check");
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(!report.is_ok());
+    }
+
+    /// An error in the root directory record reports its offset in the
+    /// file: the record starts fNbytesName bytes after fBEGIN, and its
+    /// fNbytesKeys 10 bytes into it.
+    #[test]
+    fn a_bad_root_directory_record_reports_its_offset() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let mut bytes = std::fs::read(path).expect("read");
+        let header = FileHeader::decode(&bytes).expect("header");
+        let at = header.begin().get() + u64::from(header.nbytes_name) + 10;
+        let i = usize::try_from(at).expect("offset");
+        bytes
+            .get_mut(i..i + 4)
+            .expect("in the file")
+            .copy_from_slice(&(-1i32).to_be_bytes());
+        let e = File::from_source(bytes, ReadOptions::new()).expect_err("negative fNbytesKeys");
+        assert!(e.to_string().contains("negative fNbytesKeys"), "{e}");
+        assert_eq!(e.offset(), Some(FileOffset::new(at)), "{e}");
+    }
 }

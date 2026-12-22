@@ -11,13 +11,6 @@ all_features = true
 exclude_re = [
     # Debug output.
     "impl (std::)?fmt::Debug for",
-    "impl Debug for",
-    # Fast paths for arrays of the element type: the general path writes
-    # the same bytes.
-    "delete match arm \\(Scalar::(F64|F32|I32), Array::(F64|F32|I32)\\(v\\)\\) in write_array",
-    # Bytes of one byte are already in either order.
-    "replace > with >= in NTupleState::elements",
-    "delete match arm kind::INT8 \\| kind::UINT8 \\| kind::CHAR in encode_page",
     # Bit fields with no bit in common: `|` and `^` are the same.
     "replace \\| with \\^ in anchor",
     "replace \\| with \\^ in Datime::from_parts",
@@ -29,7 +22,6 @@ exclude_re = [
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
     "replace \\| with \\^ in open$",
-    "replace \\| with \\^ in check_protocol",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
     "replace \\| with \\^ in tlv",
@@ -44,10 +36,7 @@ exclude_re = [
     "replace declared_len -> u64 with (0|1)",
     "replace (\\+ with (-|\\*)|> with (==|<|>=)|>= with <|\\|\\| with &&) in Tree::decode_window",
     # Capacity hints: they change allocations, not results.
-    "replace (/ with (%|\\*)|\\.min\\(ROOM\\)) in (roo_code_repo|roo_linked_list)",
-    "replace / with (%|\\*) in roo_code_repo::map",
     "replace / with (%|\\*) in decode_key_list",
-    "replace / with (%|\\*) in Decoder<'s>::map",
     "replace Le<'a>::remaining -> usize with (0|1)",
     # The LZMA dictionary size: the stream differs in size, not content.
     "replace / with (%|\\*) in lzma_encode",
@@ -60,7 +49,6 @@ exclude_re = [
     # A chunked blob exactly as long as its whole file, which no file holds:
     # the check only bounds the allocation before the chunks are read.
     "replace > with >= in read_blob",
-    "replace > with (==|>=) in NTupleState::write_cluster",
     "in WritableFile::moved_key",
     # A field inside one rhizoid does not read (a kind it does not know, a
     # collection with no offsets, a variant with no switch) is refused as
@@ -103,7 +91,6 @@ exclude_re = [
     # TList 3, TObjArray 2): no file to test them with.
     "replace match guard (outer|self)\\.version > 2 with true in StreamerElement::(decode|encode)",
     "replace > with >= in StreamerElement::(decode|encode)",
-    "replace > with >= in Decoder<'s>::(collection|map)",
     "replace > with >= in StreamerInfo::decode",
     # ROOT clears the mantissa's bit `nbits` wherever it packs a float
     # (`TBufferFile.cxx`, checked in 6.42): whether the mask keeps it changes
@@ -135,8 +122,6 @@ exclude_re = [
     "replace > with >= in commit_steps",
     # Loops for ever: a timeout, where a test would catch a wrong result.
     "replace <= with > in walk",
-    # Built for other systems than the one the mutants run on.
-    "replace lock -> Result<std::fs::File> with Ok\\(Default::default\\(\\)\\)",
     # Nothing to add before the first element: zero elements of zeros.
     "replace > with >= in Reading<'_>::values_of",
     # Reserving for several pages at once, and taking a page's values whole
@@ -158,8 +143,6 @@ exclude_re = [
     "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in File::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
-    # Built for other systems than the one the mutants run on (`wasm32`).
-    "stack\\.rs:\\d+:\\d+: replace deeper -> R with Default::default\\(\\)",
     # A test's padding, all of one value, indexed with any number below its
     # length: the same.
     "stack\\.rs:\\d+:\\d+: replace % with / in tests::down",
@@ -253,4 +236,328 @@ exclude_re = [
     # `:` of `::` is then one, but only after a name or a one-byte name
     # `:`, where an operator is allowed, so no formula tells them apart.
     "formula\\.rs:\\d+:24: replace - with \\+ in operator_at",
+    # A `count` that names its own field: that field is the counted one, not a
+    # member nor a counter, so it is refused with `<=` too.
+    "replace < with <= in resolve_counts",
+    # An I/O timeout among a reqwest error's causes makes `is_timeout` true,
+    # so the error is a `Timeout` before the causes are looked at.
+    "delete match arm std::io::ErrorKind::TimedOut in http_error",
+    # The `rs256` of builds without `gcp`, which is compiled out of the
+    # mutants' build (it has every feature). The `gcp` one's signer has no
+    # `Default`.
+    "crypto\\.rs:\\d+:\\d+: replace rs256 -> object_store::Result<Box<dyn Signer>> with Ok\\(Box::new\\(Default::default\\(\\)\\)\\)",
+    # The value of a missing member of these types is already their default
+    # (Owned(None), an empty string or vector, None, ROOT's default TObject or
+    # TNamed): the same value either way.
+    "replace <impl Element for (Owned<T>|Bitset<N>|String|Vec<T>|Option<T>|Object|Named)>::missing -> Self with Default::default\\(\\)",
+    # ROOT and rhizoid list the cycles of a name newest first: the first key
+    # seen of a name is its last cycle, and keeping it on an equal cycle keeps
+    # the same one.
+    "references\\.rs:\\d+:\\d+: replace > with == in File::references",
+    # On Unix, where the mutants run, a path has a root exactly when it is
+    # absolute; the two differ on Windows only (`\data`).
+    "other_files\\.rs:\\d+:\\d+: replace \\|\\| with && in locate",
+    # The byte-count flag is bit 30. The length next to it only has that bit
+    # set for a collection entry of 1 GiB or more, so `|` and `^` give the
+    # same word for any entry a test can hold.
+    "lists\\.rs:\\d+:\\d+: replace \\| with \\^ in Lists::entry",
+    # The fuzz target's entry point for lists (`_fuzz` feature), named `fuzz`
+    # alone: run by `cargo fuzz`, not by the tests.
+    "lists\\.rs:\\d+:\\d+: replace \\| with (&|\\^) in fuzz$",
+    # Branches nest at most MAX_BRANCH_DEPTH (64) deep, so no branch is at
+    # depth 64 or more. Below PRINTED_DEPTH (64), `<` and `<=` print the same
+    # lines.
+    "replace < with <= in <impl fmt::Display for Tree>::fmt::lines",
+    # Capacity hints for a column before its baskets are read: they change
+    # allocations, not values. An arm or guard left out reserves nothing, and
+    # an empty array put in early is the same one `finish` puts in, of the
+    # same type (the bits are u32 either way).
+    "(delete match arm Kind::Values\\{.*\\}|replace / with (%|\\*)|replace - with \\+|replace < with (<=|==|>)|delete !|replace match guard !self\\.bits with (true|false)) in Builder::reserve$",
+    # The fallback of `at` for a place past a row: every row read has
+    # b.len()+1 places, so it is never used.
+    "names\\.rs:\\d+:\\d+: replace / with % in distance",
+    # Where `i` or `j` is 0 the letters before them are None, so the swap test
+    # fails either way: `i > 0 && j > 0` adds nothing.
+    "names\\.rs:\\d+:31: replace && with \\|\\| in distance",
+    # Going back to the `*` itself rather than past it takes one more turn to
+    # the same state, and retrying from the same letter tries the same places
+    # again; a star's end that does not move loops for ever (a timeout).
+    "names\\.rs:\\d+:\\d+: replace \\+ with \\* in matches",
+    # Not stepping past a `*` loops for ever: a timeout. Anchored on its
+    # line: the steps of the next arm have the same text and column.
+    "names\\.rs:78:19: replace \\+= with \\*= in matches",
+    # Fast paths for arrays of the element type: the general path writes the
+    # same bytes.
+    "delete match arm \\(Scalar::(F64|F32|I32), Scalars::(F64|F32|I32)\\(v\\)\\) in write_array",
+    # Bit fields with no bit in common (version 10 and 0x4000): `|` and `^`
+    # are the same.
+    "replace \\| with \\^ in begin_pairs",
+    # With exactly 4 bytes left and no byte count bit in the first one, the
+    # word read has no byte count either: a version alone both ways.
+    "frame\\.rs:\\d+:\\d+: replace < with <= in read_header",
+    # A table of 0 rows filled is 0 rows either way.
+    "known\\.rs:\\d+:23: replace > with >= in table",
+    # Built only for wasm32, not the system the mutants run on.
+    "stack\\.rs:\\d+:\\d+: replace deeper -> Result<R> with Ok\\(Default::default\\(\\)\\)",
+    # A test helper that goes some way down the stack: what the test checks
+    # holds at any depth it stops at.
+    "streamer/stack\\.rs:\\d+:(39: replace > with (<|>=)|47: replace \\+ with -|55: replace / with %) in tests::plain_down$",
+    # Taking the descriptions of the other classes, the class is never found
+    # and is taken again for ever: a timeout.
+    "streamer/mod\\.rs:\\d+:54: replace == with != in closure",
+    # The number in `polN(M)` is read up to its `)`: more bytes after the `)`
+    # change nothing. Anchored on its line: the same text and column hold a
+    # caught mutant of the digits' length.
+    "objects/function/formula\\.rs:1040:49: replace \\- with \\+ in Steps::pol_n$",
+    # The scan over a degree's digits stays where it is: it loops for ever.
+    "formula\\.rs:\\d+:25: replace \\+= with \\*= in Steps::pol_n",
+    # The fallback for a fixed parameter's index past i32: an index into the
+    # parameters, which never is.
+    "function/mod\\.rs:\\d+:70: delete - in Function1::convolution",
+    # A letter that is not a name byte: the scan of a name takes no byte and
+    # stays where it is, for ever.
+    "(delete !|replace != with ==) in is_name_char",
+    # Steps of the scans around a `^` that stay or turn back: they loop for
+    # ever. Anchored on lines: the same text and column hold caught mutants
+    # of other steps.
+    "formula\\.rs:(1324:22: replace -= with (\\+=|/=)|1354:22: replace \\+= with -=|1329:18: replace -= with /=) in exponentiation",
+    # Ends of the scans around a `^` that are never reached: off the text the
+    # byte is 0, which is neither an operator nor a bracket, so the scan goes
+    # on for ever.
+    "formula\\.rs:\\d+:(23: replace >= with <|(28|56|34): replace && with \\|\\|) in exponentiation",
+    # A search that starts again where it found a name, or before it, finds
+    # the same name again for ever.
+    "formula\\.rs:\\d+:(34|35|48): replace \\+ with (\\*|-) in left_unexpanded",
+    # A search that runs while nothing is found searches again for ever, and a
+    # scan over `cheb` digits that stays where it is loops for ever.
+    "formula\\.rs:\\d+:(19: replace != with ==|26: replace \\+= with \\*=) in left_unexpanded",
+    # Steps of the scan that stay where they are loop for ever. The one past a
+    # hexadecimal number lands on its operator, which the next turn steps over
+    # anyway.
+    "formula\\.rs:\\d+:15: replace \\+= with \\*= in scan",
+    # Steps back over a string or a number's exponent: the scan reads them
+    # again for ever, or underflows. Anchored on lines: the same text and
+    # column hold caught mutants of other steps.
+    "formula\\.rs:16(18|24):15: replace \\+= with -= in scan",
+    # Steps of the scans of names, hexadecimal numbers and strings that stay
+    # or turn back, or a name scan that stops before its first byte: they loop
+    # for ever.
+    "formula\\.rs:\\d+:(19: replace \\+= with (\\*=|-=)|23: replace \\+= with -=|22: replace (\\+ with -|== with !=)) in scan",
+    # After `[...]` the scan stops on the `]` instead of past it, and the next
+    # turn steps over the `]`.
+    "formula\\.rs:\\d+:21: replace \\+ with \\* in scan",
+    # An `e` before a `+` or `-` read as a name rather than an exponent: the
+    # name `e` is not x, and the name ends at the sign either way.
+    "formula\\.rs:\\d+:69: replace \\|\\| with && in scan",
+    # A search that answers at the wrong place makes the scans that call it
+    # find the same thing again for ever.
+    "replace \\+ with \\* in Text::index",
+    # The backward search never stops before the text: off it the byte is 0,
+    # and it loops for ever.
+    "formula\\.rs:\\d+:18: replace < with > in Text::is_a_parameter_name",
+    # Steps of the searches for the brackets that stay or turn the wrong way:
+    # they loop for ever.
+    "replace (-= with (\\+=|/=)|\\+= with (\\*=|-=)) in Text::is_a_parameter_name",
+    # Scans of a name that stay, turn back, or go off the text, where the byte
+    # 0 counts as a name byte: they loop for ever.
+    "replace (&& with \\|\\||-= with (\\+=|/=)|\\+= with (\\*=|-=)) in Text::token",
+    # The scan back over the variable before `polN` stays, turns, or runs off
+    # the text, where the byte 0 counts as a name byte: it loops for ever.
+    "formula\\.rs:\\d+:(22: replace && with \\|\\||51: replace && with \\|\\||15: replace -= with (\\+=|/=)) in pol_variable",
+    # A search that starts again where it found the pattern, or before it,
+    # finds the same one again for ever.
+    "formula\\.rs:\\d+:34: replace \\+ with (\\*|-) in pol_everywhere",
+    # Empty intervals of a selection: `from_intervals` drops every interval
+    # that does not end after it starts. The step on equal ends goes to
+    # intervals that meet neither, so the same result comes out.
+    "read/mod\\.rs:\\d+:\\d+: replace < with <= in EntrySelection::(from_ranges|intersect|and_then)",
+    # The end of an interval that runs to the last entry: the general sum
+    # gives the same `u64::MAX`. The entries counted before an interval never
+    # pass where it starts.
+    "read/mod\\.rs:\\d+:(36|54): replace == with != in EntrySelection::and_then$",
+    # Both defaults are every entry, or every column: the same value.
+    "replace (<impl From<RangeFull> for EntrySelection>::from|Projection::all) -> Self with Default::default\\(\\)",
+    # An empty run makes no batch. Trees' and RNTuples' clusters cover all
+    # their entries, so the cluster past them only ever adds a batch of
+    # nothing, which is dropped.
+    "read/mod\\.rs:\\d+:(22: replace < with <=|54: replace > with (<|==|>=)) in ReaderBuilder<H>::plan$",
+    # Checking a selection that does not reach the next part against the parts
+    # so far cannot fail. After the last part, callers stop at the first None.
+    "replace && with \\|\\| in Walk<H>::next",
+    # A step that stays at 0 (the first part, the first cluster): loops for
+    # ever, a timeout.
+    "replace \\+= with \\*= in (Walk<H>::next|ColumnWriter<'a>::append)",
+    # Asking for a cluster of none of the entries buffered: trees and RNTuples
+    # give none (`first_reaching` and `cluster_entries` both refuse 0
+    # entries).
+    "replace < with <= in ColumnWriter<'a>::append",
+    # Baskets written here and ROOT's have large keys; the check differs only
+    # for a file past 2 GiB, which no test can write.
+    "(delete !|replace && with \\|\\|) in WritableFile::place_basket",
+    # Built for other systems than the one the mutants run on (not Unix).
+    "replace lock -> Result<LockGuard> with Ok\\(Default::default\\(\\)\\)",
+    # A blob starts inside a record. An offset at the end of one record is the
+    # start of the next, which is the one found.
+    "update\\.rs:\\d+:27: replace < with <= in payload",
+    # A directory made in this update has no old list of keys (place 0), which
+    # `freed` passes over. An old one at 0 is none.
+    "write/update\\.rs:\\d+:19: replace && with \\|\\| in commit_steps$",
+    # The flags of a field record have no bit in common: bit 1 for a
+    # repetition and bit 4 for a type checksum. `|` and `^` are the same here.
+    "replace \\| with \\^ in NTupleState::header_envelope",
+    # This mutant only shows on a schema extension that has fields but no
+    # columns, or columns but no fields. No writer we test with makes one:
+    # ROOT's extensions add fields together with their columns. Anchored on
+    # its line: the `&&`s of the next lines have the same column.
+    "write\\.rs:996:13: replace && with \\|\\| in NTupleState::continue_from",
+    # A collection of collections not taken as whole is written by the
+    # encoder, value by value: the same bytes (one header of version 10,
+    # counts, values), only slower.
+    "delete match arm Column::List\\{items, \\.\\.\\} in is_whole",
+    # The fast path for collections of numbers and strings in a split member:
+    # the encoder's general path writes the same bytes.
+    "replace match guard is_whole\\(column\\) with false in streamed$",
+    # The count is checked to have no bit of kByteCountMask before the mask is
+    # set: `|` and `^` are the same.
+    "replace \\| with \\^ in collection_header",
+    # Offsets of single values divided by 1 are the same offsets: the next arm
+    # gives them, copied.
+    "replace match guard inner == 1 with false in jagged",
+    # Columns of arrays come from the field's own type (rows, or checked by
+    # the column writer): their length is always the branch's.
+    "replace match guard \\*len == inner with true in jagged",
+    # With no shared counter there is no group to check: checking always only
+    # costs time.
+    "replace TreeState::shares_counters -> bool with true",
+    # A TLeafO's fMinimum and fMaximum are bools: 0 as an int is written as
+    # the byte of false, the same.
+    "delete match arm \"TLeafO\" in TreeState::leaf",
+    # Only counters and strings keep a longest value; every other leaf's is 0,
+    # its fMaximum either way.
+    "replace match guard is_range with true in TreeState::leaf",
+    # Columns of fixed arrays come from the field's own type, or are checked
+    # by the column writer: their length is always the branch's.
+    "replace match guard n == len with true in BranchState::bytes",
+    # Only the wording of an error for a column of another kind than its
+    # branch, which the row types and the column writer's checks never give.
+    "delete match arm \\(Layout::(Text|One\\(_\\)|Fixed\\(\\.\\.\\)), _\\) in BranchState::bytes",
+    # Loops for ever: the bisection stops narrowing, a timeout, where a test
+    # would catch a wrong result.
+    "replace (- with \\+|> with >=|\\+ with \\*|/ with %) in first_reaching",
+    # Starts kept for a member of fixed size are never written (flush passes
+    # none without entry offsets) and are cleared: only memory.
+    "replace > with >= in Node::fill_from",
+    # Members of a collection always have entry offsets, and the size of an
+    # entry is used only for branches without them.
+    "replace match guard self\\.counted_by\\.is_none\\(\\) with true in Node::flush",
+    # A std::string member the writer describes always has code 365 or 500,
+    # and a TString none of 300, 365 or 500: `&&` and `||` agree.
+    "split\\.rs:\\d+:54: replace && with \\|\\| in streamed$",
+    # The off-Unix variant of the ids (none sent): built for other systems
+    # than the one the mutants run on.
+    "dcap\\.rs:\\d+:\\d+: replace Ids::of_process -> Self with Default::default\\(\\)",
+    # macOS's EPROTOTYPE check, built only on Apple systems, not where the
+    # mutants run (the unit test checks it on macOS).
+    "dcap/gsi\\.rs:\\d+:\\d+: replace == with != in closed$",
+    # Only a reqwest client built without TLS refuses https://, and every
+    # build the mutants run has TLS in reqwest: no such error can be made in a
+    # test.
+    "http_common\\.rs:\\d+:\\d+: replace == with != in transport$",
+    # The processors the mutants run on have the instructions graviola needs:
+    # the answer is true there.
+    "replace cpu_supported -> bool with true",
+    # The error of builds without `xrootd-tls`, compiled out of the mutants'
+    # build, which has every feature (tests/xrootd.rs checks its message
+    # without the feature).
+    "replace no_tls -> Failure with Default::default\\(\\)",
+    # Protocol flags with no bit in common (kXR_secreqs, kXR_ableTLS,
+    # kXR_wantTLS): `|` and `^` are the same.
+    "xrootd\\.rs:\\d+:\\d+: replace \\| with \\^ in (tls_flags|connect)$",
+    # The off-Unix variant (no id), built for other systems than the one the
+    # mutants run on. Anchored on its line: the Unix variant has the same name
+    # and column.
+    "xrootd_env\\.rs:30:5: replace effective_uid -> Option<u32> with Some\\((0|1)\\)",
+    # A test's clean-up of its temporary directory: what is left behind
+    # changes no test's result.
+    "replace tests::<impl Drop for TempDir>::drop with \\(\\)",
+    # Bit fields with no bit in common (a digit's high and low nibbles; the
+    # delegate and sign-request options): `|` and `^` are the same.
+    "replace \\| with \\^ in (hex_number|Handshake::start_with)$",
+    # kXR_open options with no bit in common: `|` and `^` are the same.
+    "replace \\| with \\^ in (open_new|open_update)$",
+    # The options of an open that changes a file, a constant of bits with none
+    # in common: `|` and `^` are the same.
+    "xrootd_sign\\.rs:\\d+:\\d+: replace \\| with \\^$",
+    # The arm of builds without `xrootd-tls` and its guard: with every feature
+    # the guard is true and the arm is never reached.
+    "xrootd_proto\\.rs:\\d+:\\d+: (replace match guard cfg!\\(feature = \"xrootd-tls\"\\) with true|delete match arm \"roots\" \\| \"xroots\") in Url::parse",
+    # Loops for ever looking for a stream id that is taken: a timeout, where a
+    # test would catch a wrong result.
+    "delete ! in Demux::register",
+    # The Windows and WASI versions of read_exact_at and write_all_at. They
+    # are built only for those systems, not for the Unix system the mutants
+    # run on. Only they have a loop; the whole functions are anchored on
+    # their lines, as the Unix versions have the same name and column.
+    "rhizoid-source/src/lib\\.rs:\\d+:\\d+: (delete !|replace match guard e\\.kind\\(\\) == io::ErrorKind::Interrupted with (true|false)|replace (\\+=|==) with (-=|\\*=|!=)) in (read_exact_at|write_all_at)$",
+    "rhizoid-source/src/lib\\.rs:(236|258|562|579):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    # When the buffer is already exactly as long as the write's end, the
+    # resize is to the length it already has, so nothing changes.
+    "replace < with <= in <impl WriteAt for Vec<u8>>::write_all_at",
+    # A std File keeps no buffer, so its flush does nothing. sync_data only
+    # affects whether data survives a crash, and on a regular file it does not
+    # fail, so no test can see either one.
+    "replace <impl WriteAt for std::fs::File>::(flush|sync) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # The stride of an axis at index dim is reached only for a 1-D histogram's
+    # z stride, which is multiplied by z = 0. The result is the same.
+    "objects/hist\\.rs:\\d+:31: replace < with <= in Core<T>::in_range$",
+    # l is where a '<' is and r where a '>' is, so they are never equal. l <=
+    # r and l < r give the same answer.
+    "streamer/info\\.rs:\\d+:\\d+: replace < with <= in StreamerElement::kind_of$",
+    # Without the arm, a bool goes through as_i64 as 0 or 1 and comes back as
+    # the same bool.
+    "streamer/value\\.rs:\\d+:\\d+: delete match arm Value::Bool\\(b\\) in <impl TryFrom<&Value> for bool>::try_from$",
+    # The envelope's type is 16 bits and its length is shifted past them: bit
+    # fields with no bit in common, so `|` and `^` give the same word.
+    "ntuple/write\\.rs:\\d+:\\d+: replace \\| with \\^ in Le::envelope",
+    # A field more than MAX_DEPTH deep is Unsupported and plans nothing, and
+    # every other field's sub-fields are fewer than MAX_DEPTH deep, so the
+    # depth check never fires: a depth that stays at 0 plans the same pages.
+    "ntuple/mod\\.rs:\\d+:\\d+: replace \\+ with \\* in RNTuple::plan_field",
+    # An async file opens only from a valid file, which is never empty:
+    # is_empty is always false.
+    "replace AsyncFile<S>::is_empty -> bool with false",
+    # The count is checked below 0x3FFFFFFE, so bit 30 is never set in it: `|`
+    # and `^` give the same value.
+    "replace \\| with \\^ in WBuffer::patch_byte_count",
+    # Loops for ever when the walk ends inside a free segment (it steps to the
+    # end and continues): a timeout, where a test would catch a wrong result.
+    "core/walk\\.rs:\\d+:\\d+: replace < with <= in walk$",
+    # With < the eviction loop keeps popping an empty list forever: the first
+    # read hangs, and a test cannot tell a hang from slowness.
+    "cache\\.rs:\\d+:\\d+: replace > with < in <impl ReadAt for ReadCache<S>>::read_at$",
+    # With != a pool with free permits waits on the condition variable
+    # forever, and nothing wakes it: every request hangs.
+    "http\\.rs:\\d+:\\d+: replace == with != in HttpPool::acquire$",
+    # In reqwest every connection error and every timeout is also a request,
+    # body or decode error (is_request, is_body or is_decode is true for it),
+    # so joining is_connect or is_timeout to the next test with && still
+    # retries the same errors.
+    "http_common\\.rs:\\d+:(16|34): replace \\|\\| with && in transport$",
+    # A file that opened has bytes: a file of none is refused by File::open,
+    # so is_empty is always false.
+    "replace File::is_empty -> bool with false",
+    # Without the arm the last arm runs, and with no cluster size it also
+    # gives DEFAULT_AUTO_FLUSH: the same fAutoFlush.
+    "delete match arm \\(false, None\\) in TreeState::object",
+    # Only records of the file as it was are passed to `freed` (old key lists,
+    # directory keys, the old free list and StreamerInfo), and each of them
+    # starts before the old end, never at it.
+    "write/update\\.rs:\\d+:\\d+: replace < with <= in freed$",
+    # Loops for ever: the index stays at 0 and the list grows, a timeout,
+    # where a test would catch a wrong result.
+    "replace \\+= with \\*= in preorder$",
+    # On an empty string literal `""` the step becomes 0 and the scan loops
+    # for ever: some test hangs and the run times out, though the formula
+    # tests already fail on it.
+    "formula\\.rs:\\d+:22: replace \\+ with \\* in scan$",
 ]

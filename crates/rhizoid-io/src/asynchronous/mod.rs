@@ -707,4 +707,41 @@ mod tests {
                 .is_err()
         );
     }
+
+    /// An empty range inside fetched bytes reads as no bytes; an inverted
+    /// one is refused as such, not taken for bytes not fetched yet.
+    #[test]
+    fn prefetched_reads_empty_ranges_and_refuses_inverted_ones() {
+        let p = Prefetched::new(100);
+        p.insert(&[at(10, 20)], vec![Bytes::from(vec![7_u8; 10])])
+            .expect("insert");
+        assert_eq!(p.read_at(at(12, 12)).expect("empty").len(), 0);
+        assert_eq!(
+            p.read_at(at(15, 12)).expect_err("inverted").kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(p.take_missing(), None);
+    }
+
+    /// The source left in a handle of an async file answers nothing.
+    #[test]
+    fn a_detached_source_refuses_every_read() {
+        let d = detached();
+        let e = d.len().expect_err("no length");
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+        assert_eq!(
+            e.to_string(),
+            "a handle of an async file read synchronously"
+        );
+        let e = d.read_at(at(0, 4)).expect_err("no bytes");
+        assert_eq!(e.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn normalize_drops_empty_ranges_and_duplicates() {
+        assert_eq!(
+            normalize(vec![at(5, 9), at(3, 3), at(1, 2), at(5, 9), at(7, 6)]),
+            [at(1, 2), at(5, 9)]
+        );
+    }
 }

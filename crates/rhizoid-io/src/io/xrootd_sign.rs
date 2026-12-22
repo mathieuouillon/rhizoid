@@ -469,4 +469,19 @@ mod tests {
              d311181b95db49ab9496105061b4d7152814433a57e06b3adef4defd05459b79"
         );
     }
+
+    /// Each option of an open that changes the file makes it signed, at
+    /// the compatible level; a request cut after its options is screened by
+    /// them, and refused.
+    #[test]
+    fn every_option_that_changes_a_file_is_signed() {
+        let compatible = Signer::new(&requirements(1, FORCE, &[]), None).expect("a signer");
+        for bit in [0x0002, 0x0008, 0x0020, 0x0200] {
+            assert!(compatible.needs(&open(bit)), "{bit:#06x}");
+        }
+        assert!(!compatible.needs(&open(0x0010 | 0x0400 | 0x0100)));
+        let mut signer = Signer::new(&requirements(1, FORCE, &[]), None).expect("a signer");
+        let e = signer.sign(&open(0x0002)[..8]).expect_err("cut short");
+        assert_eq!(e.to_string(), "a request shorter than its header");
+    }
 }

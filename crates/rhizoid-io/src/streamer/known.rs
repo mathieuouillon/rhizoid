@@ -1174,3 +1174,80 @@ fn zigzag_var_int(r: &mut ObjectReader<'_>) -> Result<i32> {
         "an MGTWaveform's sample is a variable-length integer past 32 bits",
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::buffer::RBuffer;
+    use crate::core::error::ErrorKind;
+    use crate::streamer::{
+        Decoder, OnMismatch, StreamerElement, StreamerInfo, StreamerSet, builtin,
+    };
+
+    /// `body` behind a byte count and `version`.
+    fn framed(version: i16, body: &[u8]) -> Vec<u8> {
+        let mut all = version.to_be_bytes().to_vec();
+        all.extend_from_slice(body);
+        let len = u32::try_from(all.len()).expect("small");
+        let mut out = (0x4000_0000_u32 | len).to_be_bytes().to_vec();
+        out.extend_from_slice(&all);
+        out
+    }
+
+    /// A `TDataSet` named `d` (a `TNamed`, no parent, no list), described
+    /// as STAR's files describe it.
+    fn data_set() -> (StreamerSet, Vec<u8>) {
+        let set = StreamerSet::new(vec![StreamerInfo::new_class(
+            9,
+            "TDataSet",
+            1,
+            vec![
+                StreamerElement::new_base("TNamed", 1, ""),
+                StreamerElement::new_pointer("fParent", "TDataSet", true),
+                StreamerElement::new_pointer("fList", "TSeqCollection", true),
+            ],
+            |_, _| None,
+        )]);
+        let tobject = [0, 1, 0, 0, 0, 0, 3, 0, 0, 0];
+        let named = framed(1, &[&tobject[..], &[1, b'd'], &[0]].concat());
+        (set, framed(1, &[&named[..], &[0; 8]].concat()))
+    }
+
+    /// The room a table's rows are counted for is that of each row's
+    /// objects added up: a descriptor of many rows reads within a budget
+    /// a few times that, and not within one row's room short of it.
+    #[test]
+    fn table_rows_are_counted_against_the_budget() {
+        let (set, data_set) = data_set();
+        let n = 1000_usize;
+        let filled = i64::try_from(n).expect("few");
+        let rows = vec![0u8; n * 64];
+        let bytes = [
+            &[0, 4][..],
+            &data_set,
+            &1000_i32.to_be_bytes(),
+            &filled.to_be_bytes(),
+            &DESCRIPTOR_ROW_BYTES.to_be_bytes(),
+            &rows,
+        ]
+        .concat();
+        let read = |budget: usize| {
+            let mut d = Decoder::new(&set, builtin(), OnMismatch::Fail)
+                .decoders(Decoders::builtin())
+                .within(u64::try_from(budget).expect("small"));
+            d.whole(&mut RBuffer::new(&bytes, 0), "TTableDescriptor")
+        };
+        let per_row = size_of::<Value>()
+            + size_of::<DynObject>()
+            + DESCRIPTOR_ROW.len() * size_of::<(Arc<str>, Value)>();
+        let table = read(n * per_row * 3).expect("within the budget");
+        let table = table.as_object().expect("an object");
+        let got = table
+            .get("fTable")
+            .and_then(Value::as_list)
+            .map(<[Value]>::len);
+        assert_eq!(got, Some(n));
+        let e = read(n * per_row - per_row).expect_err("past the budget");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    }
+}

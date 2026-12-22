@@ -1134,10 +1134,10 @@ fn items(
 mod tests {
     use std::sync::Arc;
 
-    use super::{Node, streamed};
+    use super::{Node, Starts, streamed};
     use crate::ErrorKind;
     use crate::columnar::Column;
-    use crate::streamer::{self, DynObject, StreamerElement, Value};
+    use crate::streamer::{self, DynObject, Scalar, Scalars, StreamerElement, Value};
 
     /// An entry whose objects refer to others in it is refused: its tags
     /// would count from the entry's start, not the basket's key.
@@ -1165,6 +1165,83 @@ mod tests {
              second object of a class), which a tree's basket does not keep; write the objects \
              under keys of their own"
         );
+    }
+
+    /// Numbers, eight bytes each, big-endian.
+    fn longs(values: &[i64]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    /// Numbers of another type than the member's are converted value by
+    /// value, not copied as they are: a scalar, and a fixed array.
+    #[test]
+    fn numbers_of_another_type_are_converted() {
+        let set = Arc::new(streamer::StreamerSet::default());
+        let ints = Scalars::I32(vec![1, -2, 3, -4]);
+        let el = StreamerElement::new_scalar("x", Scalar::I64);
+        let column = Column::Values(ints.clone());
+        let (data, starts) = streamed(&el, &column, &column, (&set, streamer::Deep::write(false)))
+            .expect("converted");
+        assert_eq!(data, longs(&[1, -2, 3, -4]));
+        assert!(matches!(starts, Starts::At(ref at) if *at == [0, 8, 16, 24]));
+        let el = StreamerElement::new_fixed_array("a", Scalar::I64, 2);
+        let column = Column::Fixed {
+            len: 2,
+            values: ints,
+        };
+        let (data, starts) = streamed(&el, &column, &column, (&set, streamer::Deep::write(false)))
+            .expect("converted");
+        assert_eq!(data, longs(&[1, -2, 3, -4]));
+        assert!(matches!(starts, Starts::At(ref at) if *at == [0, 16]));
+    }
+
+    /// A counted array of numbers of another type than the member's goes
+    /// value by value, where its count is not in the entry's object: it is
+    /// refused, not copied.
+    #[test]
+    fn counted_numbers_of_another_type_are_not_copied() {
+        let set = Arc::new(streamer::StreamerSet::default());
+        let el = StreamerElement::new_var_array("a", Scalar::I64, "n", "Sv", 1);
+        let values = Column::Jagged {
+            offsets: vec![0, 1],
+            values: Scalars::I32(vec![5]),
+        };
+        let owner = Column::Struct {
+            name: "Sv".to_owned(),
+            len: 1,
+            fields: vec![
+                ("n".to_owned(), Column::Values(Scalars::I32(vec![1]))),
+                ("a".to_owned(), values.clone()),
+            ],
+        };
+        let e = streamed(&el, &owner, &values, (&set, streamer::Deep::write(false)))
+            .map(|_| ())
+            .expect_err("the count is not in the entry's object");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+    }
+
+    /// A counted array is written as a byte that says whether it has values,
+    /// then its values.
+    #[test]
+    fn counted_arrays_say_whether_they_have_values() {
+        let set = Arc::new(streamer::StreamerSet::default());
+        let el = StreamerElement::new_var_array("a", Scalar::I32, "n", "Sv", 1);
+        let values = Column::Jagged {
+            offsets: vec![0, 2, 2],
+            values: Scalars::I32(vec![7, 8]),
+        };
+        let owner = Column::Struct {
+            name: "Sv".to_owned(),
+            len: 2,
+            fields: vec![
+                ("n".to_owned(), Column::Values(Scalars::I32(vec![2, 0]))),
+                ("a".to_owned(), values.clone()),
+            ],
+        };
+        let (data, starts) =
+            streamed(&el, &owner, &values, (&set, streamer::Deep::write(false))).expect("streamed");
+        assert_eq!(data, [1, 0, 0, 0, 7, 0, 0, 0, 8, 0]);
+        assert!(matches!(starts, Starts::At(ref at) if *at == [0, 9]));
     }
 
     /// What the file holds of a branch.

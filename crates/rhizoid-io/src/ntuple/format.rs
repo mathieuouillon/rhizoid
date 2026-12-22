@@ -1145,4 +1145,25 @@ mod tests {
         let e = page_list(&seal(PAGE_LIST, &body), 0xABCD).expect_err("sharded");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
+
+    /// A record frame smaller than its own size field, or larger than the
+    /// bytes left, is refused, whatever the record reads; one that fits is
+    /// read, and the cursor lands at its end.
+    #[test]
+    fn record_frames_must_fit_their_size() {
+        for size in [0_i64, 4, 7, 17, 100] {
+            let mut data = size.to_le_bytes().to_vec();
+            data.extend_from_slice(&[0; 8]);
+            let mut le = Le::new(&data);
+            let e = le.record(|_| Ok(())).expect_err("refused");
+            assert_eq!(e.kind(), ErrorKind::UnexpectedEof, "size {size}");
+        }
+        for size in [8_i64, 16] {
+            let mut data = size.to_le_bytes().to_vec();
+            data.extend_from_slice(&[0; 8]);
+            let mut le = Le::new(&data);
+            le.record(|_| Ok(())).expect("fits");
+            assert_eq!(le.remaining(), 16 - usize::try_from(size).expect("small"));
+        }
+    }
 }

@@ -2471,4 +2471,88 @@ Kyo8PGKIAORrAgEF
              a5f914cfb228a710de4171e396e7b6cf859e"
         );
     }
+
+    /// The chain sent stops at its first authority, which also names the
+    /// issuer: an intermediate one, though it is not self-issued.
+    #[test]
+    fn chains_stop_at_their_first_authority() {
+        let (leaf, sub, root) = (checked("leaf.pem"), checked("sub.pem"), checked("root.pem"));
+        let leaf_pem = leaf.pem().expect("pem");
+        let sub_hash = format!("{}.0", name_hash(sub.subject()).expect("hash"));
+        let root_hash = format!("{}.0", name_hash(root.subject()).expect("hash"));
+        assert_ne!(sub_hash, root_hash);
+        let mut proxy = holder();
+        proxy.chain = vec![leaf, sub, root];
+        assert_eq!(proxy.chain_pem().expect("chain"), leaf_pem.into_bytes());
+        assert_eq!(proxy.issuer_hash().expect("hash"), sub_hash);
+    }
+
+    /// An empty signed value is refused, not read as nothing.
+    #[test]
+    fn empty_signatures_are_refused() {
+        let public = holder().key.to_public_key();
+        let e = recover(&public, &[], "a value").expect_err("empty");
+        assert_eq!(
+            e.to_string(),
+            "a value: 0 bytes, not a whole number of 128-byte signatures"
+        );
+    }
+
+    /// In a group of 15 (not a prime): p - 1 is refused as a generator,
+    /// and a secret of 1 as degenerate, though the client's value is not.
+    #[test]
+    fn diffie_hellman_values_at_the_edges_are_refused() {
+        let number = |n: u8| BoxedUint::from_be_slice(&[n], 512).expect("number");
+        let offer = |g: u8, public: u8| DhOffer {
+            params_text: Vec::new(),
+            p: number(15),
+            g: number(g),
+            public: number(public),
+        };
+        let e = agree(&offer(14, 4), true, &[1]).err().expect("p - 1");
+        assert_eq!(
+            e.to_string(),
+            "the server's Diffie-Hellman generator or value is out of range"
+        );
+        // Ours is 2^2 = 4, the secret 4^2 = 16 = 1.
+        let e = agree(&offer(2, 4), true, &[2])
+            .err()
+            .expect("a secret of 1");
+        assert_eq!(
+            e.to_string(),
+            "the Diffie-Hellman values are degenerate: the server's group is not a good one"
+        );
+    }
+
+    /// A user's certificate logs in from the version that takes them.
+    #[test]
+    fn certificates_log_in_from_their_version() {
+        let login = Login {
+            host: "localhost",
+            user: None,
+            delegate: false,
+            tls: false,
+        };
+        let start = |version| {
+            let authorities = Authorities {
+                dir: PathBuf::from("none"),
+                options: "XrootdOptions",
+            };
+            let offer = Offer {
+                version,
+                padded: true,
+            };
+            Handshake::start_with(
+                &login,
+                offer,
+                holder(),
+                authorities,
+                b"abcdefgh".to_vec(),
+                now(),
+            )
+        };
+        assert!(start(VERSION_CERT_KEY).is_ok());
+        let e = start(VERSION_CERT_KEY - 1).expect_err("too old");
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+    }
 }
