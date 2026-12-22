@@ -22,14 +22,23 @@ cargo install cargo-mutants
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs
 ```
 
-A mutant that cannot change what the library does is excluded in `.cargo/mutants.toml`,
-**with the reason**. There are about eighty, mostly of these kinds:
+A mutant no test can catch is excluded in `.cargo/mutants.toml`, **with the reason**. There
+are about two hundred, mostly of these kinds:
 
 - bit fields that share no bit, where `|` and `^` are the same operation;
 - capacity hints, which change allocations and not results;
 - guards that another check makes always true;
+- defaults equal to the value they replace;
 - class versions older than any existing file;
-- limits at sizes no test can allocate.
+- limits at sizes no test can allocate;
+- loops that never end, where the run times out instead of a test failing;
+- code built only for other systems (off Unix, wasm32) or features the mutants' build leaves out;
+- test helpers, which cargo-mutants mutates too.
+
+A mutant that changes only an error's wording or the offset it reports is not excluded: a
+test checks the error. Each exclusion names its mutant by column and function, not by line,
+since lines move with every edit; a line is named only where two mutants of one function share
+their text and column, and the comment says so.
 
 ### What it found
 

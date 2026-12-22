@@ -33,6 +33,10 @@ All notable changes, per release.
   field would have read as its item.
 - The error for an `RNTuple` with an unknown feature flag names the flag
   and says what to do.
+- **Project:** every mutant a full sweep left alive is killed by a test or
+  excluded in `.cargo/mutants.toml` with its reason; the item leaves the
+  roadmap. The tests need one more ROOT fixture, arrays counted by 64-bit
+  leaves (`root_counter_64.root`).
 
 ### Fixed
 

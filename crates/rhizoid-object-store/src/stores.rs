@@ -880,17 +880,26 @@ mod tests {
     }
 
     /// The options of `from_url` are the environment's variables of
-    /// Unicode name and value, all of them.
+    /// Unicode name and value, all of them, each with its value. Failures
+    /// name keys and counts only: values may be secrets.
     #[test]
     fn the_environment_is_every_unicode_variable() {
-        let expected: Vec<(String, String)> = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
-            .collect();
-        // Cargo runs the tests with its own variables set.
-        assert!(
-            expected.iter().any(|(k, _)| k == "CARGO_MANIFEST_DIR"),
-            "{expected:?}"
-        );
-        assert_eq!(environment().collect::<Vec<_>>(), expected);
+        let options: Vec<(String, String)> = environment().collect();
+        // Cargo runs the tests with the package's name set.
+        let name = options
+            .iter()
+            .find(|(k, _)| k == "CARGO_PKG_NAME")
+            .map(|(_, v)| v.as_str());
+        assert_eq!(name, Some(env!("CARGO_PKG_NAME")));
+        for (k, v) in &options {
+            assert!(
+                std::env::var_os(k).is_some_and(|value| value == v.as_str()),
+                "{k} is not given its value"
+            );
+        }
+        let unicode = std::env::vars_os()
+            .filter(|(k, v)| k.to_str().is_some() && v.to_str().is_some())
+            .count();
+        assert_eq!(options.len(), unicode, "the count of Unicode variables");
     }
 }

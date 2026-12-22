@@ -27,7 +27,7 @@ struct Dir(PathBuf);
 impl Dir {
     fn new(tag: &str) -> Self {
         let p = std::env::temp_dir().join(format!(
-            "rhizoid-survivors-ntuple-{tag}-{}",
+            "rhizoid-ntuple-writers-{tag}-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&p).expect("temp dir");

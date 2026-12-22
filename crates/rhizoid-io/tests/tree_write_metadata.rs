@@ -1,20 +1,19 @@
 //! What the tree writer stores that reading the values back does not show:
-//! the checksums and type codes of collections kept whole, the cluster size
-//! of one cluster cut into baskets, and fields sharing counters.
+//! the checksums and type codes of collections kept whole, maps of objects
+//! kept whole, the cluster size of one cluster cut into baskets, and two
+//! counters each shared by two fields.
 
 #![cfg(feature = "derive")]
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
 
-fn out(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rhizoid-survivors-tw-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir.join(name)
-}
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
 
 /// The objects of a list member (`fBranches`, `fLeaves`).
 fn list<'o>(o: &'o DynObject, member: &str) -> Vec<&'o DynObject> {
@@ -65,12 +64,13 @@ struct Nested {
     vvs: Vec<Vec<String>>,
 }
 
-/// Collections kept whole have the checksums ROOT gives their classes,
-/// which are of no formula of the name for vectors of vectors and of
-/// strings.
+/// Collections kept whole are written with the checksums `tree::write`
+/// keeps for vectors of vectors and of strings (taken from ROOT, as no
+/// formula of the name gives them): each branch has its own.
 #[test]
-fn collections_kept_whole_have_roots_checksums() {
-    let path = out("checksums.root");
+fn collections_kept_whole_have_their_classes_checksums() {
+    let dir = TempDir::new("tree-write-checksums");
+    let path = dir.path("checksums.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
     let mut t = f.tree::<Nested>("t", TreeOptions::new()).expect("write");
     t.fill(Nested {
@@ -111,7 +111,6 @@ fn collections_kept_whole_have_roots_checksums() {
     for (name, checksum) in wanted {
         assert_eq!(int(branch(&tree, name), "fCheckSum"), checksum, "{name}");
     }
-    std::fs::remove_file(&path).ok();
 }
 
 /// With an array behind a pointer: not split in a collection, kept whole.
@@ -133,7 +132,8 @@ struct Whole {
 /// of their own: -1, as ROOT writes them.
 #[test]
 fn collections_kept_whole_have_no_type_of_their_own() {
-    let path = out("whole.root");
+    let dir = TempDir::new("tree-write-whole");
+    let path = dir.path("whole.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
     let mut t = f.tree::<Whole>("t", TreeOptions::new()).expect("write");
     t.fill(Whole {
@@ -154,7 +154,6 @@ fn collections_kept_whole_have_no_type_of_their_own() {
         let l = leaf(b);
         assert_eq!((int(l, "fID"), int(l, "fType")), (-1, -1), "{name}");
     }
-    std::fs::remove_file(&path).ok();
 }
 
 #[derive(Root, Clone, Debug, PartialEq, Default)]
@@ -165,7 +164,8 @@ struct MapRow {
 /// A map of objects that are not split is kept whole.
 #[test]
 fn maps_of_objects_not_split_are_kept_whole() {
-    let path = out("map.root");
+    let dir = TempDir::new("tree-write-map");
+    let path = dir.path("map.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
     let t = f
         .tree::<MapRow>("t", TreeOptions::new())
@@ -176,7 +176,6 @@ fn maps_of_objects_not_split_are_kept_whole() {
     let file = File::open(&path, ReadOptions::new()).expect("open");
     let tree = file.tree("t").expect("tree");
     assert!(tree.find_branch("m").is_some());
-    std::fs::remove_file(&path).ok();
 }
 
 #[derive(Root, Clone, Debug, PartialEq, Default)]
@@ -195,7 +194,8 @@ struct Placed {
 /// size, or readers would take the baskets' boundaries for clusters.
 #[test]
 fn one_cluster_of_split_baskets_records_its_size() {
-    let path = out("split_cut.root");
+    let dir = TempDir::new("tree-write-split-cut");
+    let path = dir.path("split_cut.root");
     let rows: Vec<Placed> = (0..100)
         .map(|i| Placed {
             p: Point {
@@ -223,7 +223,6 @@ fn one_cluster_of_split_baskets_records_its_size() {
         .collect::<Result<_, _>>()
         .expect("read");
     assert_eq!(back, rows);
-    std::fs::remove_file(&path).ok();
 }
 
 #[derive(Root, Clone, Debug, PartialEq, Default)]
@@ -243,7 +242,8 @@ struct TwoCounters {
 /// between the first two: each pair is checked on its own.
 #[test]
 fn two_shared_counters_are_checked_apart() {
-    let path = out("two_counters.root");
+    let dir = TempDir::new("tree-write-two-counters");
+    let path = dir.path("two_counters.root");
     let rows = vec![
         TwoCounters {
             a: vec![1.0, 2.0],
@@ -283,5 +283,4 @@ fn two_shared_counters_are_checked_apart() {
     };
     assert_eq!(counts("n"), [2, 0]);
     assert_eq!(counts("m"), [3, 1]);
-    std::fs::remove_file(&path).ok();
 }

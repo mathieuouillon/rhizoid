@@ -106,16 +106,32 @@ Locally, for one file:
 cargo mutants -p rhizoid-io -f crates/rhizoid-io/src/tree/write.rs
 ```
 
-A surviving mutant needs a test that catches it, unless it cannot change
-what the library does: a `Debug` impl, a fast path writing the same bytes
-as the general one, a guard on a case that cannot arise, a parallel
-window's size. Those are excluded in `.cargo/mutants.toml`, each with why.
-An exclusion names the mutant by its column, not its line, which changes
-with every edit above it:
+A surviving mutant needs a test that catches it, unless no test can:
+
+- it cannot change what the library does: a `Debug` impl, a fast path
+  writing the same bytes as the general one, a guard on a case that cannot
+  arise, a parallel window's size, a default equal to the value it
+  replaces;
+- it loops for ever, so the run times out where a test would catch a wrong
+  result;
+- it is in code built only for other systems (off Unix, wasm32) or other
+  features, which the mutants' build does not compile;
+- it is in a test helper, which cargo-mutants mutates too.
+
+Those are excluded in `.cargo/mutants.toml`, each with why. A mutant that
+only changes an error's wording or offset is not one of them: a test checks
+the error. An exclusion names the mutant by its column, not its line, which
+changes with every edit above it:
 
 ```text
 "tree/mod\\.rs:\\d+:70: replace < with <= in ...",
 ```
+
+A line is named only where two mutants of one function share their text
+and column (two `cfg` variants of a function, or two steps of one scan
+written alike), and the comment above it says so. The workflow's first
+job fails on an exclusion that names no mutant, as one does once its code
+moves or changes.
 
 ### Benchmarks
 

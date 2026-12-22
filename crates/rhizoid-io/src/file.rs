@@ -2082,4 +2082,23 @@ mod tests {
         assert_eq!(report.errors.len(), 1, "{report:?}");
         assert!(!report.is_ok());
     }
+
+    /// An error in the root directory record reports its offset in the
+    /// file: the record starts fNbytesName bytes after fBEGIN, and its
+    /// fNbytesKeys 10 bytes into it.
+    #[test]
+    fn a_bad_root_directory_record_reports_its_offset() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let mut bytes = std::fs::read(path).expect("read");
+        let header = FileHeader::decode(&bytes).expect("header");
+        let at = header.begin().get() + u64::from(header.nbytes_name) + 10;
+        let i = usize::try_from(at).expect("offset");
+        bytes
+            .get_mut(i..i + 4)
+            .expect("in the file")
+            .copy_from_slice(&(-1i32).to_be_bytes());
+        let e = File::from_source(bytes, ReadOptions::new()).expect_err("negative fNbytesKeys");
+        assert!(e.to_string().contains("negative fNbytesKeys"), "{e}");
+        assert_eq!(e.offset(), Some(FileOffset::new(at)), "{e}");
+    }
 }

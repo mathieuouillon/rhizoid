@@ -1,8 +1,8 @@
-//! What the other HTTP tests left unpinned (found by mutation testing): the
-//! URL a source reports, reads that end at the end of the file, empty
-//! ranges, a single range never sent as a multi-range request, a server
-//! that answers several ranges with one part covering them, and a
-//! connection the server hangs up on, which is retried.
+//! The ranges an HTTP source asks for, sync and async: the URL it reports,
+//! reads that end at the end of the file, empty ranges not requested, one
+//! range never sent as a multi-range request, a server that answers
+//! several ranges with one part covering them, and a connection the
+//! server hangs up on, which is retried.
 
 #![cfg(feature = "http")]
 

@@ -325,6 +325,21 @@ mod tests {
         }
     }
 
+    /// Too few edges, or edges that are not finite, are refused for what
+    /// they are, not for the axis they would make.
+    #[test]
+    fn variable_axes_say_what_is_wrong_with_the_edges() {
+        for edges in [&[][..], &[1.0], &[f64::NEG_INFINITY, 1.0], &[0.0, f64::NAN]] {
+            let err = Axis::variable(edges).expect_err("refused");
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{edges:?}");
+            assert!(
+                err.to_string()
+                    .contains("at least two finite, strictly increasing values"),
+                "{edges:?}: {err}"
+            );
+        }
+    }
+
     #[test]
     fn edges_are_root_s() {
         let a = Axis::uniform(10, 0.0, 10.0).expect("axis");

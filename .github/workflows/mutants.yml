@@ -67,6 +67,21 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-mutants@27.1.0
+      # An exclusion that names no mutant has gone stale (its code moved or
+      # changed), and the mutants it was written for are back unexplained.
+      - name: Every exclusion names a mutant
+        run: |
+          cargo mutants --workspace --all-features --list --no-config > all-mutants.txt
+          python3 - <<'EOF'
+          import re, sys, tomllib
+          with open(".cargo/mutants.toml", "rb") as f:
+              patterns = tomllib.load(f).get("exclude_re", [])
+          mutants = open("all-mutants.txt").read().splitlines()
+          stale = [p for p in patterns if not any(re.search(p, m) for m in mutants)]
+          for p in stale:
+              print(f"::error file=.cargo/mutants.toml::the exclusion {p!r} names no mutant")
+          sys.exit(1 if stale else 0)
+          EOF
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -95,7 +110,7 @@ jobs:
           fi
           if [ -z "$base" ]; then echo "nothing to compare with"; base=HEAD; fi
           echo "Mutating the lines changed since $why ($base)" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -f .github/sweep.diff ]; then cp .github/sweep.diff changed.diff; else git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff; fi
+          git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
           if [ -s changed.diff ]; then changed=true; else changed=false; echo "no library code changed" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           # How many mutants, to size the parts: --list reads the code and
           # builds nothing. All features and the exclusions: mutants.toml.
@@ -103,7 +118,7 @@ jobs:
           if [ "$changed" = true ]; then
             n=$(cargo mutants --workspace --list --in-diff changed.diff | wc -l)
           fi
-          shards=$(( (n + 79) / 80 )); shards=$(( shards < 4 ? 4 : shards > 40 ? 40 : shards ))
+          shards=$(( (n + 79) / 80 )); shards=$(( shards < 4 ? 4 : shards > 20 ? 20 : shards ))
           per=$(( (n + shards - 1) / shards ))
           minutes=$(( per * 3 / 2 + 30 )); minutes=$(( minutes < 60 ? 60 : minutes > 345 ? 345 : minutes ))
           echo "$n mutants, in $shards parts of at most $per, $minutes minutes each" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -738,6 +738,25 @@ mod tls {
         assert!(TlsConfig::from_pem_file(dir.join("missing.pem")).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// A server that asks for TLS and has none hangs up as the handshake
+    /// starts: a lost connection, retried as many times as asked, not a
+    /// certificate that does not check.
+    #[test]
+    fn a_tls_handshake_the_server_hangs_up_on_is_retried() {
+        let server = Server::start(Vec::new());
+        server.behaviour.tls_required.store(true, Ordering::Relaxed);
+        let provider = Arc::new(rustls_graviola::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let options = fast().retries(2).tls(TlsConfig::new(config));
+        let e = XrootdSource::new(&server.url("f.root"), options).expect_err("no TLS");
+        assert!(e.to_string().contains("(after 2 retries)"), "{e}");
+        assert_eq!(server.behaviour.connections.load(Ordering::Relaxed), 3);
+    }
 }
 
 /// Logins by GSI (feature `xrootd-gsi`), against the server side of

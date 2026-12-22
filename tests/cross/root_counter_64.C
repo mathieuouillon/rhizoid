@@ -1,7 +1,8 @@
 // Writes, with ROOT itself, arrays counted by 64-bit leaves: `a[nl]/F`,
 // counted by `nl/L` (signed), and `b[nu]/F`, counted by `nu/l`
-// (unsigned), over 2 entries. The fixture of the inline tests of
-// crates/rhizoid-io/src/tree/mod.rs that make entry offsets from a counter.
+// (unsigned), over 2 entries: the fixture of
+// `offsets_are_made_from_64_bit_counters` in crates/rhizoid-io/src/tree/mod.rs.
+// Plain C++, no dictionary.
 //
 //   root -b -q -l 'tests/cross/root_counter_64.C("crates/rhizoid-io/tests/data/root_counter_64.root")'
 

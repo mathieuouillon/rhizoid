@@ -1,7 +1,7 @@
-//! What the other tests left unpinned in the async API (found by mutation
-//! testing): the file's title, an `RNTuple`'s description, what a read
-//! through an async tree costs, how many batches a stream has left, and
-//! the entries of a fetched batch.
+//! What the async handles say of themselves: the file's title, an
+//! `RNTuple`'s description, whether trees and `RNTuple`s are empty, what a
+//! read through an async tree costs, the columns a stream reads, how many
+//! batches it has left, and the entries of a fetched batch.
 
 #![cfg(feature = "async")]
 
@@ -79,7 +79,7 @@ impl AsyncReadAt for Slow {
 fn file() -> Vec<u8> {
     let sink = MemorySink::new();
     let options = WriteOptions::new().title("a title");
-    let f = FileWriter::create_in(sink.clone(), "survivors2.root", options).expect("create");
+    let f = FileWriter::create_in(sink.clone(), "handles.root", options).expect("create");
     f.put_tree(
         "t",
         [("x", vec![1.0_f64, 2.0, 3.0].into())],
@@ -173,4 +173,62 @@ fn fetched_batches_name_their_entries() {
         entries.extend(mine);
     }
     assert_eq!(entries, [0, 1, 2]);
+}
+
+/// A tree and an `RNTuple` of three entries, and one of each with none.
+fn full_and_empty() -> Vec<u8> {
+    let sink = MemorySink::new();
+    let f = FileWriter::create_in(sink.clone(), "empty.root", WriteOptions::new()).expect("create");
+    f.put_tree(
+        "full",
+        [("x", vec![1.0_f64, 2.0, 3.0].into())],
+        TreeOptions::new(),
+    )
+    .expect("a tree");
+    f.put_tree(
+        "none",
+        [("x", Vec::<f64>::new().into())],
+        TreeOptions::new(),
+    )
+    .expect("an empty tree");
+    f.put_rntuple(
+        "nt_full",
+        [("x", vec![1.0_f64, 2.0, 3.0].into())],
+        RNTupleOptions::new(),
+    )
+    .expect("an RNTuple");
+    f.put_rntuple(
+        "nt_none",
+        [("x", Vec::<f64>::new().into())],
+        RNTupleOptions::new(),
+    )
+    .expect("an empty RNTuple");
+    f.finish().expect("finish");
+    sink.take()
+}
+
+/// Trees and `RNTuple`s say whether they have entries.
+#[test]
+fn async_handles_say_whether_they_are_empty() {
+    let file = block_on(File::open_async(full_and_empty(), ReadOptions::new())).expect("open");
+    let full = block_on(file.tree("full")).expect("tree");
+    let none = block_on(file.tree("none")).expect("tree");
+    assert_eq!((full.len(), full.is_empty()), (3, false));
+    assert_eq!((none.len(), none.is_empty()), (0, true));
+    let full = block_on(file.rntuple("nt_full")).expect("rntuple");
+    let none = block_on(file.rntuple("nt_none")).expect("rntuple");
+    assert_eq!((full.len(), full.is_empty()), (3, false));
+    assert_eq!((none.len(), none.is_empty()), (0, true));
+}
+
+/// A stream names the columns it reads.
+#[test]
+fn batch_streams_name_their_columns() {
+    let file = block_on(File::open_async(full_and_empty(), ReadOptions::new())).expect("open");
+    let tree = block_on(file.tree("full")).expect("tree");
+    let stream = tree.reader().projection(["x"]).build().expect("reader");
+    assert_eq!(stream.columns().to_vec(), vec!["x".to_owned()]);
+    let nt = block_on(file.rntuple("nt_full")).expect("rntuple");
+    let stream = nt.reader().projection(["x"]).build().expect("reader");
+    assert_eq!(stream.columns().to_vec(), vec!["x".to_owned()]);
 }

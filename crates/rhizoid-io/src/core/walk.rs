@@ -310,4 +310,21 @@ mod tests {
             [seg(10, 40), seg(50, 60)]
         );
     }
+
+    /// Four zero bytes where a record should start are no record and no gap:
+    /// the walk stops there and says which.
+    #[test]
+    fn zero_nbytes_is_not_a_gap() {
+        let file = vec![0u8; 200];
+        let end = FileOffset::new(200);
+        let (steps, err) = walk_all(&file, FileOffset::new(100), end, &[]);
+        assert!(steps.is_empty());
+        let e = err.expect("stops");
+        assert_eq!(e.offset(), Some(FileOffset::new(100)));
+        assert!(
+            e.to_string()
+                .contains("zero Nbytes where a record was expected"),
+            "{e}"
+        );
+    }
 }

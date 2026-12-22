@@ -73,15 +73,9 @@ second way to do something. What rhizoid supports today is in
      run's start and end in Unix seconds to all appearances. The run's
      number, 50 in the file's name, is not among them.
 
-## Testing
-
-10. **The mutants that survive**, about 80 on 2026-12-09 once those of the
-   formula parser, the X.509 code, dcap's GSI, `compact` and `merge` were
-   killed or excluded.
-
 ## A viewer
 
-11. **A GUI to explore ROOT files and look at what they hold**, in its own
+10. **A GUI to explore ROOT files and look at what they hold**, in its own
     crate on top of `rhizoid-io`, local and remote: the keys and
     directories of a file, the branches of a tree and the fields of an
     `RNTuple` with their types, the entries of either as a table, and

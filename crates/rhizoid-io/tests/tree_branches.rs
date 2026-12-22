@@ -1,5 +1,7 @@
-//! Trees and files: what the mutants of `src/tree`, `src/file.rs` and
-//! `src/write` showed no other test checks, through the public API.
+//! The branches and leaves of trees: the name, title and class of each
+//! leaf and which one counts the others, as the writer stores them; a
+//! split object's compression of its own, set by its field's name; and a
+//! split object read from the middle of its tree.
 
 use std::path::{Path, PathBuf};
 
@@ -7,16 +9,10 @@ use rhizoid_io::columnar::Column;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{Compression, File, FileWriter, ReadOptions, WriteOptions};
 
-/// A folder of this test's own, made empty.
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-survivors2-tf-{name}-{}",
-        std::process::id()
-    ));
-    std::fs::remove_dir_all(&dir).ok();
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,8 +24,8 @@ fn data(name: &str) -> PathBuf {
 /// others, as the writer stored them.
 #[test]
 fn leaves_say_their_name_title_class_and_whether_they_count() {
-    let dir = folder("leaves");
-    let path = dir.join("leaves.root");
+    let dir = TempDir::new("branches-leaves");
+    let path = dir.path("leaves.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
     let mut t = f
         .tree::<(f64, Vec<i32>)>("t", TreeOptions::new().column_names(["x", "v"]))
@@ -87,16 +83,14 @@ fn leaves_say_their_name_title_class_and_whether_they_count() {
             None
         )
     );
-    drop(file);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A split object (a field that is a tuple, the branch `pr.`) takes a
 /// compression of its own by the field's name.
 #[test]
 fn a_split_object_takes_a_compression_of_its_own_by_its_name() {
-    let dir = folder("split-compression");
-    let path = dir.join("split.root");
+    let dir = TempDir::new("branches-split-compression");
+    let path = dir.path("split.root");
     let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
     let options = TreeOptions::new()
         .column_names(["pr"])
@@ -112,7 +106,6 @@ fn a_split_object_takes_a_compression_of_its_own_by_its_name() {
         .tree("t")
         .expect("tree");
     assert!(tree.find_branch("pr.").is_some());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A split object read whole from the middle of its tree has as many
