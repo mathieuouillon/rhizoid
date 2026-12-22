@@ -503,4 +503,75 @@ exclude_re = [
     # Loops for ever looking for a stream id that is taken: a timeout, where a
     # test would catch a wrong result.
     "delete ! in Demux::register",
+    # The Windows and WASI versions of read_exact_at and write_all_at. They
+    # are built only for those systems, not for the Unix system the mutants
+    # run on. The anchored lines leave out the Unix versions (lines 230 and
+    # 556).
+    "rhizoid-source/src/lib\\.rs:(23[5-9]|24\\d|25[6-9]|56[1-9]|57\\d|58[0-6]):\\d+: .*(read_exact_at|write_all_at)",
+    # When the buffer is already exactly as long as the write's end, the
+    # resize is to the length it already has, so nothing changes.
+    "replace < with <= in <impl WriteAt for Vec<u8>>::write_all_at",
+    # A std File keeps no buffer, so its flush does nothing. sync_data only
+    # affects whether data survives a crash, and on a regular file it does not
+    # fail, so no test can see either one.
+    "replace <impl WriteAt for std::fs::File>::(flush|sync) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)",
+    # Fewer than two edges, or an infinite first or last edge, is refused
+    # anyway by Axis::uniform (no bins, or bounds that are not finite), and a
+    # NaN fails the increasing test. Only the wording of the error changes.
+    "objects/axis\\.rs:58:13: replace && with \\|\\| in Axis::variable$",
+    # The stride of an axis at index dim is reached only for a 1-D histogram's
+    # z stride, which is multiplied by z = 0. The result is the same.
+    "objects/hist\\.rs:\\d+:31: replace < with <= in Core<T>::in_range$",
+    # l is where a '<' is and r where a '>' is, so they are never equal. l <=
+    # r and l < r give the same answer.
+    "streamer/info\\.rs:\\d+:\\d+: replace < with <= in StreamerElement::kind_of$",
+    # Without the arm, a bool goes through as_i64 as 0 or 1 and comes back as
+    # the same bool.
+    "streamer/value\\.rs:\\d+:\\d+: delete match arm Value::Bool\\(b\\) in <impl TryFrom<&Value> for bool>::try_from$",
+    # The envelope's type is 16 bits and its length is shifted past them: bit
+    # fields with no bit in common, so `|` and `^` give the same word.
+    "ntuple/write\\.rs:\\d+:\\d+: replace \\| with \\^ in Le::envelope",
+    # A field more than MAX_DEPTH deep is Unsupported and plans nothing, and
+    # every other field's sub-fields are fewer than MAX_DEPTH deep, so the
+    # depth check never fires: a depth that stays at 0 plans the same pages.
+    "ntuple/mod\\.rs:\\d+:\\d+: replace \\+ with \\* in RNTuple::plan_field",
+    # An async file opens only from a valid file, which is never empty:
+    # is_empty is always false.
+    "replace AsyncFile<S>::is_empty -> bool with false",
+    # The count is checked below 0x3FFFFFFE, so bit 30 is never set in it: `|`
+    # and `^` give the same value.
+    "replace \\| with \\^ in WBuffer::patch_byte_count",
+    # A zero Nbytes is then read as a gap of 0 bytes, which is refused as
+    # malformed at the same offset: only the error's wording changes.
+    "core/walk\\.rs:\\d+:15: replace < with <= in step$",
+    # Loops for ever when the walk ends inside a free segment (it steps to the
+    # end and continues): a timeout, where a test would catch a wrong result.
+    "core/walk\\.rs:\\d+:\\d+: replace < with <= in walk$",
+    # With < the eviction loop keeps popping an empty list forever: the first
+    # read hangs, and a test cannot tell a hang from slowness.
+    "cache\\.rs:\\d+:\\d+: replace > with < in <impl ReadAt for ReadCache<S>>::read_at$",
+    # With != a pool with free permits waits on the condition variable
+    # forever, and nothing wakes it: every request hangs.
+    "http\\.rs:\\d+:\\d+: replace == with != in HttpPool::acquire$",
+    # In reqwest every connection error and every timeout is also a request,
+    # body or decode error (is_request, is_body or is_decode is true for it),
+    # so joining is_connect or is_timeout to the next test with && still
+    # retries the same errors.
+    "http_common\\.rs:\\d+:(16|34): replace \\|\\| with && in transport$",
+    # The base given to the root directory record's buffer is only the offset
+    # its errors report; the bytes read are the same.
+    "file\\.rs:\\d+:49: replace \\+ with \\* in File::from_arc",
+    # A file that opened has bytes: a file of none is refused by File::open,
+    # so is_empty is always false.
+    "replace File::is_empty -> bool with false",
+    # Without the arm the last arm runs, and with no cluster size it also
+    # gives DEFAULT_AUTO_FLUSH: the same fAutoFlush.
+    "delete match arm \\(false, None\\) in TreeState::object",
+    # Only records of the file as it was are passed to `freed` (old key lists,
+    # directory keys, the old free list and StreamerInfo), and each of them
+    # starts before the old end, never at it.
+    "write/update\\.rs:\\d+:\\d+: replace < with <= in freed$",
+    # Loops for ever: the index stays at 0 and the list grows, a timeout,
+    # where a test would catch a wrong result.
+    "replace \\+= with \\*= in preorder$",
 ]

@@ -880,4 +880,48 @@ mod tests {
         let e = Hist1::<i32>::from_dyn(&h.to_dyn()).expect_err("wrong class");
         assert_eq!(e.kind(), ErrorKind::ClassMismatch);
     }
+
+    /// The unused z axis of a two-dimensional histogram plays no part in
+    /// its cells, whatever bin count the file gives it.
+    #[test]
+    fn an_unused_axis_does_not_change_the_cells() {
+        let x = Axis::uniform(2, 0.0, 2.0).expect("x");
+        let y = Axis::uniform(1, 0.0, 1.0).expect("y");
+        let cells: Vec<f32> = (0..12_u8).map(f32::from).collect();
+        let h = Hist2::<f32>::new("h2", "", x, y)
+            .with_values_flow(cells)
+            .expect("cells");
+        assert_eq!(h.values(), [5.0, 6.0]);
+        let mut z = Axis::unit("zaxis").to_dyn();
+        z.set("fNbins", 0_i32);
+        let mut obj = h.to_dyn();
+        obj.set("fZaxis", z);
+        let back = Hist2::<f32>::from_dyn(&obj).expect("back");
+        assert_eq!(back.0.axes[2].nbins(), 0);
+        assert_eq!(back.values(), [5.0, 6.0]);
+    }
+
+    /// Sums of squared weights of the wrong length are refused, even when
+    /// the cells are right.
+    #[test]
+    fn sums_of_squares_of_the_wrong_length_are_refused() {
+        let h = Hist1::<f64>::new("h", "", Axis::uniform(2, 0.0, 2.0).expect("x"));
+        let mut obj = h.to_dyn();
+        obj.set(
+            "fSumw2",
+            DynObject::new("TArrayD").with("fArray", vec![1.0_f64; 2]),
+        );
+        let e = Hist1::<f64>::from_dyn(&obj).expect_err("two sums for four cells");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+    }
+
+    /// A histogram built in code says its plotting range is not set, as
+    /// ROOT does: -1111 for both ends.
+    #[test]
+    fn new_histograms_leave_the_plotting_range_unset() {
+        let h = Hist1::<f64>::new("h", "", Axis::uniform(1, 0.0, 1.0).expect("x"));
+        let obj = h.to_dyn();
+        assert_eq!(obj.f64("fMaximum").expect("maximum"), -1111.0);
+        assert_eq!(obj.f64("fMinimum").expect("minimum"), -1111.0);
+    }
 }

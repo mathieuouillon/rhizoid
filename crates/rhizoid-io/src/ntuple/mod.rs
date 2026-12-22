@@ -3277,4 +3277,130 @@ mod tests {
             )
         );
     }
+
+    /// A page of `elements` elements, its `nbytes` bytes at `offset`.
+    fn page_at(offset: u64, nbytes: u64, elements: u64) -> format::Page {
+        format::Page {
+            elements,
+            checksum: false,
+            locator: format::Locator::new(offset, nbytes),
+        }
+    }
+
+    /// A number read over some entries fetches the pages holding them, and
+    /// no page that ends where they start or starts where they end.
+    #[test]
+    fn the_pages_of_the_entries_read_are_planned() {
+        let cluster = Cluster {
+            at: 0,
+            first_entry: 0,
+            entries: 6,
+            columns: vec![format::ColumnPages {
+                at: 0,
+                pages: vec![
+                    page_at(100, 10, 2),
+                    page_at(200, 10, 2),
+                    page_at(300, 10, 2),
+                ],
+                first_element: Some(0),
+            }],
+        };
+        let m = model_in(
+            vec![field(0, LEAF, 0)],
+            vec![column(0, 0x14)],
+            vec![cluster],
+        );
+        let ntuple = ntuple_of(m, 6);
+        let target = Target {
+            id: 0,
+            via: Vec::new(),
+        };
+        assert_eq!(
+            ntuple.plan(&target, &[2..4]),
+            vec![FileOffset::new(200)..FileOffset::new(210)]
+        );
+    }
+
+    /// Inside a collection, every page of the clusters the entries touch is
+    /// fetched, and none of the clusters that end where they start or start
+    /// where they end.
+    #[test]
+    fn the_clusters_of_the_entries_read_are_planned() {
+        let clusters = (0..3_u64)
+            .map(|k| Cluster {
+                at: 0,
+                first_entry: 3 * k,
+                entries: 3,
+                columns: vec![format::ColumnPages {
+                    at: 0,
+                    pages: vec![page_at(100 * (k + 1), 10, 3)],
+                    first_element: Some(3 * k),
+                }],
+            })
+            .collect();
+        let m = model_in(vec![field(0, LEAF, 0)], vec![column(0, 0x14)], clusters);
+        let ntuple = ntuple_of(m, 9);
+        // Read as if inside a collection: whole clusters.
+        let target = Target {
+            id: 0,
+            via: vec![Via::Collection(0)],
+        };
+        assert_eq!(
+            ntuple.plan(&target, &[3..6]),
+            vec![FileOffset::new(200)..FileOffset::new(210)]
+        );
+    }
+
+    /// A field's description is the one its record has.
+    #[test]
+    fn fields_have_their_descriptions() {
+        let m = model(
+            vec![FieldRecord {
+                description: "the energy".to_owned(),
+                ..named("e", "float", 0, LEAF, 0)
+            }],
+            vec![column(0, 0x0C)],
+        );
+        let ntuple = ntuple_of(m, 0);
+        let fields = ntuple.fields();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].description(), "the energy");
+    }
+
+    /// The clusters a reader cuts batches by are the `RNTuple`'s.
+    #[test]
+    fn readers_see_the_clusters() {
+        let ntuple = ntuple_of(model(Vec::new(), Vec::new()), 3);
+        assert_eq!(Readable::clusters_(&ntuple).to_vec(), vec![0..3]);
+    }
+
+    /// An element of a variant that holds no alternative (tag 0) reads as
+    /// none.
+    #[test]
+    fn empty_variants_hold_no_alternative() {
+        let bytes = std::fs::read(dirs_path()).expect("read");
+        let at = bytes
+            .windows(12)
+            .position(|w| w[8..] == [0, 0, 0, 0])
+            .expect("a tag 0");
+        let fields = vec![
+            named("v", "std::variant<float>", 0, VARIANT, 0),
+            named("_0", "float", 0, LEAF, 0),
+        ];
+        let columns = vec![column(0, 0x10), column(1, 0x0C)];
+        let pages = vec![
+            one_page(u64::try_from(at).expect("small"), 12, 1),
+            no_pages(Some(0)),
+        ];
+        let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(1, pages)]), 1);
+        let reading = Reading {
+            ntuple: &ntuple,
+            left: Cell::new(u64::MAX),
+        };
+        let read = reading.column(0, 0..1).expect("read");
+        let Column::Union { tags, .. } = &read else {
+            panic!("not a variant: {read:?}");
+        };
+        assert_eq!(*tags, vec![0]);
+    }
 }

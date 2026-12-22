@@ -342,4 +342,15 @@ mod tests {
         assert!(Axis::variable(&[0.0]).is_err());
         assert!(Axis::variable(&[0.0, 0.0]).is_err());
     }
+
+    /// Edges that go down are refused even when the first is below the
+    /// last, and an axis keeps the name it is given.
+    #[test]
+    fn edges_out_of_order_are_refused_and_names_are_kept() {
+        let err = Axis::variable(&[0.0, 2.0, 1.0]).expect_err("out of order");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert_eq!(Axis::unit("xaxis").name(), "xaxis");
+        let named = Axis::uniform(2, 0.0, 1.0).expect("axis").named("yaxis");
+        assert_eq!(named.name(), "yaxis");
+    }
 }

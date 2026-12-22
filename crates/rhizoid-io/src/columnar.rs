@@ -1027,6 +1027,34 @@ pub(crate) fn extend_array(dst: &mut Scalars, src: Scalars) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Every type is named as Rust names it, in messages and descriptions.
+    #[test]
+    fn scalars_are_named_as_rust_names_them() {
+        let names: Vec<&str> = [
+            Scalar::Bool,
+            Scalar::I8,
+            Scalar::U8,
+            Scalar::I16,
+            Scalar::U16,
+            Scalar::I32,
+            Scalar::U32,
+            Scalar::I64,
+            Scalar::U64,
+            Scalar::F32,
+            Scalar::F64,
+        ]
+        .into_iter()
+        .map(scalar_name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"
+            ]
+        );
+        assert_eq!(<crate::Value as ColumnType>::describe(), "Value");
+    }
+
     #[test]
     fn jagged_vecs_expose_their_entries() {
         let j = JaggedVec::from_parts(vec![0, 2, 2, 5], vec![1, 2, 3, 4, 5]).expect("ok");

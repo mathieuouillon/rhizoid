@@ -1832,6 +1832,38 @@ mod tests {
         assert_eq!(used.infos.len(), 1);
     }
 
+    /// The classes written are listed once each, in first-use order; and
+    /// an object built in code is written with the newest description of
+    /// its class, even when one is at version 0.
+    #[test]
+    fn classes_are_listed_once_and_written_with_the_newest_version() {
+        use crate::streamer::{StreamerInfo, StreamerSet};
+        let class = |name: &str, version: i32| {
+            StreamerInfo::new_class(
+                9,
+                name,
+                version,
+                vec![StreamerElement::new_scalar("fId", Scalar::I32)],
+                |_, _| None,
+            )
+        };
+        let set = StreamerSet::new(vec![class("Track", 0), class("Track", 2), class("Hit", 1)]);
+        let mut e = Encoder::new(&set);
+        for (name, id) in [("Track", 1_i32), ("Track", 2), ("Hit", 3), ("Track", 4)] {
+            let mut w = WBuffer::with_origin(100);
+            e.object(&mut w, &DynObject::new(name).with("fId", id), &[])
+                .expect("written");
+        }
+        let used = e.into_used();
+        assert_eq!(used.classes, ["Track", "Hit"]);
+        let versions: Vec<(&str, i32)> = used
+            .infos
+            .iter()
+            .map(|i| (i.class_name(), i.class_version()))
+            .collect();
+        assert_eq!(versions, [("Track", 2), ("Hit", 1)]);
+    }
+
     /// A reference to the key's object is to 1 wherever the buffer is: it
     /// is not a place in the buffer, to be moved with it.
     #[test]

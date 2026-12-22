@@ -831,4 +831,88 @@ mod tests {
         describe_field(&mut rows, &f, MAX_DEPTH - 1);
         assert_eq!(rows.len(), 1 + f.fields().len());
     }
+
+    /// A list of exactly 8 items is shown whole, with nothing more.
+    #[test]
+    fn eight_values_are_shown_whole() {
+        let list = Value::List((0..8).map(Value::I32).collect());
+        assert_eq!(show(&list), "[0, 1, 2, 3, 4, 5, 6, 7]");
+    }
+
+    /// An object built with a base of a base, an object member, a list of
+    /// an object and a number, and an array.
+    fn nested() -> DynObject {
+        let item = DynObject::new("Item")
+            .with_base(DynObject::new("ItemBase").with("ib", 6_i32))
+            .with("i", 4_i32);
+        DynObject::new("Top")
+            .with_base(
+                DynObject::new("Base")
+                    .with_base(DynObject::new("Root").with("r", 3_i32))
+                    .with("b", 2_i32),
+            )
+            .with(
+                "o",
+                DynObject::new("Mid").with("m", DynObject::new("Inner").with("x", 1_i32)),
+            )
+            .with("l", vec![Value::from(item), Value::I32(5)])
+            .with("a", Scalars::I32((1..=10).collect()))
+    }
+
+    /// Bases, members and the objects of lists are indented by depth, the
+    /// class line printed once; an array is whole only with `full`.
+    #[test]
+    fn dump_indents_by_depth() {
+        let tree = "Top (version 0)\n\
+                    \x20 [Base v0]\n\
+                    \x20   [Root v0]\n\
+                    \x20     r: 3\n\
+                    \x20   b: 2\n\
+                    \x20 o: Mid (version 0)\n\
+                    \x20   m: Inner (version 0)\n\
+                    \x20     x: 1\n\
+                    \x20 l: list of 2\n\
+                    \x20   [0] Item (version 0)\n\
+                    \x20     [ItemBase v0]\n\
+                    \x20       ib: 6\n\
+                    \x20     i: 4\n\
+                    \x20   [1] 5\n";
+        let obj = nested();
+        let mut out = Vec::new();
+        dump(&mut out, &obj, true, 0).expect("dump");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            format!("{tree}  a: [i32; 10] [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n")
+        );
+        let mut out = Vec::new();
+        dump(&mut out, &obj, false, 0).expect("dump");
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            format!("{tree}  a: [i32; 10] [1, 2, 3, 4, 5, 6, 7, 8, …]\n")
+        );
+    }
+
+    /// The long listing gives each key's compression ratio: its object's
+    /// length over its stored length.
+    #[test]
+    fn long_listing_gives_the_ratio() {
+        let file = fixture("root_hists.root");
+        let root = file.root();
+        let mut out = Vec::new();
+        list(&mut out, &root, true, false, &mut Vec::new()).expect("list");
+        let text = String::from_utf8(out).expect("text");
+        let lines: Vec<&str> = text.lines().collect();
+        let keys: Vec<_> = root.keys().collect();
+        assert_eq!(lines.len(), keys.len(), "{text}");
+        assert!(!keys.is_empty());
+        let mut compressed = false;
+        for (line, k) in lines.iter().zip(&keys) {
+            assert!(k.stored_len() > 0);
+            compressed |= k.stored_len() != k.object_len();
+            let ratio = f64::from(k.object_len()) / f64::from(k.stored_len());
+            let shown = format!(" {ratio:>5.2}x  ");
+            assert!(line.contains(&shown), "{shown:?} in {line}");
+        }
+        assert!(compressed, "a compressed key: {text}");
+    }
 }

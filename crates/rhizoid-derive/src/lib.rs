@@ -887,4 +887,39 @@ mod tests {
         let one = expand(syn::parse_quote! { enum E { A(f32), B(i32) } });
         assert!(!one.contains(ONE_VALUE), "{one}");
     }
+
+    /// Every error of an expansion is given, in one compile error each.
+    #[test]
+    fn errors_are_all_given() {
+        assert!(Errors::default().finish().is_ok());
+        let mut errors = Errors::default();
+        errors.push(Span::call_site(), "the first mistake");
+        errors.push(Span::call_site(), "the second mistake");
+        let out = errors.finish().expect_err("two errors").to_string();
+        assert_eq!(out.matches("compile_error").count(), 2, "{out}");
+        assert!(out.contains("the first mistake"), "{out}");
+        assert!(out.contains("the second mistake"), "{out}");
+    }
+
+    /// `rename_all = "none"` keeps the fields' names, after a `"root"` too,
+    /// and is no mistake.
+    #[test]
+    fn rename_all_none_keeps_the_names() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[root(rename_all = "root")]
+            #[root(rename_all = "none")]
+            struct S { x: f32 }
+        };
+        let mut errors = Errors::default();
+        let c = container(&input, &mut errors);
+        assert!(!c.rename_all);
+        assert!(errors.0.is_empty());
+        let renamed: DeriveInput = syn::parse_quote! {
+            #[root(rename_all = "root")]
+            struct S { x: f32 }
+        };
+        let mut errors = Errors::default();
+        assert!(container(&renamed, &mut errors).rename_all);
+        assert!(errors.0.is_empty());
+    }
 }

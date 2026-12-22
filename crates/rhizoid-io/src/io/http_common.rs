@@ -365,4 +365,87 @@ mod tests {
              http://"
         );
     }
+    /// A weak `ETag` does not pin the version: `Last-Modified` does; a
+    /// strong one does.
+    #[test]
+    fn only_a_strong_etag_pins_the_version() {
+        let date = "Tue, 01 Dec 2026 10:00:00 GMT";
+        let mut h = HeaderMap::new();
+        h.insert(ETAG, reqwest::header::HeaderValue::from_static("W/\"v1\""));
+        h.insert(
+            LAST_MODIFIED,
+            reqwest::header::HeaderValue::from_static(date),
+        );
+        assert_eq!(validator(&h), Some((IF_UNMODIFIED_SINCE, date.to_owned())));
+        h.insert(ETAG, reqwest::header::HeaderValue::from_static("\"v1\""));
+        assert_eq!(validator(&h), Some((IF_MATCH, "\"v1\"".to_owned())));
+    }
+
+    fn outcome(r: Result<(), Failure>) -> Option<String> {
+        match r {
+            Ok(()) => None,
+            Err(Failure::Fatal(e)) => Some(format!("fatal: {e}")),
+            Err(Failure::Retry(e, _)) => Some(format!("retry: {e}")),
+        }
+    }
+
+    /// A part must match the range asked at both ends; a new total says
+    /// the file changed.
+    #[test]
+    fn a_part_is_checked_at_both_ends_and_its_total() {
+        assert_eq!(
+            outcome(check_part(100, Some((0, 10, Some(100))), &(0..10))),
+            None
+        );
+        assert_eq!(
+            outcome(check_part(100, Some((0, 10, None)), &(0..10))),
+            None
+        );
+        assert_eq!(
+            outcome(check_part(100, Some((0, 5, Some(100))), &(0..10))),
+            Some(
+                "fatal: Content-Range Some((0, 5, Some(100))) does not match the requested 0..10"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            outcome(check_part(100, Some((2, 10, None)), &(0..10))),
+            Some(
+                "fatal: Content-Range Some((2, 10, None)) does not match the requested 0..10"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            outcome(check_part(100, Some((0, 10, Some(200))), &(0..10))),
+            Some("fatal: the file is now 200 bytes, it was 100 (Content-Range 0-10)".to_owned())
+        );
+    }
+
+    /// A part cut short by the end of the body is an `UnexpectedEof`, not
+    /// a crash.
+    #[test]
+    fn a_part_past_the_end_of_the_body_is_an_error() {
+        let body = Bytes::from_static(b"--B\r\nContent-Range: bytes 0-9/100\r\n\r\n01234");
+        let e = parse_multipart(&body, "B").expect_err("truncated");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(e.to_string(), "truncated multipart body");
+    }
+
+    /// A part that ends exactly where the body ends is whole; only the
+    /// closing boundary is missing.
+    #[test]
+    fn a_part_ending_with_the_body_is_whole() {
+        let body = Bytes::from_static(b"--B\r\nContent-Range: bytes 0-4/100\r\n\r\n01234");
+        let e = parse_multipart(&body, "B").expect_err("no closing boundary");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(e.to_string(), "unterminated multipart body");
+        let body =
+            Bytes::from_static(b"--B\r\nContent-Range: bytes 0-4/100\r\n\r\n01234\r\n--B--\r\n");
+        let parts = parse_multipart(&body, "B").expect("parts");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(
+            (parts[0].0, parts[0].1, &parts[0].2[..]),
+            (0, 5, &b"01234"[..])
+        );
+    }
 }

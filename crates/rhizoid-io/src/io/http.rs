@@ -507,3 +507,32 @@ impl ReadAt for HttpSource {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn free(pool: &HttpPool) -> usize {
+        *pool
+            .permits
+            .free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Each permit taken lowers the count of free ones by one, and each
+    /// permit dropped gives one back.
+    #[test]
+    fn permits_are_counted() {
+        let pool = HttpPool::new(HttpPoolOptions::new().max_in_flight(2)).expect("pool");
+        assert_eq!(free(&pool), 2);
+        let first = pool.acquire();
+        assert_eq!(free(&pool), 1);
+        let second = pool.acquire();
+        assert_eq!(free(&pool), 0);
+        drop(second);
+        assert_eq!(free(&pool), 1);
+        drop(first);
+        assert_eq!(free(&pool), 2);
+    }
+}

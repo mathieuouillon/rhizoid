@@ -364,4 +364,21 @@ mod tests {
         assert_eq!(back.x(), [1.0, 2.0]);
         assert!(Graph::new("g", "", vec![1.0], vec![]).is_err());
     }
+
+    /// A graph object whose y has fewer values than its points is refused,
+    /// even when its x has them all.
+    #[test]
+    fn graphs_with_too_few_y_are_refused() {
+        let g = Graph::new("g", "t", vec![1.0, 2.0], vec![3.0, 4.0]).expect("graph");
+        let mut obj = g.to_dyn();
+        obj.set("fY", vec![3.0_f64]);
+        let err = Graph::from_dyn(&obj).expect_err("too few y");
+        assert_eq!(err.kind(), crate::core::error::ErrorKind::Malformed);
+        let mut obj = g.to_dyn();
+        obj.set("fX", vec![1.0_f64]);
+        let err = Graph::from_dyn(&obj).expect_err("too few x");
+        assert_eq!(err.kind(), crate::core::error::ErrorKind::Malformed);
+        let back = Graph::from_dyn(&g.to_dyn()).expect("back");
+        assert_eq!((back.x(), back.y()), (&[1.0, 2.0][..], &[3.0, 4.0][..]));
+    }
 }

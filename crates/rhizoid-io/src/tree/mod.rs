@@ -5571,4 +5571,112 @@ mod tests {
             }
         }
     }
+
+    /// Clusters cut at the basket ends every branch shares start where the
+    /// stored ranges end, and none of them is empty: a basket that ends
+    /// where the ranges end cuts nothing.
+    #[test]
+    fn clusters_at_shared_basket_ends_are_never_empty() {
+        let mut b = bare("x", "TBranch");
+        b.entries = 20;
+        let holding = |entries: Range<u64>| BasketRef {
+            loc: basket().loc,
+            entries,
+        };
+        b.baskets = vec![holding(0..10), holding(10..20)];
+        let tree = DynObject::new("TTree")
+            .with("fClusterRangeEnd", Value::Array(Scalars::I64(vec![9])))
+            .with("fClusterSize", Value::Array(Scalars::I64(vec![10])));
+        let found = clusters(&tree, 20, core::slice::from_ref(&b)).expect("clusters");
+        assert_eq!(found, [0..10, 10..20]);
+    }
+
+    /// A `std::string` kept whole by the collection machinery has a header
+    /// of 6 bytes; a `TString`, or a string a custom streamer wrote, has
+    /// none.
+    #[test]
+    fn only_strings_of_the_collection_machinery_have_a_header() {
+        let header = |name: &str, custom: bool| match whole(name, custom, 0, Said::Nothing) {
+            (Interpretation::Strings, Codec::Plain { header }) => header,
+            other => panic!("{name}: {other:?}"),
+        };
+        assert_eq!(header("string", false), 6);
+        assert_eq!(header("std::string", false), 6);
+        assert_eq!(header("string", true), 0);
+        assert_eq!(header("TString", false), 0);
+        assert_eq!(header("TString", true), 0);
+    }
+
+    /// A member branch of `fType` -1 is a whole object, whatever its `fID`;
+    /// one of `fType` 1 (a base) is found in its owner's description, which
+    /// here there is none of.
+    #[test]
+    fn whole_objects_are_by_type_minus_one_and_bases_by_their_owner() {
+        let none = |_: &str, _: i32, _: Said| -> Result<Option<Arc<StreamerInfo>>> { Ok(None) };
+        let mut whole_one = bare("b", "TBranchElement");
+        whole_one.element = Some(element(-1, 0));
+        let Ok((interp, codec)) = whole_one.interpret_element(&none) else {
+            panic!("an object of fType -1 is read whole");
+        };
+        assert_eq!(
+            interp,
+            Interpretation::Objects {
+                class: "Event".to_owned()
+            }
+        );
+        assert_eq!(codec, Codec::Object("Event".to_owned()));
+        let mut base = bare("b", "TBranchElement");
+        base.element = Some(element(1, 0));
+        assert!(
+            base.interpret_element(&none).is_err(),
+            "a base needs its owner's description"
+        );
+    }
+
+    /// Entry offsets made from a counter step over whole rows: `v[n_v][3]`
+    /// of floats takes 12 bytes an element.
+    #[test]
+    fn offsets_made_from_a_counter_step_over_whole_rows() {
+        let dir = std::env::temp_dir().join(format!("rhizoid-counted-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("rows.root");
+        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let options = crate::TreeOptions::new().column_names(["v"]);
+        let mut t = f.tree::<(Vec<[f32; 3]>,)>("t", options).expect("write");
+        t.extend([
+            (vec![[1.0_f32, 2.0, 3.0]],),
+            (vec![[4.0_f32, 5.0, 6.0], [7.0, 8.0, 9.0]],),
+        ])
+        .expect("write");
+        t.finish().expect("write");
+        f.finish().expect("write");
+        let tree = File::open(&path, ReadOptions::new())
+            .expect("open")
+            .tree("t")
+            .expect("tree");
+        let branch = tree.find_branch("v").expect("v");
+        let interp = branch.interpretation().expect("interpretation").clone();
+        assert_eq!(
+            interp,
+            Interpretation::Jagged {
+                scalar: Scalar::F32,
+                inner: 3
+            }
+        );
+        let mut basket = basket::Basket {
+            data: bytes::Bytes::from(vec![0_u8; 36]),
+            offsets: None,
+            entries: 2,
+            entry_size: 0,
+            uncompressed: 36,
+            key_len: 0,
+            displacements: None,
+            key: None,
+            io_bits: None,
+        };
+        tree.offsets_from_counter(branch, &interp, &(0..2), &mut basket)
+            .expect("offsets");
+        assert_eq!(basket.offsets, Some(vec![0, 12, 36]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

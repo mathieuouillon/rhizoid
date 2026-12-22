@@ -2802,6 +2802,11 @@ mod tests {
             kind(ElementClass::Stl, 300, "bitset"),
             ElementKind::Unsupported(300)
         );
+        // Brackets the wrong way round do not make a collection.
+        assert_eq!(
+            kind(ElementClass::Stl, 300, "vector>int<"),
+            ElementKind::Unsupported(300)
+        );
         // A basic code with an array length: a fixed array past one value.
         for (len, expected) in [
             (0, ElementKind::Scalar(Scalar::I32)),
