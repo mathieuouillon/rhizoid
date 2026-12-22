@@ -95,7 +95,7 @@ jobs:
           fi
           if [ -z "$base" ]; then echo "nothing to compare with"; base=HEAD; fi
           echo "Mutating the lines changed since $why ($base)" | tee -a "$GITHUB_STEP_SUMMARY"
-          git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff
+          if [ -f .github/sweep.diff ]; then cp .github/sweep.diff changed.diff; else git diff "$base"...HEAD -- 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' > changed.diff; fi
           if [ -s changed.diff ]; then changed=true; else changed=false; echo "no library code changed" | tee -a "$GITHUB_STEP_SUMMARY"; fi
           # How many mutants, to size the parts: --list reads the code and
           # builds nothing. All features and the exclusions: mutants.toml.
