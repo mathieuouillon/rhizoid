@@ -798,8 +798,8 @@ mod tests {
 
     /// The expansion of `#[derive(Root)]` on `input`, as text, whether it
     /// is code or errors.
-    fn expand(input: DeriveInput) -> String {
-        match root(&input) {
+    fn expand(input: &DeriveInput) -> String {
+        match root(input) {
             Ok(t) | Err(t) => t.to_string(),
         }
     }
@@ -809,25 +809,25 @@ mod tests {
     #[test]
     fn a_type_that_holds_itself_is_refused() {
         // By its name, inside angle brackets (punctuation, not a group).
-        let by_name = expand(syn::parse_quote! { struct Node { next: Vec<Node> } });
+        let by_name = expand(&syn::parse_quote! { struct Node { next: Vec<Node> } });
         assert!(by_name.contains(HOLDS_ITSELF), "{by_name}");
         // As `Self`.
-        let by_self = expand(syn::parse_quote! { struct Node { next: Vec<Self> } });
+        let by_self = expand(&syn::parse_quote! { struct Node { next: Vec<Self> } });
         assert!(by_self.contains(HOLDS_ITSELF), "{by_self}");
         // Inside a group: the brackets of an array.
-        let in_array = expand(syn::parse_quote! { struct Node { next: [Node; 2] } });
+        let in_array = expand(&syn::parse_quote! { struct Node { next: [Node; 2] } });
         assert!(in_array.contains(HOLDS_ITSELF), "{in_array}");
     }
 
     #[test]
     fn paths_through_the_type_are_not_the_type_itself() {
         // `Self::LEN` after a `;`, and `other::Node`: other things.
-        let constant = expand(syn::parse_quote! { struct Node { x: [f32; Self::LEN] } });
+        let constant = expand(&syn::parse_quote! { struct Node { x: [f32; Self::LEN] } });
         assert!(!constant.contains(HOLDS_ITSELF), "{constant}");
-        let other = expand(syn::parse_quote! { struct Node { x: Vec<other::Node> } });
+        let other = expand(&syn::parse_quote! { struct Node { x: Vec<other::Node> } });
         assert!(!other.contains(HOLDS_ITSELF), "{other}");
         // A type that holds nothing of itself.
-        let plain = expand(syn::parse_quote! { struct Node { x: Vec<f32> } });
+        let plain = expand(&syn::parse_quote! { struct Node { x: Vec<f32> } });
         assert!(!plain.contains(HOLDS_ITSELF), "{plain}");
     }
 
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     fn count_names_an_earlier_member() {
         // A later field: refused, though it is a plain member.
-        let later = expand(syn::parse_quote! {
+        let later = expand(&syn::parse_quote! {
             struct S {
                 #[root(count = n)]
                 v: Vec<f32>,
@@ -845,7 +845,7 @@ mod tests {
         });
         assert!(later.contains(NOT_EARLIER), "{later}");
         // An earlier field that is not stored: refused, though it is earlier.
-        let skipped = expand(syn::parse_quote! {
+        let skipped = expand(&syn::parse_quote! {
             struct S {
                 #[root(skip)]
                 n: i32,
@@ -855,7 +855,7 @@ mod tests {
         });
         assert!(skipped.contains(NOT_EARLIER), "{skipped}");
         // An earlier member: its counter.
-        let earlier = expand(syn::parse_quote! {
+        let earlier = expand(&syn::parse_quote! {
             struct S {
                 n: i32,
                 #[root(count = n)]
@@ -868,7 +868,7 @@ mod tests {
 
     #[test]
     fn skipped_fields_are_not_bound_to_be_elements() {
-        let out = expand(syn::parse_quote! {
+        let out = expand(&syn::parse_quote! {
             struct S {
                 x: f32,
                 #[root(skip)]
@@ -882,9 +882,9 @@ mod tests {
     #[test]
     fn a_variant_holds_one_value() {
         const ONE_VALUE: &str = "a variant holds one value";
-        let two = expand(syn::parse_quote! { enum E { A(f32, i32) } });
+        let two = expand(&syn::parse_quote! { enum E { A(f32, i32) } });
         assert!(two.contains(ONE_VALUE), "{two}");
-        let one = expand(syn::parse_quote! { enum E { A(f32), B(i32) } });
+        let one = expand(&syn::parse_quote! { enum E { A(f32), B(i32) } });
         assert!(!one.contains(ONE_VALUE), "{one}");
     }
 

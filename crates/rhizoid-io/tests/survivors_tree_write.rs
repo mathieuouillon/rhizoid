@@ -33,18 +33,18 @@ fn branch<'o>(tree: &'o DynObject, name: &str) -> &'o DynObject {
     list(tree, "fBranches")
         .into_iter()
         .find(|b| b.get("fName").and_then(Value::as_str) == Some(name))
-        .unwrap_or_else(|| panic!("no branch {name}"))
+        .unwrap_or_else(|| unreachable!("no branch {name}"))
 }
 
 /// An integer member.
 fn int(o: &DynObject, member: &str) -> i64 {
     o.get(member)
         .and_then(Value::as_i64)
-        .unwrap_or_else(|| panic!("no integer {member}"))
+        .unwrap_or_else(|| unreachable!("no integer {member}"))
 }
 
 /// A branch's leaf.
-fn leaf<'o>(b: &'o DynObject) -> &'o DynObject {
+fn leaf(b: &DynObject) -> &DynObject {
     list(b, "fLeaves").into_iter().next().expect("a leaf")
 }
 

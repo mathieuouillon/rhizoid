@@ -1381,10 +1381,10 @@ mod tests {
         let full = Batch::from_columns([("x", Column::Values(Scalars::I32(vec![1, 2, 3])))])
             .expect("batch");
         assert_eq!((full.len(), full.is_empty()), (3, false));
-        assert_eq!(full.entry_ranges(), [0..3]);
+        assert_eq!(full.entry_ranges(), core::slice::from_ref(&(0..3)));
         let empty =
             Batch::from_columns([("x", Column::Values(Scalars::I32(Vec::new())))]).expect("batch");
         assert_eq!((empty.len(), empty.is_empty()), (0, true));
-        assert!(empty.entry_ranges().is_empty());
+        assert_eq!(empty.entry_ranges(), []);
     }
 }

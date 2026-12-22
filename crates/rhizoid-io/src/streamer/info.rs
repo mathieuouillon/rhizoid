@@ -3055,7 +3055,7 @@ mod tests {
         let (alpha, beta) = (holder("Alpha"), holder("Beta"));
         let differ = alpha
             .first_difference(&beta, &|_| true)
-            .map(|(a, b)| (a.map(|e| e.name()), b.map(|e| e.name())));
+            .map(|(a, b)| (a.map(StreamerElement::name), b.map(StreamerElement::name)));
         assert_eq!(differ, Some((Some("fP"), Some("fP"))));
         assert!(
             alpha

@@ -5537,7 +5537,7 @@ mod tests {
         assert_eq!(each.last().cloned(), Some(room - 1..room));
         // One more: one cluster of them all.
         let all = clusters(&one, room + 1, &[]).expect("clusters");
-        assert_eq!(all, [0..room + 1]);
+        assert_eq!(all, core::slice::from_ref(&(0..room + 1)));
     }
 
     /// A tree's branches print one under the other, two spaces deeper for
@@ -5564,7 +5564,7 @@ mod tests {
                 top(branches, "n").interpretation = Ok(Interpretation::Primitive(scalar));
             });
             let read = tree.read("y", ..);
-            let read = read.unwrap_or_else(|e| panic!("{scalar:?}: {e}"));
+            let read = read.unwrap_or_else(|e| unreachable!("{scalar:?}: {e}"));
             assert!(matches!(read, Column::Jagged { .. }), "{scalar:?}");
             if scalar == Scalar::U32 {
                 assert_eq!(read, wanted);
@@ -5598,7 +5598,7 @@ mod tests {
     fn only_strings_of_the_collection_machinery_have_a_header() {
         let header = |name: &str, custom: bool| match whole(name, custom, 0, Said::Nothing) {
             (Interpretation::Strings, Codec::Plain { header }) => header,
-            other => panic!("{name}: {other:?}"),
+            other => unreachable!("{name}: {other:?}"),
         };
         assert_eq!(header("string", false), 6);
         assert_eq!(header("std::string", false), 6);
@@ -5616,7 +5616,7 @@ mod tests {
         let mut whole_one = bare("b", "TBranchElement");
         whole_one.element = Some(element(-1, 0));
         let Ok((interp, codec)) = whole_one.interpret_element(&none) else {
-            panic!("an object of fType -1 is read whole");
+            unreachable!("an object of fType -1 is read whole");
         };
         assert_eq!(
             interp,
@@ -5678,5 +5678,38 @@ mod tests {
             .expect("offsets");
         assert_eq!(basket.offsets, Some(vec![0, 12, 36]));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Entry offsets are made from counters of 64 bits too, signed (`/L`)
+    /// and unsigned (`/l`), as ROOT writes them.
+    #[test]
+    fn offsets_are_made_from_64_bit_counters() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_counter_64.root"
+        );
+        let tree = File::open(path, ReadOptions::new())
+            .expect("open")
+            .tree("t")
+            .expect("tree");
+        // `a` counts 1 then 2 floats (by `nl/L`); `b` 2 then 1 (by `nu/l`).
+        for (name, want) in [("a", vec![0, 4, 12]), ("b", vec![0, 8, 12])] {
+            let branch = tree.find_branch(name).expect("branch");
+            let interp = branch.interpretation().expect("interpretation").clone();
+            let mut basket = basket::Basket {
+                data: bytes::Bytes::from(vec![0_u8; 12]),
+                offsets: None,
+                entries: 2,
+                entry_size: 0,
+                uncompressed: 12,
+                key_len: 0,
+                displacements: None,
+                key: None,
+                io_bits: None,
+            };
+            tree.offsets_from_counter(branch, &interp, &(0..2), &mut basket)
+                .expect("offsets");
+            assert_eq!(basket.offsets, Some(want), "{name}");
+        }
     }
 }

@@ -411,10 +411,6 @@ exclude_re = [
     # The flags of a field record have no bit in common: bit 1 for a
     # repetition and bit 4 for a type checksum. `|` and `^` are the same here.
     "replace \\| with \\^ in NTupleState::header_envelope",
-    # The writer takes the column names out of the options (`take_names`)
-    # before the RNTuple's state keeps them. The options an attribute set
-    # copies never have names, so clearing them changes nothing.
-    "attributes\\.rs:\\d+:\\d+: delete field names from struct RNTupleOptions expression in schema",
     # This mutant only shows on a schema extension that has fields but no
     # columns, or columns but no fields. No writer we test with makes one:
     # ROOT's extensions add fields together with their columns.
@@ -574,4 +570,9 @@ exclude_re = [
     # Loops for ever: the index stays at 0 and the list grows, a timeout,
     # where a test would catch a wrong result.
     "replace \\+= with \\*= in preorder$",
+    # On an empty string literal `""` the step becomes 0 and the scan loops
+    # for ever: some test hangs and the run times out, though the formula
+    # tests already fail on it. Anchored on its line: the other `+` in scan
+    # are caught.
+    "formula\\.rs:1618:22: replace \\+ with \\* in scan$",
 ]

@@ -3987,6 +3987,23 @@ mod tests {
         );
     }
 
+    /// Only a pair is read at its latest version: a class without a
+    /// description of the version said is refused, though it has another.
+    #[test]
+    fn classes_other_than_pairs_need_the_version_said() {
+        let elements = vec![StreamerElement::new_scalar("fA", Scalar::I32)];
+        let info = StreamerInfo::new_class(9, "Hit", 1, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let mut d = Decoder::new(&set, super::super::builtin(), OnMismatch::Fail);
+        let mut r = RBuffer::new(&[0, 0, 0, 7], 0);
+        assert!(d.object_members(&mut r, "Hit", 1, Said::Nothing).is_ok());
+        let mut r = RBuffer::new(&[0, 0, 0, 7], 0);
+        let e = d
+            .object_members(&mut r, "Hit", 11, Said::Nothing)
+            .expect_err("no version 11");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+    }
+
     /// A symmetric matrix as ROOT writes it (`tests/cross/root_symmetric.C`):
     /// its triangle, unfolded, whatever follows it. One cut short, or not
     /// square, is refused.

@@ -124,8 +124,8 @@ fn a_split_object_read_from_the_middle_has_the_entries_asked_for() {
     match tree.read("event.", 2..4).expect("read") {
         Column::Struct { len, fields, .. } => {
             assert_eq!(len, 2);
-            assert!(!fields.is_empty());
+            assert_ne!(fields, []);
         }
-        other => panic!("records, not {other:?}"),
+        other => unreachable!("records, not {other:?}"),
     }
 }

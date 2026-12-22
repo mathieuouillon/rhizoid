@@ -104,7 +104,6 @@ fn schema(
     // them; no description, as ROOT's has none by default.
     let options = RNTupleOptions {
         description: String::new(),
-        names: None,
         precisions: Vec::new(),
         ..options.clone()
     };

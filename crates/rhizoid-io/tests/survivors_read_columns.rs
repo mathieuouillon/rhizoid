@@ -59,7 +59,7 @@ fn write_tree(path: &Path, n: i32, cluster: u64) {
     let mut t = f
         .tree::<Event>("Events", TreeOptions::new().cluster_entries(cluster))
         .expect("write");
-    t.extend(&events(n)).expect("write");
+    t.extend(events(n)).expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
 }
@@ -103,7 +103,7 @@ fn readers_plan_the_batches_they_say() {
     let runs: Vec<Vec<std::ops::Range<u64>>> = reader
         .map(|b| b.expect("batch").entry_ranges().to_vec())
         .collect();
-    assert_eq!(runs, [vec![22..30]]);
+    assert_eq!(runs, [core::slice::from_ref(&(22..30))]);
 }
 
 /// A name that is not there, and no pattern, is told with the one there is
@@ -116,8 +116,7 @@ fn unknown_columns_are_told_with_the_closest() {
         .reader()
         .projection(["f3"])
         .build()
-        .err()
-        .expect("unknown");
+        .expect_err("unknown");
     assert_eq!(e.kind(), ErrorKind::NotFound);
     assert!(e.to_string().contains("did you mean `f32`?"), "{e}");
 }
@@ -143,8 +142,7 @@ fn chains_say_their_columns_and_what_cannot_be_listed() {
     assert_eq!(entries, 10);
 
     let e = Chain::glob(paths[0].join("*.root"), "Events", ReadOptions::new())
-        .err()
-        .expect("a file is no directory");
+        .expect_err("a file is no directory");
     assert_eq!(e.kind(), ErrorKind::Io, "{e}");
 }
 
@@ -173,8 +171,33 @@ fn a_file_created_over_another_is_cut_to_its_own_length() {
 #[test]
 fn column_writers_take_only_what_the_fields_hold() {
     let dir = Dir::new("holds");
+    let fields = nested_fields();
+    let good = nested_columns();
+    let bad = other_columns();
+
+    let f = FileWriter::create(dir.0.join("f.root"), WriteOptions::new()).expect("write");
+    let mut nt = f
+        .rntuple_columns("nt", &fields, RNTupleOptions::new())
+        .expect("write");
+    for (at, column) in &bad {
+        let mut columns: Vec<&Column> = good.iter().collect();
+        columns[*at] = column;
+        let e = nt.write_columns(&columns).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::TypeMismatch, "{at}: {e}");
+    }
+    assert!(nt.is_empty());
+    let columns: Vec<&Column> = good.iter().collect();
+    nt.write_columns(&columns).expect("taken");
+    assert_eq!((nt.len(), nt.is_empty()), (1, false));
+    nt.finish().expect("write");
+    f.finish().expect("write");
+}
+
+/// Fields of nested types: an array of strings, a vector of bitsets, a
+/// vector of arrays, a record and a variant.
+fn nested_fields() -> [(&'static str, FieldType); 5] {
     let scalar = FieldType::Scalar;
-    let fields = [
+    [
         (
             "names",
             FieldType::Array {
@@ -202,8 +225,12 @@ fn column_writers_take_only_what_the_fields_hold() {
             "var",
             FieldType::Variant(vec![scalar(Scalar::I32), scalar(Scalar::F32)]),
         ),
-    ];
-    let good = [
+    ]
+}
+
+/// One entry of each of [`nested_fields`], as they hold it.
+fn nested_columns() -> [Column; 5] {
+    [
         Column::Array {
             len: 2,
             items: Box::new(Column::Strings(["a", "b"].into())),
@@ -231,8 +258,13 @@ fn column_writers_take_only_what_the_fields_hold() {
                 Column::Values(Scalars::F32(Vec::new())),
             ],
         },
-    ];
-    let bad = [
+    ]
+}
+
+/// Columns that hold other lengths, members or alternatives than the
+/// field at their index in [`nested_fields`].
+fn other_columns() -> [(usize, Column); 6] {
+    [
         // Arrays of one string, not two.
         (
             0,
@@ -286,24 +318,7 @@ fn column_writers_take_only_what_the_fields_hold() {
                 alternatives: vec![Column::Values(Scalars::I32(vec![5]))],
             },
         ),
-    ];
-
-    let f = FileWriter::create(dir.0.join("f.root"), WriteOptions::new()).expect("write");
-    let mut nt = f
-        .rntuple_columns("nt", &fields, RNTupleOptions::new())
-        .expect("write");
-    for (at, column) in &bad {
-        let mut columns: Vec<&Column> = good.iter().collect();
-        columns[*at] = column;
-        let e = nt.write_columns(&columns).expect_err("refused");
-        assert_eq!(e.kind(), ErrorKind::TypeMismatch, "{at}: {e}");
-    }
-    assert!(nt.is_empty());
-    let columns: Vec<&Column> = good.iter().collect();
-    nt.write_columns(&columns).expect("taken");
-    assert_eq!((nt.len(), nt.is_empty()), (1, false));
-    nt.finish().expect("write");
-    f.finish().expect("write");
+    ]
 }
 
 /// Removing a directory frees the baskets of the trees in it, not only
@@ -317,7 +332,7 @@ fn a_removed_directory_frees_the_baskets_of_its_trees() {
         let d = f.mkdir("d").expect("write");
         let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
         let mut t = d.tree::<Event>("t", small).expect("write");
-        t.extend(&events(1000)).expect("write");
+        t.extend(events(1000)).expect("write");
         t.finish().expect("write");
     }
     f.put("kept", &Named::new("kept", "stays")).expect("write");

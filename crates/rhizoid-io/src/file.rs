@@ -2048,7 +2048,7 @@ mod tests {
         assert!(!file.is_empty());
         let segments = match file.free_list() {
             Ok(segments) => segments,
-            Err(e) => panic!("free list: {e}"),
+            Err(e) => unreachable!("free list: {e}"),
         };
         assert!(!segments.is_empty(), "a file lists the space past its end");
         assert!(file.check().expect("check").is_ok());
@@ -2070,12 +2070,12 @@ mod tests {
         };
         let one = match with_first(last).free_list() {
             Ok(segments) => segments,
-            Err(e) => panic!("a segment of one byte: {e}"),
+            Err(e) => unreachable!("a segment of one byte: {e}"),
         };
         assert_eq!((one[0].first.get(), one[0].last.get()), (last, last));
         let inverted = with_first(last + 1);
         match inverted.free_list() {
-            Ok(_) => panic!("an inverted segment is refused"),
+            Ok(_) => unreachable!("an inverted segment is refused"),
             Err(e) => assert_eq!(e.kind(), ErrorKind::Malformed, "{e}"),
         }
         let report = inverted.check().expect("check");

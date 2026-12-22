@@ -381,7 +381,7 @@ mod tests {
         for name in ["authority", "authority.x", "authority.12"] {
             std::fs::write(dir.join(name), &cert).expect("write");
         }
-        let e = TlsConfig::from_grid_dir(&dir).err().expect("none trusted");
+        let e = TlsConfig::from_grid_dir(&dir).expect_err("none trusted");
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert!(
             e.to_string().starts_with("no certificate in the directory"),

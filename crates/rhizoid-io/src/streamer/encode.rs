@@ -1883,7 +1883,7 @@ mod tests {
             .with("fSelf", Value::Ref(ObjectRef::new(7, "Node")));
         let mut w = WBuffer::with_origin(100);
         Encoder::new(&set).top(&mut w, &obj).expect("written");
-        assert!(w.map_refs().is_empty());
+        assert_eq!(w.map_refs(), []);
         let bytes = w.into_inner();
         // A byte count and the version, then the reference.
         assert_eq!(bytes.get(6..10), Some(&1_u32.to_be_bytes()[..]));

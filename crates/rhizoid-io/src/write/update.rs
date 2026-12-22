@@ -1821,4 +1821,64 @@ mod tests {
         assert_eq!(key.seek_pdir, record.seek_dir);
         assert_eq!(f1.get::<Named>("d/m2").expect("d/m2").title(), "more in d");
     }
+
+    /// A tree whose table gives a basket of no size (a damaged one) is
+    /// removed without that basket being listed as free: a record of no
+    /// bytes is not freed.
+    #[test]
+    fn a_basket_of_no_size_is_not_freed() {
+        let sink = Shared::default();
+        let options = WriteOptions::new().compression(Compression::NONE);
+        let w = FileWriter::create_in(sink.clone(), "no-size.root", options).expect("create");
+        let mut t = w
+            .tree::<(i64,)>("t", crate::TreeOptions::new().column_names(["x"]))
+            .expect("tree");
+        t.extend([(1_i64,), (2,), (3,)]).expect("fill");
+        t.finish().expect("tree");
+        w.finish().expect("close");
+        let mut bytes = sink.bytes();
+        let records = open(bytes.clone())
+            .tree("t")
+            .expect("tree")
+            .basket_records();
+        assert_eq!(records.len(), 1, "one basket: {records:?}");
+        let (seek, nbytes) = records[0];
+        // In the tree's key, uncompressed: the basket's size (4 bytes) in
+        // `fBasketBytes`, before its position (8 bytes) in `fBasketSeek`.
+        let key = open(bytes.clone())
+            .keys()
+            .find(|k| k.name() == "t")
+            .expect("the tree's key")
+            .header()
+            .clone();
+        let start = usize::try_from(key.seek_key.get()).expect("small");
+        let end = start + usize::try_from(key.nbytes).expect("small");
+        let find = |pattern: &[u8], within: &[u8]| -> Vec<usize> {
+            within
+                .windows(pattern.len())
+                .enumerate()
+                .filter(|(_, w)| *w == pattern)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let places = find(&seek.get().to_be_bytes(), &bytes[start..end]);
+        assert_eq!(places.len(), 1, "the position is written once: {places:?}");
+        let before = &bytes[start..start + places[0]];
+        let size = *find(&nbytes.to_be_bytes(), before)
+            .last()
+            .expect("the size is written before the position");
+        bytes[start + size..start + size + 4].fill(0);
+        let records = open(bytes.clone())
+            .tree("t")
+            .expect("tree")
+            .basket_records();
+        assert_eq!(records, vec![(seek, 0)]);
+
+        let out = update(&bytes, UpdateOptions::default(), |w| w.remove("t")).expect("update");
+        let free = open(out).free_list().expect("free list");
+        assert!(
+            !free.iter().any(|s| s.first <= seek && seek <= s.last),
+            "the basket of no size at {seek} is listed as free: {free:?}"
+        );
+    }
 }

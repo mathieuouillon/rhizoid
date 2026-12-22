@@ -1794,8 +1794,7 @@ mod tests {
         let mut out = [0; 8];
         let e = scripted(answer)
             .read_blocks(&mut out)
-            .err()
-            .expect("too long");
+            .expect_err("too long");
         assert_eq!(
             told(e),
             (
@@ -1808,10 +1807,7 @@ mod tests {
         answer.extend(b"abcd");
         answer.extend(ints(&[12, IOCMD_FIN, IOCMD_READV, 0]));
         let mut out = [0; 8];
-        let e = scripted(answer)
-            .readv_blocks(&mut out)
-            .err()
-            .expect("ended");
+        let e = scripted(answer).readv_blocks(&mut out).expect_err("ended");
         assert_eq!(
             told(e),
             (
@@ -1874,13 +1870,11 @@ mod tests {
         let mut out = [0; 8];
         let e = scripted(ints(&[MAX_REPLY]))
             .readv_blocks(&mut out)
-            .err()
-            .expect("cut short");
+            .expect_err("cut short");
         assert_eq!(told(e).0, "retry");
         let e = scripted(ints(&[MAX_REPLY + 1]))
             .readv_blocks(&mut out)
-            .err()
-            .expect("too long");
+            .expect_err("too long");
         assert_eq!(
             told(e),
             (

@@ -1802,6 +1802,35 @@ mod tests {
         assert!(!holds_tuple(&two));
     }
 
+    /// A map holds a tuple when its key is one, even if its value is not.
+    #[test]
+    fn maps_with_tuple_keys_hold_tuples() {
+        let three = FieldType::Tuple(vec![
+            scalar(Scalar::I32),
+            scalar(Scalar::F32),
+            scalar(Scalar::I32),
+        ]);
+        let map = FieldType::Map {
+            key: boxed(three),
+            value: boxed(scalar(Scalar::I32)),
+            ordered: true,
+        };
+        assert!(holds_tuple(&map));
+    }
+
+    /// `rootcling` makes no dictionary of an array of `std::unique_ptr`,
+    /// though it makes one of the pointer alone.
+    #[test]
+    fn arrays_of_unique_pointers_have_no_dictionary() {
+        let owned = FieldType::Owned(boxed(scalar(Scalar::I32)));
+        assert!(root_has_dictionary(&owned));
+        let array = FieldType::Array {
+            len: 2,
+            item: boxed(owned),
+        };
+        assert!(!root_has_dictionary(&array));
+    }
+
     /// A pair with an optional value on either side is not streamed as an
     /// object: it has no record.
     #[test]

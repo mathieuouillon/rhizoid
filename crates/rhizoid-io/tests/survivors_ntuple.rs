@@ -133,7 +133,7 @@ fn ntuples_with_a_schema_extension_are_not_extended() {
         .column_names(["x"])
         .if_exists(IfExists::Extend);
     let Err(e) = f.rntuple::<(i32,)>("nt", options) else {
-        panic!("an RNTuple with a schema extension was extended");
+        unreachable!("an RNTuple with a schema extension was extended");
     };
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert!(

@@ -3196,7 +3196,10 @@ mod tests {
             id: 0,
             via: Vec::new(),
         };
-        assert_eq!(ntuple.plan(&target, &[0..3]).len(), 1);
+        assert_eq!(
+            ntuple.plan(&target, core::slice::from_ref(&(0..3))).len(),
+            1
+        );
     }
 
     /// Fields are listed as deep as [`PRINTED_DEPTH`], and no deeper.
@@ -3316,7 +3319,7 @@ mod tests {
             via: Vec::new(),
         };
         assert_eq!(
-            ntuple.plan(&target, &[2..4]),
+            ntuple.plan(&target, core::slice::from_ref(&(2..4))),
             vec![FileOffset::new(200)..FileOffset::new(210)]
         );
     }
@@ -3346,7 +3349,7 @@ mod tests {
             via: vec![Via::Collection(0)],
         };
         assert_eq!(
-            ntuple.plan(&target, &[3..6]),
+            ntuple.plan(&target, core::slice::from_ref(&(3..6))),
             vec![FileOffset::new(200)..FileOffset::new(210)]
         );
     }
@@ -3399,7 +3402,7 @@ mod tests {
         };
         let read = reading.column(0, 0..1).expect("read");
         let Column::Union { tags, .. } = &read else {
-            panic!("not a variant: {read:?}");
+            unreachable!("not a variant: {read:?}");
         };
         assert_eq!(*tags, vec![0]);
     }

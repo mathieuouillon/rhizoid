@@ -2552,7 +2552,7 @@ Kyo8PGKIAORrAgEF
             )
         };
         assert!(start(VERSION_CERT_KEY).is_ok());
-        let e = start(VERSION_CERT_KEY - 1).err().expect("too old");
+        let e = start(VERSION_CERT_KEY - 1).expect_err("too old");
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
     }
 }
