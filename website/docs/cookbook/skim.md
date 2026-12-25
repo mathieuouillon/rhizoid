@@ -121,3 +121,6 @@ assert_eq!(skim.find_branch("jet_pt").map(|b| b.title()), Some("jet_pt[njet_pt]/
 To keep some branches only, filter `branches`, and give the reader the same names
 (`projection`), or it reads the others for nothing. A counter that is not kept is made
 from the lists it counts.
+
+The branches' titles, which in NanoAOD describe them, are not copied: each becomes what
+ROOT gives a branch by default, its leaf and type, such as `Muon_pt[nMuon]/F`.

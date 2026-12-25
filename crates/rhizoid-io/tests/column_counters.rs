@@ -59,6 +59,32 @@ fn leaf(path: &std::path::Path, branch: &str) -> DynObject {
     list(branch, "fLeaves").remove(0)
 }
 
+/// The size of an entry that the first basket of a branch states
+/// (`fNevBufSize`), by which ROOT finds the others.
+fn entry_size(path: &std::path::Path, branch: &str) -> i32 {
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let tree: DynObject = file.get("Events").expect("tree object");
+    let list = tree.get("fBranches").and_then(Value::as_object);
+    let branches = list
+        .and_then(|l| l.get("fObjects"))
+        .and_then(Value::as_list);
+    let mut branches = branches
+        .expect("branches")
+        .iter()
+        .filter_map(Value::as_object);
+    let named = |b: &&DynObject| b.get("fName").and_then(Value::as_str) == Some(branch);
+    let branch = branches.find(named).expect("branch");
+    let Some(Value::Array(Scalars::I64(seeks))) = branch.get("fBasketSeek") else {
+        unreachable!("no fBasketSeek in {branch:?}");
+    };
+    let at = usize::try_from(seeks[0]).expect("a place");
+    let bytes = std::fs::read(path).expect("read");
+    let key_len = usize::from(u16::from_be_bytes([bytes[at + 14], bytes[at + 15]]));
+    // The key ends with it, `fNevBuf`, `fLast` and a flag of one byte.
+    let field = &bytes[at + key_len - 13..][..4];
+    i32::from_be_bytes(field.try_into().expect("4 bytes"))
+}
+
 /// A pattern names the lists of a counter, which is made from them; the
 /// others have their own.
 #[test]
@@ -113,16 +139,16 @@ fn columns_share_the_counter_named() {
 fn counters_keep_their_integer_type() {
     let dir = TempDir::new("column-counters-types");
     let counters = [
-        (Scalars::I8(vec![1, 0, 3]), "n/B", "TLeafB"),
-        (Scalars::U8(vec![1, 0, 3]), "n/b", "TLeafB"),
-        (Scalars::I16(vec![1, 0, 3]), "n/S", "TLeafS"),
-        (Scalars::U16(vec![1, 0, 3]), "n/s", "TLeafS"),
-        (Scalars::I32(vec![1, 0, 3]), "n/I", "TLeafI"),
-        (Scalars::U32(vec![1, 0, 3]), "n/i", "TLeafI"),
-        (Scalars::I64(vec![1, 0, 3]), "n/L", "TLeafL"),
-        (Scalars::U64(vec![1, 0, 3]), "n/l", "TLeafL"),
+        (Scalars::I8(vec![1, 0, 3]), "n/B", "TLeafB", 1),
+        (Scalars::U8(vec![1, 0, 3]), "n/b", "TLeafB", 1),
+        (Scalars::I16(vec![1, 0, 3]), "n/S", "TLeafS", 2),
+        (Scalars::U16(vec![1, 0, 3]), "n/s", "TLeafS", 2),
+        (Scalars::I32(vec![1, 0, 3]), "n/I", "TLeafI", 4),
+        (Scalars::U32(vec![1, 0, 3]), "n/i", "TLeafI", 4),
+        (Scalars::I64(vec![1, 0, 3]), "n/L", "TLeafL", 8),
+        (Scalars::U64(vec![1, 0, 3]), "n/l", "TLeafL", 8),
     ];
-    for (i, (values, title, class)) in counters.into_iter().enumerate() {
+    for (i, (values, title, class, size)) in counters.into_iter().enumerate() {
         let path = dir.path(&format!("{i}.root"));
         let xyz = vec![
             vec![[1.0_f32, 2.0, 3.0]],
@@ -146,6 +172,7 @@ fn counters_keep_their_integer_type() {
         assert_eq!(n.get("fIsRange"), Some(&Value::Bool(true)), "{title}");
         let largest = n.get("fMaximum").and_then(Value::as_i64);
         assert_eq!(largest, Some(3), "{title}");
+        assert_eq!(entry_size(&path, "n"), size, "{title}");
 
         // Continued in an update, it is the same tree.
         let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
@@ -242,6 +269,51 @@ fn lists_that_disagree_with_their_counter_are_refused() {
     assert_eq!(m, [3, 1, 0, 3, 1, 0]);
 }
 
+/// Lists of arrays are compared by their arrays, not by their numbers, as
+/// the first list of a counter and as a later one.
+#[test]
+fn lists_of_arrays_that_disagree_are_refused() {
+    let dir = TempDir::new("column-counters-arrays");
+    let f = FileWriter::create(dir.path("f.root"), WriteOptions::new()).expect("write");
+    let xyz = || Column::from(vec![vec![[0.5_f32; 3]; 2]]);
+    let put = |columns: [(&str, Column); 2]| {
+        f.put_tree("Events", columns, TreeOptions::new().counters([("*", "n")]))
+            .expect_err("refused")
+    };
+    for (e, why) in [
+        (
+            put([("xyz", xyz()), ("x", lists(&[1]))]),
+            "column `x` has 1 values in entry 0, but `xyz` has 2, and `n` counts both",
+        ),
+        (
+            put([("x", lists(&[1])), ("xyz", xyz())]),
+            "column `xyz` has 2 values in entry 0, but `x` has 1, and `n` counts both",
+        ),
+    ] {
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+        assert!(e.to_string().contains(why), "{e}");
+    }
+    f.abort().expect("abort");
+}
+
+/// A column whose name has a `*` is named by it, not taken for a pattern.
+#[test]
+fn a_name_that_is_there_is_no_pattern() {
+    let dir = TempDir::new("column-counters-star");
+    let path = dir.path("f.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let columns = [("p*", lists(&[1])), ("pt", lists(&[2]))];
+    f.put_tree(
+        "Events",
+        columns,
+        TreeOptions::new().counters([("p*", "n")]),
+    )
+    .expect("write");
+    f.finish().expect("write");
+    let wanted = ["n/I", "p*[n]/F", "n_pt/I", "pt[n_pt]/F"];
+    assert_eq!(titles(&open(&path)), wanted);
+}
+
 /// The counters named, and the error's kind and words.
 type Refused<'a> = (&'a [(&'a str, &'a str)], ErrorKind, &'a str);
 
@@ -319,44 +391,56 @@ fn counters_that_cannot_be_are_refused() {
         .tree::<(Vec<f32>,)>("Events", options.counters([("x", "n")]))
         .expect_err("a row");
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
-    assert!(e.to_string().contains("#[root(count ="), "{e}");
+    let why = "a struct says what counts its lists, `#[root(count = \"…\")]`; \
+               for a tuple, write one, or columns";
+    assert!(e.to_string().contains(why), "{e}");
+    // The counter a list has by default is a column, not said to count it.
+    let fields = [("n_pt", FieldType::of::<i32>()), ("pt", floats())];
+    let e = f
+        .tree_columns("Events", &fields, TreeOptions::new())
+        .expect_err("not said to count it");
+    assert_eq!(e.kind(), ErrorKind::InvalidInput);
+    let why = "the counter of `pt`, `n_pt`, is also a field: name it as the counter, with \
+               `TreeOptions::counters` for columns, or `#[root(count = \"…\")]` for a struct";
+    assert!(e.to_string().contains(why), "{e}");
     f.finish().expect("nothing was started");
 }
 
 /// ROOT keeps the largest value of a counter in a signed integer of its
-/// size: more than it holds is refused, for an unsigned one too.
+/// size: a batch with more than it holds is refused, for an unsigned one
+/// too, before any of it is kept, and the writer goes on.
 #[test]
 fn counters_hold_no_more_than_root_reads() {
     let dir = TempDir::new("column-counters-largest");
-    let f = FileWriter::create(dir.path("f.root"), WriteOptions::new()).expect("write");
-    let put = |name: &str, n: Scalars, length: usize| {
-        let columns = [("n", Column::Values(n)), ("x", lists(&[length]))];
-        f.put_tree(name, columns, TreeOptions::new().counters([("x", "n")]))
-    };
-    put("b", Scalars::U8(vec![127]), 127).expect("127");
-    put("s", Scalars::U16(vec![32_767]), 32_767).expect("32767");
-    for (n, length, bits) in [
-        (Scalars::U8(vec![128]), 128, 8),
-        (Scalars::U16(vec![32_768]), 32_768, 16),
-    ] {
-        let n = Column::Values(n);
-        let ty = FieldType::try_from(&n).expect("type");
-        let mut t = f
-            .tree_columns(
-                &format!("over{bits}"),
-                &[("n", ty), ("x", floats())],
-                TreeOptions::new().cluster_entries(1).counters([("x", "n")]),
-            )
-            .expect("columns");
-        let e = t
-            .write_columns(&[&n, &lists(&[length])])
-            .expect_err("too many");
+    let path = dir.path("f.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let small: fn(usize) -> Scalars = |n| Scalars::U8(vec![u8::try_from(n).expect("small")]);
+    let large: fn(usize) -> Scalars = |n| Scalars::U16(vec![u16::try_from(n).expect("small")]);
+    let cases = [("b", small, 127, 8), ("s", large, 32_767, 16)];
+    for (name, count, most, bits) in cases {
+        let ty = FieldType::try_from(&Column::Values(count(0))).expect("type");
+        let options = TreeOptions::new().counters([("x", "n")]);
+        let fields = [("n", ty), ("x", floats())];
+        let mut t = f.tree_columns(name, &fields, options).expect("columns");
+        let mut write = |n: usize| t.write_columns(&[&Column::Values(count(n)), &lists(&[n])]);
+        write(3).expect("3");
+        let e = write(most + 1).expect_err("too many");
         assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
-        let why = format!("{length} values in an entry are too many for a counter of {bits} bits");
+        let why = format!(
+            "column `x` has {} values in entry 1, but its counter `n`, of {bits} bits, \
+             counts up to {most}: give it a larger integer type",
+            most + 1
+        );
         assert!(e.to_string().contains(&why), "{e}");
-        assert!(e.to_string().contains("`n`"), "{e}");
+        write(most).expect("the most");
+        t.finish().expect("write");
     }
-    f.abort().expect("abort");
+    f.finish().expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    for (name, _, most, _) in cases {
+        let tree = file.tree(name).expect("tree");
+        assert_eq!(tree.read("x", ..).expect("x"), lists(&[3, most]));
+    }
 }
 
 /// Writes a tree as `NanoAOD` lays it out: two collections, each with its
@@ -509,6 +593,13 @@ fn counters_go_by_the_names_of_their_branches() {
     // The leaf of a split collection is named `hits_`, its branch `hits`.
     let found = counters("root_user_tree.root", "t", &["hits", "hits.fE[3]"]);
     assert_eq!(found, [pair("hits.fE[3]", "hits")]);
+    // The column goes by the name asked for, here a path.
+    let found = counters("root_user_tree.root", "t", &["hits/hits.fE[3]"]);
+    assert_eq!(found, [pair("hits/hits.fE[3]", "hits")]);
+    // Several branches are named `fN`: the counter goes by the name that
+    // finds it.
+    let found = counters("root_twin_names.root", "t", &["b/fV", "d/fV"]);
+    assert_eq!(found, [pair("b/fV", "b/fN"), pair("d/fV", "d/TwinBase/fN")]);
     // The keys of a split map of strings are strings.
     let found = counters("root_odd_objects.root", "stl", &["msd.first", "msd.second"]);
     assert_eq!(found, [pair("msd.second", "msd")]);

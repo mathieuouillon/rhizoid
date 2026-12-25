@@ -162,8 +162,8 @@ own, set by its field's name; a split object read from the middle of its tree.
 ### `column_counters.rs`
 
 Trees written from columns whose lists share a counter: made from the lists or a column
-of any integer type, before what it counts; lists that disagree with it refused, naming
-the entry; counters that cannot be refused. The counters of a tree that is read, and a
+of any integer type, before what it counts; lists that disagree with it, or have more
+values than it can say, refused, naming the entry; counters that cannot be refused. The counters of a tree that is read, and a
 skim that keeps them: ROOT and uproot find the same counters, and the same values.
 
 ### `ntuple_write.rs`, `ntuple_writers.rs`

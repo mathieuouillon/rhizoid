@@ -143,7 +143,8 @@ impl TreeOptions {
     /// keeps its type. Else it is made from the lists, a 32-bit integer.
     /// Either way, its branch comes before those it counts. An unsigned one
     /// goes no further than a signed one of its size, as ROOT keeps its
-    /// largest value in one (`TLeaf::fMaximum`): past it is `LimitExceeded`.
+    /// largest value in one (`TLeaf::fMaximum`): a batch past it is refused,
+    /// `LimitExceeded`.
     ///
     /// [`Tree::counters`](crate::Tree::counters) gives those of a tree that
     /// is read. This is for a tree written from columns: the lists of a row
@@ -605,9 +606,19 @@ impl Count {
         }
     }
 
-    /// Appends `n` as it is written. ROOT keeps the largest of a counter's
-    /// values in a signed integer of its size (`fMaximum`), and reads no more
-    /// values than that: an unsigned one goes no further.
+    /// The bits of the integer it is written as.
+    fn bits(self) -> usize {
+        8 * scalar_leaf(self.scalar).3
+    }
+
+    /// The most values it counts in an entry. ROOT keeps the largest of a
+    /// counter's values in a signed integer of its size (`fMaximum`), and
+    /// reads no more values than that: an unsigned one goes no further.
+    fn most(self) -> u64 {
+        u64::MAX >> (65 - self.bits())
+    }
+
+    /// Appends `n` as it is written, if it is no more than [`Self::most`].
     fn push(self, n: usize, out: &mut Vec<u8>) -> Result<()> {
         let bytes = match self.scalar {
             Scalar::I8 | Scalar::U8 => i8::try_from(n).map(|n| n.to_be_bytes().to_vec()),
@@ -618,7 +629,7 @@ impl Count {
         let bytes = bytes.map_err(|_| {
             Error::limit_exceeded(format!(
                 "{n} values in an entry are too many for a counter of {} bits",
-                8 * scalar_leaf(self.scalar).3
+                self.bits()
             ))
         })?;
         out.extend_from_slice(&bytes);
@@ -999,7 +1010,9 @@ impl TreeState {
     ) -> Result<usize> {
         if fields.iter().any(|f| f.name == count && !f.counter) {
             return Err(Error::invalid_input(format!(
-                "the counter of {}, `{count}`, is also a field",
+                "the counter of `{}`, `{count}`, is also a field: name it as the counter, with \
+                 `TreeOptions::counters` for columns, or `#[root(count = \"…\")]` for a struct, \
+                 which names an earlier `i32` field",
                 fields[i].name
             )));
         }
@@ -1187,8 +1200,9 @@ impl TreeState {
     }
 
     /// Checks that lists of one counter have as many values in each entry,
-    /// and that a counter that is a column too says how many: `columns` has
-    /// one for each field, whose first entry is the tree's `start`th.
+    /// no more than it can say, and that a counter that is a column too says
+    /// how many: `columns` has one for each field, whose first entry is the
+    /// tree's `start`th.
     pub(crate) fn check_columns(&self, columns: &[&Column], start: u64) -> Result<()> {
         let lengths = |field: usize, inner: usize| -> Vec<Option<usize>> {
             let lists = columns.get(field).and_then(|c| jagged(c, inner));
@@ -1215,6 +1229,18 @@ impl TreeState {
                     .collect(),
                 None => lengths(count.first, count.inner),
             };
+            let most = count.most();
+            let over = |n: &Option<usize>| n.is_some_and(|n| n as u64 > most);
+            if let Some((entry, n)) = own.iter().enumerate().find(|(_, n)| over(n)) {
+                return Err(Error::limit_exceeded(format!(
+                    "column `{}` has {} values in entry {}, but its counter `{counter}`, of {} \
+                     bits, counts up to {most}: give it a larger integer type",
+                    b.name,
+                    n.unwrap_or(0),
+                    start.saturating_add(entry as u64),
+                    count.bits()
+                )));
+            }
             let Some(entry) = own.iter().zip(&wanted).position(|(a, b)| a != b) else {
                 continue;
             };
@@ -1927,8 +1953,8 @@ impl<'a, R: Row> TreeWriter<'a, R> {
     ) -> Result<Self> {
         if !options.counters.is_empty() {
             return Err(Error::invalid_input(
-                "`TreeOptions::counters` is for a tree written from columns: a row's lists say \
-                 what counts them, `#[root(count = \"…\")]`",
+                "`TreeOptions::counters` is for a tree written from columns: a struct says \
+                 what counts its lists, `#[root(count = \"…\")]`; for a tuple, write one, or columns",
             ));
         }
         let fields = named_fields::<R>(options.take_names())?;

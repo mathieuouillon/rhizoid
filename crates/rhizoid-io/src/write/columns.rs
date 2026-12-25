@@ -333,9 +333,11 @@ impl<'a> ColumnWriter<'a> {
     ///
     /// `InvalidInput` for another number of columns, columns of different
     /// lengths, or lists that disagree with their counter
-    /// ([`TreeOptions::counters`]); `TypeMismatch` for a column of another type or
-    /// shape than the writer was made with (nothing of the batch is
-    /// written); I/O errors writing a cluster.
+    /// ([`TreeOptions::counters`]); `LimitExceeded` for more values in an
+    /// entry than their counter's integer can say; `TypeMismatch` for a
+    /// column of another type or shape than the writer was made with (in
+    /// all of these, nothing of the batch is written); I/O errors writing a
+    /// cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
         let written = self.append(columns);
         // An error says the key it is of.
