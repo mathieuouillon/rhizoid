@@ -108,6 +108,10 @@ assert_eq!(File::open("all.root", ReadOptions::new())?.tree("events")?.len(), 20
 
 As `hadd` does: cells, sums of squares and statistics add, axes must be equal.
 
+One case is refused here. When only one of the histograms has its sums (`tsumw`,
+`tsumwx`...) and the other only its entries, `hadd` first computes the missing sums
+from the bins; adding what is stored would give the mean of the one that has them.
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
@@ -126,6 +130,13 @@ use rhizoid_io::objects::{Axis, Hist1, HistStats, Histogram};
 fn add(into: &mut Hist1<f64>, other: &Hist1<f64>) -> rhizoid_io::Result<()> {
     if into.edges() != other.edges() {
         return Err(rhizoid_io::Error::custom("the axes differ"));
+    }
+    let has_sums = |h: &Hist1<f64>| h.stats().tsumw != 0.0;
+    let filled = |h: &Hist1<f64>| h.values().iter().any(|v| *v != 0.0);
+    if has_sums(into) != has_sums(other) && filled(into) && filled(other) {
+        return Err(rhizoid_io::Error::custom(
+            "only one of the histograms has its sums (tsumw): set them in both, or in neither",
+        ));
     }
     let plus = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a + b).collect::<Vec<f64>>();
     into.set_values_flow(plus(into.values_flow(), other.values_flow()))?;
@@ -150,6 +161,13 @@ f.finish()?;
 
 assert_eq!(sum.values(), [2.0, 4.0]);
 assert_eq!(sum.stats().entries, 12.0);
+# let mut with_sums = sum.clone();
+# with_sums.stats_mut().tsumw = 6.0;
+# assert!(add(&mut with_sums, &sum).is_err());
+# assert!(add(&mut sum.clone(), &with_sums).is_err());
+# add(&mut with_sums.clone(), &with_sums)?;
+# let empty = Hist1::<f64>::new("h", "", Axis::uniform(2, 0.0, 2.0)?);
+# add(&mut with_sums, &empty)?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

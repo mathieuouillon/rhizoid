@@ -55,6 +55,10 @@ assert_eq!(p.error_mode().option(), "s");
 | `value_range()` | `fYmin`, `fYmax` | accepted values |
 | `value_sums()` | `fTsumwy`, `fTsumwy2` | overall sums of the value |
 
+Always give a profile its sums of squares, with `with_sumw2`: a new one stores none,
+and ROOT 6.42 crashes on a profile without them (in `GetMean()`, `GetBinError()` and
+`Clone()`).
+
 ## Graphs
 
 ```rust

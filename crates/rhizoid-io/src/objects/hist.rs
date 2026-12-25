@@ -519,11 +519,15 @@ macro_rules! common {
 
         /// Sets the number of fills (`fEntries`), by value.
         ///
-        /// It is enough for ROOT: while the sums of [`stats`](Self::stats)
-        /// are zero, ROOT computes the mean and the standard deviation from
-        /// the bins in range, each fill taken at the centre of its bin. With
-        /// neither count nor sums, a histogram's `GetEntries()`, `GetMean()`
-        /// and `GetStdDev()` are all 0, whatever its cells hold.
+        /// While the sums of [`stats`](Self::stats) are zero, ROOT computes
+        /// the mean and the standard deviation from the bins in range, each
+        /// fill taken at the centre of its bin. With neither count nor sums,
+        /// a histogram's `GetEntries()`, `GetMean()` and `GetStdDev()` are
+        /// all 0, whatever its cells hold.
+        ///
+        /// A profile also needs its bin entries (`set_bin_entries`) and
+        /// [`with_sumw2`](Self::with_sumw2): ROOT 6.42 crashes on a profile
+        /// without `fSumw2`, whatever its number of entries.
         #[must_use]
         pub fn with_entries(mut self, entries: f64) -> Self {
             self.0.stats.entries = entries;

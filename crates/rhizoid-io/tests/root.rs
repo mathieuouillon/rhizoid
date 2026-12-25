@@ -735,6 +735,7 @@ fn root_computes_the_statistics_of_histograms_with_entries() {
         ($key:literal, $p:expr, $n:literal, $bins:expr, profile) => {{
             let mut p = $p;
             p.set_bin_entries(cells($n, $bins, 3.0)).expect("entries");
+            // Without them, ROOT 6.42 crashes in GetMean and Clone.
             p.set_sumw2(cells($n, $bins, 3.0)).expect("sumw2");
             put!($key, p, $n, $bins);
         }};
