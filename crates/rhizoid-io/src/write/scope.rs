@@ -246,12 +246,15 @@ impl<'f> DirWriter<'f> {
     ///
     /// Baskets that another tree of the file uses too stay, whatever its name
     /// and directory (ROOT's `t.Write(); t.Write("backup")` makes two trees on
-    /// the same baskets), and so do those a branch keeps in another file. To
-    /// know which are used, finishing an update that removed a tree or an
-    /// `RNTuple` reads the description (not the data) of every tree and
-    /// `RNTuple` left in the file. If one of them cannot be read, or a
-    /// directory, no basket and no page is freed: the file keeps their bytes,
-    /// unused.
+    /// the same baskets), and if it is in a list or another object. To know
+    /// which are used, finishing an update that removed a tree or an
+    /// `RNTuple` reads every object left in the file and decompresses it, but
+    /// not the baskets, nor the pages. When it cannot tell, the file keeps the
+    /// bytes, unused: no basket and no page is freed if an object cannot be
+    /// read, or may hold a tree and is of a class that is not decoded, and
+    /// nothing at all if a directory cannot be read. Nor is what is at the
+    /// places of the baskets that a tree left in the file has in another file,
+    /// which may be this one.
     ///
     /// The file does not get smaller: its free space is reused.
     ///

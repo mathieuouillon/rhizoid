@@ -330,6 +330,8 @@ fn files_of_other_writers_compact() {
         let other = match name.as_str() {
             "root_unread_elsewhere.root" => Some("root_unread_elsewhere_baskets.root"),
             "root_shared_baskets.root" => Some("root_shared_baskets_x.root"),
+            // One of its trees says that its baskets are in another, itself.
+            "root_shared_trees.root" => Some("root_shared_trees.root"),
             _ => None,
         };
         if let Some(other) = other {

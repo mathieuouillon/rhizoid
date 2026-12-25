@@ -27,12 +27,33 @@ pub(crate) enum Step {
 }
 
 /// The bytes read ahead of the walk.
-struct Window {
+pub(crate) struct Window {
     start: u64,
     bytes: Bytes,
 }
 
 impl Window {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: 0,
+            bytes: Bytes::new(),
+        }
+    }
+
+    /// The key of the record that starts at `at`, before `end`: none if
+    /// none does.
+    pub(crate) fn key(
+        &mut self,
+        source: &dyn ReadAt,
+        at: FileOffset,
+        end: FileOffset,
+    ) -> Option<KeyHeader> {
+        match (at < end).then(|| step(source, self, at, end))? {
+            Ok((Step::Record(key), _)) => Some(key),
+            _ => None,
+        }
+    }
+
     /// The `n` bytes at `at` (`at + n` is at most `end`), read with what
     /// follows them when they are not at hand.
     fn get(&mut self, source: &dyn ReadAt, at: u64, n: u64, end: u64) -> Result<Bytes> {
@@ -88,10 +109,7 @@ pub(crate) fn walk(
     visit: &mut dyn FnMut(Step),
 ) -> Option<Error> {
     let free = normalized(free);
-    let mut window = Window {
-        start: 0,
-        bytes: Bytes::new(),
-    };
+    let mut window = Window::new();
     // Gaps that touch are reported as one.
     let mut gap = 0u64;
     let mut at = begin;

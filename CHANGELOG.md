@@ -40,19 +40,26 @@ All notable changes, per release.
 
 ### Fixed
 
-- `remove` in an update frees no byte that something left in the file uses.
-  Later updates wrote over these, and data was lost without an error:
-  - the baskets of a tree that another key's tree is on too
+- An update frees no byte that something left in the file uses. Later
+  updates wrote over these, and data was lost without an error, after
+  `remove` of:
+  - a tree whose baskets another is on too: under another key
     (`t.Write(); t.Write("backup")` in ROOT, in one directory or two, or a
-    tree read with `get_dyn` and `put` under another name). Only cycles of
-    one name were compared.
-  - for a branch with its baskets in another file (`TBranch::SetFile`), the
-    bytes of this file at the places they have in that one.
+    tree read with `get_dyn` and `put` under another name), in a list
+    written with one key, in another tree's user info, or with
+    `TBranch::SetFile` given the file it is in. Only cycles of one name
+    were compared.
+  - a tree with a branch whose baskets are in another file: the bytes of
+    this file at the places they have in that one.
+  - a directory whose record a key that stays is on too. Of two cycles of a
+    directory, what was in the newest was freed with either.
 
-  To know what is used, finishing an update that removed a tree or an
-  `RNTuple` reads the description of every tree and `RNTuple` left in the
-  file. If one cannot be read, no basket and no page is freed. The time it
-  takes no longer grows with the square of the number of baskets.
+  To know what is used, finishing an update reads every directory of the
+  file and, if a tree or an `RNTuple` was removed, every object left in it
+  (not the baskets, nor the pages). If an object cannot be read, no basket
+  and no page is freed; if a directory cannot, nothing is. The time it takes
+  no longer grows with the square of the number of baskets, and a crafted
+  file cannot make it read more than about twice its size.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

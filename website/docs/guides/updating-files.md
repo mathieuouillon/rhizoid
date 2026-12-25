@@ -346,11 +346,22 @@ Like the rest of an update, nothing is removed until it is committed. A tree tha
 its baskets with one that stays frees only what is its own: a cycle ROOT kept as a
 backup, or a copy under another name or in another directory
 (`t.Write(); t.Write("backup")`), also if the one that stays was extended, or given
-branches, by the same update. The baskets a branch keeps in another file are left alone.
-To know what is shared, finishing an update that removed a tree or an `RNTuple` reads the
-description of every tree and `RNTuple` left in the file, not their data. If one of them,
-or a directory, cannot be read, no basket and no page is freed: they stay in the file,
-unused. A directory this update has written to cannot be removed by it. One
+branches, by the same update. So does a tree that is also in a list, or in another
+tree's user info.
+
+To know what is shared, finishing an update that removed a tree or an `RNTuple` reads
+and decompresses every object left in the file, but not the baskets, nor the pages: in a
+file of many gigabytes of histograms, this takes a while. When it cannot tell, the bytes
+stay in the file, unused ([`compact`](#compacting) gets them back):
+
+- no basket and no page is freed if an object cannot be read, or may hold a tree and is
+  of a class that is not decoded;
+- nothing is freed if a directory cannot be read;
+- a branch that keeps its baskets in another file gives only their places there, and that
+  file may be this one: while the tree stays, what is at these places here is not freed.
+  When it is removed, its baskets are left alone, in whichever file they are.
+
+A directory this update has written to cannot be removed by it. One
 that it removed is made again by a path into it; a `DirWriter` of it from before is
 refused.
 

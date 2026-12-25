@@ -381,6 +381,70 @@ pub(crate) fn fetch(
     }
 }
 
+/// What reading objects of a file may still take, all together: bytes read
+/// of the file, and bytes those decompress to. Records do not overlap, so
+/// each read once they are no more than the file has; in a crafted file, any
+/// number of keys can be on the same bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Allowance {
+    stored: u64,
+    decoded: u64,
+}
+
+impl Allowance {
+    /// What the records of a file of `len` bytes take, each read once, with
+    /// room for the few that `RNTuple`s share (page lists).
+    pub(crate) fn of_file(len: u64) -> Self {
+        Self {
+            stored: len.saturating_mul(2),
+            decoded: len
+                .saturating_mul(DECODED_PER_BYTE)
+                .saturating_add(64 << 20),
+        }
+    }
+
+    /// The same, of its directories alone: no writer compresses them, and a
+    /// key takes several times its bytes in memory.
+    pub(crate) fn of_directories(len: u64) -> Self {
+        let stored = len.saturating_mul(2);
+        Self {
+            stored,
+            decoded: stored,
+        }
+    }
+
+    /// No bound but those of each read.
+    pub(crate) fn unbounded() -> Self {
+        Self {
+            stored: u64::MAX,
+            decoded: u64::MAX,
+        }
+    }
+
+    /// Takes what a read of `stored` bytes that decompress to `decoded` does.
+    ///
+    /// # Errors
+    ///
+    /// `LimitExceeded` if that is more than what is left.
+    pub(crate) fn take(&mut self, stored: u64, decoded: u64) -> Result<()> {
+        let left = |have: u64, n: u64| {
+            have.checked_sub(n).ok_or_else(|| {
+                Error::limit_exceeded(
+                    "the file's keys refer to more bytes than it can hold: they overlap, or \
+                     expand to far more than any ROOT file does",
+                )
+            })
+        };
+        (self.stored, self.decoded) = (left(self.stored, stored)?, left(self.decoded, decoded)?);
+        Ok(())
+    }
+
+    /// The most bytes one more object may decompress to.
+    pub(crate) fn decoded(&self) -> u64 {
+        self.decoded
+    }
+}
+
 /// The most directories a file remembers the keys of.
 const MAX_CACHED_DIRS: usize = 1024;
 
@@ -1063,11 +1127,13 @@ impl File {
     }
 
     /// The record and the keys of the directory under `key` (`path` is its
-    /// path, for errors).
+    /// path, for errors), whose key list decompresses to `limit` bytes at
+    /// most.
     pub(crate) fn directory_at(
         &self,
         key: &KeyHeader,
         path: &str,
+        limit: u64,
     ) -> Result<(DirectoryRecord, Vec<KeyHeader>)> {
         let data = self.read_object(key, path)?;
         let record = DirectoryRecord::decode(
@@ -1083,14 +1149,14 @@ impl File {
             &record,
             self.inner.len,
             self.inner.header.end,
-            self.max_object_bytes(),
+            limit.min(self.max_object_bytes()),
         )
         .context(Context::Key(path.to_owned()))?;
         Ok((record, keys))
     }
 
     /// What the key `key` holds, `full` its path; see [`Directory::value`].
-    fn object_at(
+    pub(crate) fn object_at(
         &self,
         key: &KeyHeader,
         full: String,
@@ -1365,7 +1431,7 @@ fn recover(
 
 /// Why the object of a key was kept as its bytes, and what to report when
 /// it is taken so.
-struct Kept {
+pub(crate) struct Kept {
     error: Error,
     diagnostics: Vec<Diagnostic>,
 }
@@ -1412,7 +1478,9 @@ impl Directory {
         };
         let key = parent.key(name, None).filter(KeyInfo::is_directory);
         let key = key.ok_or_else(|| Error::not_found(format!("no directory `{path}`")))?;
-        parent.file.directory_at(key.0, path)
+        parent
+            .file
+            .directory_at(key.0, path, parent.file.max_object_bytes())
     }
 
     /// The keys of this directory, every cycle, in the order of the key list (a name's
@@ -1460,7 +1528,9 @@ impl Directory {
             let keys = if let Some(keys) = cached {
                 keys
             } else {
-                let keys = Arc::new(KeyList::new(dir.file.directory_at(&key, &full)?.1));
+                let limit = dir.file.max_object_bytes();
+                let (_, keys) = dir.file.directory_at(&key, &full, limit)?;
+                let keys = Arc::new(KeyList::new(keys));
                 let mut dirs = dir
                     .file
                     .inner
@@ -1855,6 +1925,19 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_allowance_is_taken_once() {
+        let mut allowed = Allowance::of_directories(50);
+        assert!(allowed.take(60, 70).is_ok());
+        assert_eq!(allowed.decoded(), 30);
+        // Neither part of one that is refused is taken.
+        assert!(allowed.take(41, 0).is_err() && allowed.take(0, 31).is_err());
+        assert!(allowed.take(40, 30).is_ok() && allowed.take(0, 1).is_err());
+        let mut allowed = Allowance::of_file(10);
+        assert_eq!(allowed.decoded(), (64 << 20) + 640);
+        assert!(allowed.take(20, 0).is_ok() && allowed.take(1, 0).is_err());
+    }
 
     /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
     /// escapes that are not UTF-8, are kept as they are.

@@ -40,14 +40,33 @@ the root directory record is the commit. Afterwards it reads as updated.
 A tree or an `RNTuple` that goes on from an old one lists the old one's baskets or pages
 with its own, so the update keeps which old key each new one continues.
 
-What is removed names baskets and pages that other keys may name too. Before the commit,
-an update that removed some lists every byte that the keys left in the file refer to, in
-every directory: keys, key lists, baskets and pages, with those of the old keys that new
-ones continue. Only a record with none of these bytes is freed. The list is sorted, so
-this takes time close to proportional to what the file holds, and is skipped when no tree and no
-`RNTuple` was removed. A tree, an `RNTuple` or a directory that cannot be read may refer
-to anything: then no basket and no page is freed. A tree inside another object (a `TList`
-written with one key) is not looked for.
+What an update removes or replaces, others may refer to as well. So everything it would
+free goes through one check before the commit (`write/used.rs`): the records are sorted,
+then each byte that the keys left in the file refer to is looked up among them, and only
+a record with none of these bytes is freed.
+
+- Every commit reads every directory, and looks up its keys and key lists. A directory
+  that cannot be read may refer to anything: then nothing is freed.
+- If baskets or pages may be freed, every object left is read too. One that names a
+  branch's or a leaf's class in its bytes (ROOT writes the name before the first object of
+  a class) is decoded, and the baskets of each branch in it are looked up, at any depth: a
+  tree's, those of its table of references, those of a tree in a `TList`, in a tree's user
+  info, or continued by this update. Those a branch has in another file are too:
+  `SetFile` with the file the tree is in leaves its name in the branch.
+- If one of these objects cannot be read, or has a part that is not decoded and may hold a
+  tree, no basket and no page is freed. The same when no object was read. A key or a key
+  list then is, if the record there is one by its own header, and not a basket's, a page's
+  or an `RNTuple`'s.
+
+Nothing is kept of what is looked up, however much it is. Each record is read once,
+whichever keys are on it, and all of them together to at most twice the size of the file:
+records do not overlap, but a crafted file's keys can. Past that, or past 64 bytes
+decompressed for each of the file and 64 MiB (for directories, which are not compressed,
+twice the file's size), it counts as not read.
+
+Three uses are not looked for: a tree in an entry of another tree; an `RNTuple` in another
+object; and, unless baskets or pages are freed, a basket inside a key's record or a key
+list, which no writer makes.
 
 The last header write lists replaced records (old key lists, old directory records,
 replaced tree cycles) as free space. It can be lost: the space leaks, and nothing else

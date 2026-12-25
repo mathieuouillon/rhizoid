@@ -704,7 +704,7 @@ impl Leaf {
     }
 }
 
-fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
+pub(crate) fn i64_array(obj: &DynObject, name: &str) -> Result<Vec<i64>> {
     match obj.get(name) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(a)) => (0..a.len())

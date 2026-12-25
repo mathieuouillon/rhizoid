@@ -280,20 +280,25 @@ fn a_removed_tree_leaves_the_baskets_of_others() {
     }
 }
 
-/// The places a branch gives for baskets in another file say nothing of
-/// this one: `elsewhere` keeps none of `kept`'s baskets from being freed.
+/// The places a branch gives for baskets in another file are taken as used
+/// here too, as that file may be this one: `kept`'s baskets are freed only
+/// with `elsewhere`.
 #[test]
-fn baskets_in_another_file_use_nothing_of_this_one() {
+fn baskets_in_another_file_may_be_in_this_one() {
     let dir = Dir::new("elsewhere");
     let path = dir.0.join("f.root");
-    std::fs::write(&path, SHARED).expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
     let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
-    f.remove("kept").expect("remove");
-    f.finish().expect("update");
-    assert!(gap_bytes(&path) > baskets);
-    trees_are_whole(&path, &["t", "backup", "d/t"]);
+    for (gone, free) in [(&["kept"][..], false), (&["kept", "elsewhere"], true)] {
+        std::fs::write(&path, SHARED).expect("write");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        for name in gone {
+            f.remove(name).expect("remove");
+        }
+        f.finish().expect("update");
+        assert_eq!(gap_bytes(&path) > baskets, free);
+        trees_are_whole(&path, &["t", "backup", "d/t"]);
+    }
 }
 
 /// A tree written again in the update that removes it leaves its old
@@ -307,6 +312,7 @@ fn a_tree_written_again_frees_its_old_baskets() {
     let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.remove("kept").expect("remove");
+    f.remove("elsewhere").expect("remove");
     let y: Vec<i32> = (0..1000).map(|e| 3 * e).collect();
     f.put_tree("kept", [("y", y.into())], TreeOptions::new())
         .expect("write");
@@ -384,8 +390,9 @@ fn a_removed_tree_leaves_the_baskets_of_what_the_update_wrote() {
     trees_are_whole(&path, &["kept", "d/t"]);
 }
 
-/// While a tree or a directory that stays cannot be read, no basket is
-/// freed: it may be on any. What only the removed keys had still is.
+/// While a tree that stays cannot be read, no basket is freed: it may be on
+/// any. What only the removed keys had still is. While a directory cannot,
+/// nothing is.
 #[test]
 fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     let dir = Dir::new("unreadable");
@@ -419,6 +426,269 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     f.remove("backup").expect("remove");
     f.finish().expect("update");
     let file = File::open(&path, ReadOptions::new()).expect("open");
-    let free = file.check().expect("check").gap_bytes;
-    assert!(free > 0 && free < baskets, "{free}");
+    assert!(!file.contains("t") && !file.contains("backup"));
+    assert_eq!(file.check().expect("check").gap_bytes, 0);
+}
+
+/// More trees ROOT wrote (`tests/cross/root_shared_trees.C`): `n` and `n2`
+/// are one `TNtuple`; `before` and `after` one tree, whose branch says in
+/// `after` that its baskets are in the file of this name; `l` is also in the
+/// list `list`, and in the list of the user's objects of the tree `info`.
+const TREES: &[u8] = include_bytes!("data/root_shared_trees.root");
+
+/// Whatever holds a tree keeps its baskets.
+#[test]
+fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
+    let dir = Dir::new("anywhere");
+    let path = dir.0.join("root_shared_trees.root");
+    let read = |path: &Path, name: &str| -> Vec<f64> {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let tree = file.tree(name).expect(name);
+        let x = tree
+            .column::<f64>("x")
+            .and_then(|x| x.read(..))
+            .expect(name);
+        x.clone()
+    };
+    let x: Vec<f64> = (0..1000).map(|e| f64::from(7 * e)).collect();
+    // What goes, what stays on its baskets, and the baskets.
+    for (gone, on_them, baskets_of) in [
+        ("n", &["n2"][..], "n"),
+        ("n2", &["n"], "n"),
+        ("before", &["after"], "before"),
+        ("after", &["before"], "before"),
+        ("l", &["list", "info"], "l"),
+        ("l", &["info", "list"], "l"),
+    ] {
+        std::fs::write(&path, TREES).expect("write");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let tree = file.tree(baskets_of).expect("tree");
+        let (baskets, len) = (tree.branches()[0].compressed_bytes(), file.len());
+        update_and_fill(&path, |f| f.remove(gone));
+        for name in ["n", "n2", "before", "after", "l", "info"] {
+            if name != gone {
+                assert_eq!(read(&path, name), x, "{name} without {gone}");
+            }
+        }
+        // Those of `l`, in the lists, are the bytes they were: nothing new
+        // is before the old end but in the space of a few keys.
+        let old = usize::try_from(len).expect("small");
+        let now = std::fs::read(&path).expect("read");
+        let changed = (TREES.iter().zip(&now[..old])).filter(|(a, b)| a != b);
+        assert!((changed.count() as u64) < baskets, "{gone}");
+        // They are free with the last tree on them, not before.
+        let mut free = Vec::new();
+        for i in 0..=on_them.len() {
+            std::fs::write(&path, TREES).expect("write");
+            let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+            f.remove(gone).expect("remove");
+            for name in &on_them[..i] {
+                f.remove(name).expect("remove");
+            }
+            f.finish().expect("update");
+            free.push(gap_bytes(&path));
+        }
+        let last = free[on_them.len()] - free[on_them.len() - 1];
+        assert!(last > baskets, "{gone}: {free:?}, {baskets}");
+    }
+}
+
+/// A list with a tree, read from the file and written to it again, or copied
+/// as it is stored, keeps the tree's baskets.
+#[test]
+fn a_removed_tree_leaves_the_baskets_of_a_list_the_update_wrote() {
+    let dir = Dir::new("lists");
+    let path = dir.0.join("f.root");
+    let from = File::from_source(TREES.to_vec(), ReadOptions::new()).expect("open");
+    let baskets = from.tree("l").expect("l").branches()[0].compressed_bytes();
+    let list = from.get_dyn("list").expect("list");
+    let mut free = Vec::new();
+    for how in 0..3 {
+        std::fs::write(&path, TREES).expect("write");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        match how {
+            0 => f.put("again", &list).expect("put"),
+            1 => f
+                .mkdir("d")
+                .and_then(|d| d.copy_from(&from, "list"))
+                .expect("copy"),
+            _ => {}
+        }
+        for name in ["l", "list", "info"] {
+            f.remove(name).expect("remove");
+        }
+        f.finish().expect("update");
+        free.push(gap_bytes(&path));
+    }
+    assert!(free[0] + baskets <= free[2], "{free:?}");
+    assert!(free[1] + baskets <= free[2], "{free:?}");
+}
+
+/// What a session's file holds under a name.
+#[derive(Clone, Debug, PartialEq)]
+enum Holds {
+    Tree(Vec<Event>),
+    Ntuple(Vec<Event>),
+    Object(String),
+}
+
+/// Random updates of one file, `seed` says which: trees, `RNTuple`s and
+/// objects written, extended, written again under another name, copied from
+/// the file itself and removed, alone or with their directory; some of the
+/// updates aborted. After each, everything left is what it was.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each thing an update does"
+)]
+fn session(path: &Path, seed: u64) {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut below = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).expect("small") % n
+    };
+    let small = || TreeOptions::new().cluster_entries(40).basket_bytes(256);
+    let mut held = std::collections::BTreeMap::<String, Holds>::new();
+    FileWriter::create(path, WriteOptions::new())
+        .and_then(FileWriter::finish)
+        .expect("create");
+    let mut names = 0;
+    for round in 0..8 {
+        let before = held.clone();
+        let old = File::open(path, ReadOptions::new()).expect("open");
+        let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+        // The directories written to, which are not removed after.
+        let mut written: Vec<String> = Vec::new();
+        for _ in 0..=below(6) {
+            names += 1;
+            let dir = ["", "d/", "d/e/", "g/"][below(4)];
+            let new = format!("{dir}n{names}");
+            let pick = |held: &std::collections::BTreeMap<String, Holds>, i: usize| {
+                held.iter().nth(i).map(|(k, v)| (k.clone(), v.clone()))
+            };
+            let some = (!held.is_empty())
+                .then(|| below(held.len()))
+                .and_then(|i| pick(&held, i));
+            let rows: Vec<Event> = events(300).split_off(below(300));
+            let step = format!("seed {seed}, round {round}, `{new}`, {some:?}");
+            match (below(12), some) {
+                (0 | 1, _) => {
+                    let mut t = f.tree::<Event>(&new, small()).expect(&step);
+                    t.extend(rows.clone()).expect(&step);
+                    t.finish().expect(&step);
+                    held.insert(new, Holds::Tree(rows));
+                }
+                (2, _) => {
+                    let options = RNTupleOptions::new();
+                    let mut t = f.rntuple::<Event>(&new, options).expect(&step);
+                    t.extend(rows.clone()).expect(&step);
+                    t.finish().expect(&step);
+                    held.insert(new, Holds::Ntuple(rows));
+                }
+                (3, _) => {
+                    let title = "t".repeat(below(500));
+                    f.put(&new, &Named::new("o", &title)).expect(&step);
+                    held.insert(new, Holds::Object(title));
+                }
+                (4 | 5, Some((name, _))) if before.get(&name) == held.get(&name) => {
+                    // On the same baskets, or copied with its own.
+                    let copy = below(3) == 0;
+                    if matches!(held[&name], Holds::Ntuple(_)) || (copy && !dir.is_empty()) {
+                        continue;
+                    }
+                    if copy {
+                        let to = format!("c{names}");
+                        let made = f.mkdir(&to).and_then(|d| d.copy_from(&old, &name));
+                        made.expect(&step);
+                        let last = name.rsplit('/').next().expect("a name");
+                        held.insert(format!("{to}/{last}"), held[&name].clone());
+                        written.push(format!("{to}/"));
+                    } else {
+                        let object = old.get_dyn(&name).expect(&step);
+                        f.put(&new, &object).expect(&step);
+                        held.insert(new, held[&name].clone());
+                    }
+                }
+                (6 | 7, Some((name, is))) if before.get(&name) == Some(&is) => {
+                    let extend = rhizoid_io::IfExists::Extend;
+                    let all = match is {
+                        Holds::Tree(all) => {
+                            let options = small().if_exists(extend);
+                            let mut t = f.tree::<Event>(&name, options).expect(&step);
+                            t.extend(rows.clone()).expect(&step);
+                            t.finish().expect(&step);
+                            Holds::Tree([all, rows].concat())
+                        }
+                        Holds::Ntuple(all) => {
+                            let options = RNTupleOptions::new().if_exists(extend);
+                            let mut t = f.rntuple::<Event>(&name, options).expect(&step);
+                            t.extend(rows.clone()).expect(&step);
+                            t.finish().expect(&step);
+                            Holds::Ntuple([all, rows].concat())
+                        }
+                        Holds::Object(_) => continue,
+                    };
+                    held.insert(name.clone(), all);
+                    written.push(name);
+                }
+                (8..=10, Some((name, _))) => {
+                    f.remove(&name).expect(&step);
+                    held.remove(&name);
+                    written.push(name);
+                }
+                (11, _) => {
+                    let gone = ["d/", "d/e/", "g/"][below(3)];
+                    let name = gone.trim_end_matches('/');
+                    if old.root().subdir(name).is_ok()
+                        && !written.iter().any(|w| w.starts_with(gone))
+                    {
+                        f.remove(name).expect(&step);
+                        held.retain(|name, _| !name.starts_with(gone));
+                        written.extend(["d/", "d/e/", "g/"].map(str::to_owned));
+                    }
+                }
+                _ => {}
+            }
+            written.push(dir.to_owned());
+        }
+        if below(6) == 0 {
+            f.abort().expect("abort");
+            held = before;
+        } else {
+            f.finish().expect("update");
+        }
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        for (name, holds) in &held {
+            let at = format!("seed {seed}, round {round}, `{name}`");
+            let read = match holds {
+                Holds::Tree(_) => {
+                    let tree = file.tree(name).expect(&at);
+                    let rows = tree.rows::<Event>().and_then(Iterator::collect);
+                    Holds::Tree(rows.expect(&at))
+                }
+                Holds::Ntuple(_) => {
+                    let ntuple = file.rntuple(name).expect(&at);
+                    let rows = ntuple.rows::<Event>().and_then(Iterator::collect);
+                    Holds::Ntuple(rows.expect(&at))
+                }
+                Holds::Object(_) => {
+                    let object = file.get::<Named>(name).expect(&at);
+                    Holds::Object(object.title().to_owned())
+                }
+            };
+            assert!(read == *holds, "{at} changed");
+        }
+        let report = file.check().expect("check");
+        assert!(report.is_ok(), "seed {seed}, round {round}: {report:?}");
+    }
+}
+
+/// Whatever updates do, what is left reads as it was.
+#[test]
+fn random_sessions_keep_what_is_left() {
+    let dir = Dir::new("sessions");
+    for seed in 0..12 {
+        session(&dir.0.join("f.root"), seed);
+    }
 }
