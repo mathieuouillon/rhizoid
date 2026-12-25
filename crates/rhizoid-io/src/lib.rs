@@ -121,7 +121,7 @@
 //! recovers, with a diagnostic (unless reading is strict). A file already at
 //! the path is emptied by [`FileWriter::create`] at once; with
 //! [`WriteOptions::replace_on_finish`] it is as it was until `finish` puts
-//! the new one in its place. An update that
+//! the new one in its place, and `abort` removes the new one. An update that
 //! is not committed leaves the file reading as it was. Only `abort` undoes
 //! it: it gives the file back its size (or removes the copy of a
 //! `copy_on_write` update), and returns the error if it cannot. An update

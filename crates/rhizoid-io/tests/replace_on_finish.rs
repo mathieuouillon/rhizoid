@@ -274,6 +274,66 @@ fn a_second_writer_is_refused() {
     }
 }
 
+/// A file that another writer makes where there was none is not taken from it
+/// while it writes; once it is finished, it is replaced as any other.
+#[test]
+fn a_file_made_meanwhile_is_not_taken_from_its_writer() {
+    let dir = Dir::new("meanwhile");
+    let (path, new) = dir.paths("f.root");
+    let f = FileWriter::create(&path, options()).expect("create");
+    f.put("new", &Named::new("new", "t")).expect("put");
+    let other = FileWriter::create(&path, WriteOptions::new()).expect("nothing there");
+    other
+        .put("other", &Named::new("other", "t"))
+        .expect("other");
+    let e = f.finish().expect_err("locked");
+    assert_eq!(e.kind(), ErrorKind::Io);
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "`{}` is being written by another writer (it is locked); it was not there when this \
+             writer started, and the new file is removed",
+            path.display()
+        )
+    );
+    assert!(!new.exists());
+    other.finish().expect("finish");
+    assert_eq!(keys(&path), ["other"]);
+
+    std::fs::remove_file(&path).expect("remove");
+    let f = FileWriter::create(&path, options()).expect("create");
+    f.put("new", &Named::new("new", "t")).expect("put");
+    write(&path, "other", WriteOptions::new()).expect("write");
+    f.finish().expect("finish");
+    assert_eq!(keys(&path), ["new"]);
+}
+
+/// A `create` that fails once the new file is made removes it.
+#[test]
+fn a_create_that_fails_leaves_the_file_as_it_was() {
+    let dir = Dir::new("create");
+    let (path, new) = dir.paths("f.root");
+    write(&path, "good", WriteOptions::new()).expect("write");
+    let good = std::fs::read(&path).expect("read");
+    let e = FileWriter::create(&path, options().title("x".repeat(70_000))).expect_err("too long");
+    assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+    assert_eq!(
+        e.to_string(),
+        "a name, a title and a class too long for a key"
+    );
+    assert!(!new.exists());
+    assert_eq!(std::fs::read(&path).expect("read"), good);
+}
+
+/// Without the option, `create` writes into what is at the path, a device
+/// too.
+#[cfg(unix)]
+#[test]
+fn a_device_is_written_into_without_the_option() {
+    let f = FileWriter::create("/dev/null", WriteOptions::new()).expect("a device");
+    f.abort().expect("abort");
+}
+
 /// Jobs that start and end together on one path: each that succeeds left a
 /// whole file, and one of theirs is there at the end of each round. (Windows
 /// refuses a rename over a file another job is opening.)
@@ -317,13 +377,22 @@ fn writers_that_race_leave_a_whole_file() {
 #[test]
 fn what_is_not_a_file_is_refused() {
     let dir = Dir::new("special");
+    let good = dir.0.join("good.root");
+    write(&good, "good", WriteOptions::new()).expect("write");
     let refused = |path: &Path, why: &str| {
-        let e = FileWriter::create(path, options()).expect_err("refused");
-        assert_eq!(e.kind(), ErrorKind::InvalidInput);
-        assert_eq!(
-            e.to_string(),
-            format!("cannot replace `{}`: {why}", path.display())
-        );
+        for e in [
+            FileWriter::create(path, options()).err(),
+            // `merge` and `compact` replace as it does.
+            rhizoid_io::merge([&good], path, MergeOptions::new()).err(),
+            rhizoid_io::compact(&good, path, CompactOptions::new()).err(),
+        ] {
+            let e = e.expect("refused");
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            assert_eq!(
+                e.to_string(),
+                format!("cannot replace `{}`: {why}", path.display())
+            );
+        }
     };
     let special = "it is not a regular file, so no new file can take its place";
     refused(&dir.0, special);
@@ -471,8 +540,9 @@ fn a_sink_refuses_the_option() {
     assert_eq!(
         e.to_string(),
         "`replace_on_finish` writes a local file, then renames it over the one it replaces, which \
-         a sink cannot do: write the file here with `FileWriter::create`, and send it once it is \
-         finished, or leave the option out"
+         a sink cannot do: leave the option out (a sink that sends the file whole at `finish` \
+         replaces nothing before), or write the file here with `FileWriter::create`, and send it \
+         once it is finished"
     );
     assert!(sink.to_vec().is_empty(), "nothing is written");
 }

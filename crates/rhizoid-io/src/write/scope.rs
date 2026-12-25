@@ -475,8 +475,9 @@ impl FileWriter {
         if options.replace_on_finish {
             return Err(Error::unsupported(
                 "`replace_on_finish` writes a local file, then renames it over the one it \
-                 replaces, which a sink cannot do: write the file here with \
-                 `FileWriter::create`, and send it once it is finished, or leave the option out",
+                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
+                 file whole at `finish` replaces nothing before), or write the file here with \
+                 `FileWriter::create`, and send it once it is finished",
             ));
         }
         WritableFile::to_sink(Box::new(sink), name, options).map(Self::from_file)
@@ -520,7 +521,8 @@ impl FileWriter {
     ///
     /// I/O errors opening the file; `Unsupported` for a file that was not
     /// closed, or whose layout the update cannot commit atomically without
-    /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it.
+    /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it; the
+    /// system's error where files cannot be locked.
     pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
         WritableFile::update(path.as_ref(), options).map(Self::from_file)
     }
@@ -757,8 +759,9 @@ impl FileWriter {
     /// dropped before its `finish`. The file is then not completed, as
     /// `abort` does: a new file is left "not closed" (nothing is synced, so
     /// a sink that uploads on sync, such as an object store's, uploads
-    /// nothing), and an update is undone. [`File::open`] recovers what was
-    /// finished in a new file, with a diagnostic.
+    /// nothing), or removed with `replace_on_finish`, and an update is
+    /// undone. [`File::open`] recovers what was finished in a new file left
+    /// so, with a diagnostic.
     pub fn finish(self) -> Result<()> {
         self.file
             .into_inner()
@@ -800,10 +803,11 @@ impl FileWriter {
     /// # Errors
     ///
     /// `Io` if the update cannot be undone (the copy removed, or the file
-    /// truncated), the new file of `replace_on_finish` cannot be removed, or the sink cannot be closed; both, the undoing first,
-    /// if neither can. The error names the file. A file that cannot be
-    /// given its size back still reads as it was: what the update appended
-    /// is past the end it refers to, until the next committed update.
+    /// truncated), the new file of `replace_on_finish` cannot be removed, or
+    /// the sink cannot be closed; both, the undoing first, if neither can.
+    /// The error names the file. A file that cannot be given its size back
+    /// still reads as it was: what the update appended is past the end it
+    /// refers to, until the next committed update.
     pub fn abort(self) -> Result<()> {
         self.file
             .into_inner()

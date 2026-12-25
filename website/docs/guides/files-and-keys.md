@@ -167,7 +167,8 @@ tree writer after the file is finished does not compile.
 
 `finish` completes the file. When something fails part way, call `abort`
 instead: it leaves the file not closed. `File::open` recovers it, with a
-diagnostic: the objects put and the trees finished before can be read. A tree
+diagnostic: the objects put and the trees finished before can be read. (With
+[`replace_on_finish`](#running-a-job-again), `abort` removes it.) A tree
 or `RNTuple` whose writer was dropped before `finish` is not in the file:
 
 ```rust
@@ -232,12 +233,17 @@ both. What becomes of it, and of the file at the path:
 | The writing ends with | At the path | The new file |
 |---|---|---|
 | `finish` | the new file, whole | renamed over the old one, whose permissions it has |
-| `abort`, or a `finish` that fails | what was there, or nothing | removed |
+| `abort`, or a `finish` that fails | what was there, or nothing | removed: nothing of it can be recovered |
+| a `finish` whose error says that the new file is in place (its directory could not be synced) | the new file, whole | renamed over the old one |
 | a drop, a panic, or the job killed | what was there, or nothing | left there, not closed: `File::open` recovers it; the next run with the option writes over it |
 
 - A second writer of the same path is refused at once (`Io`, "it is locked"): any
   writer if there is a file there, one with this option, `merge` or `compact` if there
-  is none. Readers see the old file meanwhile; on Windows, the lock keeps them out.
+  is none. If a writer without the option made one there meanwhile, `finish` fails
+  (`Io`) while that writer is still writing, and replaces the file once it is finished.
+  Readers see the old file meanwhile; on Windows, the lock keeps them out.
+- Some network filesystems cannot lock files. The option works there, but nothing keeps
+  two writers of one path apart, with or without it: run one at a time.
 - A symbolic link stays, and the file it names is replaced. A link to a file that is not
   there, a directory, a device or a pipe is refused (`InvalidInput`).
 - It is for files on a local or mounted disk. `FileWriter::create_in` refuses it

@@ -76,7 +76,8 @@ A writer has it until `finish`: [one writer a name](../guides/updating-files.md#
 
 A tree's or an `RNTuple`'s writer went out of scope without its `finish`, often through
 an early `?`. It wrote nothing more, so the file's `finish` fails rather than complete
-a file without it: a new file is left not closed, an update is not committed. Call
+a file without it: a new file is left not closed (or, with `replace_on_finish`,
+removed), an update is not committed. Call
 `finish` on every writer: [several trees at once](../guides/writing-trees.md#several-trees-at-once).
 
 ### "TLS cannot be used on this computer".

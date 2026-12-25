@@ -7,11 +7,12 @@ use std::io::ErrorKind::{InvalidInput, NotFound};
 use std::path::{Path, PathBuf};
 
 use super::update::{self, LockGuard};
-use super::{WritableFile, WriteOptions, file_name, open_locked};
+use super::{WritableFile, WriteOptions, file_name, open_or_make};
 use crate::core::error::{Context, Error, Result, at_path};
 
 /// A new file, `.NAME.rhizoid-new`, written beside the file `NAME` whose
-/// place it takes. Both are locked, the second if it is there. Dropped
+/// place it takes. Both are locked, the second if it is there, on
+/// filesystems that have locks. Dropped
 /// without [`commit`](Self::commit) or [`abort`](Self::abort), it stays,
 /// and the next one for `NAME` writes over it.
 pub(super) struct Replacement {
@@ -39,7 +40,7 @@ impl Replacement {
         name.push(".rhizoid-new");
         let new = to.with_file_name(name);
         // What is there is kept from other writers meanwhile.
-        let to_lock = there.then(|| update::lock(&to, "replace")).transpose()?;
+        let to_lock = there.then(|| lock_replaced(&to)).transpose()?;
         let new_lock = lock_new(&new, &to)?;
         let made = Self {
             to,
@@ -78,9 +79,23 @@ impl Replacement {
     ///
     /// # Errors
     ///
-    /// `Io` if it cannot be renamed: it is then removed. `Io` too if the
-    /// directory cannot be synced: the new file is then in place.
+    /// `Io` if it cannot be renamed, or if there was no file to replace and
+    /// another writer now writes one there: it is then removed. `Io` too if
+    /// the directory cannot be synced: the new file is then in place.
     pub(super) fn commit(mut self) -> Result<()> {
+        // A file made there meanwhile is not taken from who writes it. (One
+        // made between here and the rename still is: a rename cannot refuse.)
+        if self.to_lock.is_none() && self.to.symlink_metadata().is_ok_and(|to| to.is_file()) {
+            match lock_replaced(&self.to) {
+                Ok(lock) => self.to_lock = Some(lock),
+                Err(e) => {
+                    let e = e.hinting(
+                        "it was not there when this writer started, and the new file is removed",
+                    );
+                    return Err(self.aborted(e));
+                }
+            }
+        }
         // Windows refuses to replace a file that is locked. Elsewhere both
         // stay locked: another writer that took the new file before the
         // rename would empty what is then the file replaced.
@@ -152,16 +167,21 @@ fn target(path: &Path) -> Result<(PathBuf, bool)> {
     }
 }
 
-/// Opens and locks the new file `new` that takes the place of `to`: one that
-/// a run that was killed left there, or one made now. It is not emptied yet.
+/// Opens and locks the file `to` that is to be replaced, where files can be
+/// locked.
+fn lock_replaced(to: &Path) -> Result<LockGuard> {
+    let open = || update::open_there(to, "replace");
+    update::open_locked(to, || to.metadata(), open).map(|(lock, _)| lock)
+}
+
+/// Opens and locks, where files can be locked, the new file `new` that takes
+/// the place of `to`: one that a run that was killed left there, or one made
+/// now. It is not emptied yet.
 fn lock_new(new: &Path, to: &Path) -> Result<LockGuard> {
     let cannot = |e| {
         at_path("create", new, e).hinting(format!("the new file would replace `{}`", to.display()))
     };
-    // Between its opening and its locking, another writer may have renamed
-    // the file, or removed it: it is then opened again. Writers that keep
-    // doing so are, to this one, a lock.
-    for _ in 0..8 {
+    let open = || {
         // Nothing here makes a link, or anything but a file, at this name:
         // what one names is not to be written over.
         if new.symlink_metadata().is_ok_and(|there| !there.is_file()) {
@@ -170,14 +190,9 @@ fn lock_new(new: &Path, to: &Path) -> Result<LockGuard> {
                 "what is there is not a file rhizoid left, and must be removed first",
             )));
         }
-        let guard = LockGuard(open_locked(new, to, cannot)?);
-        if let Ok(named) = new.symlink_metadata()
-            && update::is_same(&guard.0, &named).map_err(cannot)?
-        {
-            return Ok(guard);
-        }
-    }
-    Err(update::locked(to))
+        open_or_make(new).map_err(cannot)
+    };
+    update::open_locked(to, || new.symlink_metadata(), open).map(|(lock, _)| lock)
 }
 
 /// Writes a file that takes the place of `to` once it is whole: `write` is

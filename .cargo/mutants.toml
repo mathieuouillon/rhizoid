@@ -394,8 +394,6 @@ exclude_re = [
     # Baskets written here and ROOT's have large keys; the check differs only
     # for a file past 2 GiB, which no test can write.
     "(delete !|replace && with \\|\\|) in WritableFile::place_basket",
-    # Built for other systems than the one the mutants run on (not Unix).
-    "replace lock -> Result<LockGuard> with Ok\\(Default::default\\(\\)\\)",
     # A blob starts inside a record. An offset at the end of one record is the
     # start of the next, which is the one found.
     "update\\.rs:\\d+:27: replace < with <= in payload",

@@ -241,17 +241,23 @@ impl WriteOptions {
     /// `.NAME.rhizoid-new`, and `finish` syncs it and renames it over
     /// `NAME`: whoever opens `NAME` finds the old file or the new one, whole.
     /// It needs room for both. If `finish` fails, or on
-    /// [`abort`](FileWriter::abort), the new file is removed. A writer
-    /// dropped without either, or ended by a panic or a kill, leaves it
-    /// there, not closed: the next run with this option writes over it, or
-    /// you can remove it.
+    /// [`abort`](FileWriter::abort), the new file is removed, and nothing of
+    /// it can be recovered, unless the error says that it is in place (its
+    /// directory could not be synced). A writer dropped without either, or
+    /// ended by a panic or a kill, leaves it there, not closed: the next run
+    /// with this option writes over it, or you can remove it.
     ///
     /// - If there is no file at the path, there is none until `finish`.
     /// - The new file has the permissions of the one it replaces.
     /// - Both files are locked meanwhile: a second writer of the same path
     ///   is refused (`Io`), whether it has this option or not, if there is a
-    ///   file there; if there is none, only one with this option is. On
-    ///   Windows, the lock keeps readers of the old file out too.
+    ///   file there. If there is none, only one with this option is: if one
+    ///   without it still writes there at `finish`, `finish` fails (`Io`),
+    ///   and a file it has finished is replaced. On Windows, the lock keeps
+    ///   readers of the old file out too.
+    /// - Where files cannot be locked (some network filesystems), it writes
+    ///   all the same, as `create` does without it, and nothing keeps two
+    ///   writers of one path apart: run one at a time.
     /// - A symbolic link stays, and the file it names is replaced. A link
     ///   to a file that is not there, and what is not a regular file (a
     ///   directory, `/dev/null`, a pipe), are refused (`InvalidInput`).
@@ -487,34 +493,25 @@ fn file_name(path: &Path) -> String {
 
 /// Creates a file, or empties the one there is, unless another writer has
 /// it. It is locked until it is closed, where files can be.
-fn create_locked(path: &Path) -> Result<std::fs::File> {
+fn create_locked(path: &Path) -> Result<update::LockGuard> {
     let created = |e| at_path("create", path, e);
-    let f = open_locked(path, path, created)?;
-    if f.metadata().map_err(created)?.len() > 0 {
-        f.set_len(0).map_err(created)?;
+    let open = || open_or_make(path).map_err(created);
+    let (lock, _) = update::open_locked(path, || path.metadata(), open)?;
+    if lock.0.metadata().map_err(created)?.len() > 0 {
+        lock.0.set_len(0).map_err(created)?;
     }
-    Ok(f)
+    Ok(lock)
 }
 
-/// Opens the file at `path`, made if it is not there, and locks it, where
-/// files can be. If another writer has it, the error names `file`, the one
-/// the caller asked for.
-fn open_locked(
-    path: &Path,
-    file: &Path,
-    cannot: impl FnOnce(std::io::Error) -> Error,
-) -> Result<std::fs::File> {
-    let f = std::fs::File::options()
+/// Opens the file at `path` to write it, made if it is not there. It is not
+/// emptied: another writer may have it.
+fn open_or_make(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)
-        .map_err(cannot)?;
-    if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
-        return Err(update::locked(file));
-    }
-    Ok(f)
 }
 
 impl WritableFile {
@@ -541,7 +538,7 @@ impl WritableFile {
                 Err(e) => Err(new.aborted(e)),
             };
         }
-        let lock = update::LockGuard(create_locked(path)?);
+        let lock = create_locked(path)?;
         let sink = lock.0.try_clone()?;
         let mut file = Self::to_sink(Box::new(sink), file_name(path), options)?;
         file.file = Some(Context::file(path));

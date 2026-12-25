@@ -232,57 +232,80 @@ pub(super) fn locked(path: &Path) -> Error {
     .naming(Context::file(path))
 }
 
-/// Whether `file`, just locked, is still the one a path names, `named`: a
-/// writer that ended meanwhile may have renamed another one there, and what
-/// is written into this one would be lost with it.
-#[cfg(unix)]
-pub(super) fn is_same(file: &std::fs::File, named: &std::fs::Metadata) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
+/// Whether `file` is the one that a path names, `named`. Elsewhere than on
+/// Unix nothing tells, and it is taken to be.
+fn is_same(file: &std::fs::File, named: &std::fs::Metadata) -> std::io::Result<bool> {
     let held = file.metadata()?;
-    Ok(held.dev() == named.dev() && held.ino() == named.ino())
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        held.dev() == named.dev() && held.ino() == named.ino()
+    };
+    #[cfg(not(unix))]
+    let same = {
+        let _ = (held, named);
+        true
+    };
+    Ok(same)
 }
 
-/// The same, elsewhere than on Unix, where nothing tells: it is taken to be.
-#[cfg(not(unix))]
-#[expect(clippy::unnecessary_wraps, reason = "as on Unix")]
-pub(super) fn is_same(_: &std::fs::File, _: &std::fs::Metadata) -> std::io::Result<bool> {
-    Ok(true)
+/// Opens a file with `open`, and locks it against other writers. Where files
+/// cannot be locked, it comes with the error of locking it, and the caller
+/// says whether it goes on. `named` looks at what is at its path, and `file`
+/// is the path the errors name.
+pub(super) fn open_locked(
+    file: &Path,
+    named: impl Fn() -> std::io::Result<std::fs::Metadata>,
+    open: impl Fn() -> Result<std::fs::File>,
+) -> Result<(LockGuard, Option<std::io::Error>)> {
+    // Between its opening and its locking, a writer that ended may have
+    // renamed another file over it, or removed it: what is written into it
+    // would be lost, so the path is opened again. Writers that keep doing so
+    // are, to this one, a lock.
+    for _ in 0..8 {
+        let opened = open()?;
+        let lock = match opened.try_lock() {
+            Ok(()) => LockGuard(opened),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(locked(file)),
+            Err(std::fs::TryLockError::Error(e)) => return Ok((LockGuard(opened), Some(e))),
+        };
+        let same = match named() {
+            Ok(named) => is_same(&lock.0, &named),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        };
+        if same.map_err(|e| at_path("look at", file, e))? {
+            return Ok((lock, None));
+        }
+    }
+    Err(locked(file))
 }
 
-/// Opens the file at `path`, to `what` it ("update", "replace"), and locks
-/// it.
-fn lock_once(path: &Path, what: &str) -> Result<LockGuard> {
-    let original = std::fs::File::options()
+/// Opens the file there is at `path`, to `what` it ("update", "replace").
+pub(super) fn open_there(path: &Path, what: &str) -> Result<std::fs::File> {
+    std::fs::File::options()
         .read(true)
         .write(true)
         .open(path)
-        .map_err(|e| at_path(what, path, e))?;
-    match original.try_lock() {
-        Ok(()) => Ok(LockGuard(original)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(locked(path)),
-        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        .map_err(|e| at_path(what, path, e))
+}
+
+/// Opens and locks the file at `path` for update. One that cannot be locked
+/// is refused: two updates at once would damage it.
+fn lock(path: &Path) -> Result<LockGuard> {
+    let open = || open_there(path, "update");
+    match open_locked(path, || path.metadata(), open)? {
+        (lock, None) => Ok(lock),
+        (_, Some(e)) => Err(unlockable(path, e)),
     }
 }
 
-/// Opens and locks the file at `path`, to `what` it.
-#[cfg(unix)]
-pub(super) fn lock(path: &Path, what: &str) -> Result<LockGuard> {
-    // A file replaced between its opening and its locking is opened again;
-    // writers that keep replacing it are, to this one, a lock.
-    for _ in 0..8 {
-        let original = lock_once(path, what)?;
-        if is_same(&original.0, &std::fs::metadata(path)?)? {
-            return Ok(original);
-        }
-    }
-    Err(locked(path))
-}
-
-/// Opens and locks the file at `path`, to `what` it: elsewhere than on
-/// Unix, a file open here cannot be replaced by a rename.
-#[cfg(not(unix))]
-pub(super) fn lock(path: &Path, what: &str) -> Result<LockGuard> {
-    lock_once(path, what)
+/// The error of a file to update that cannot be locked.
+fn unlockable(path: &Path, e: std::io::Error) -> Error {
+    at_path("lock", path, e).hinting(
+        "an update locks the file against other writers, which its filesystem may not support: \
+         copy the file to a local disk, update it there, and copy it back",
+    )
 }
 
 /// Creates the copy a `copy_on_write` update works on, readable by no one
@@ -395,7 +418,7 @@ pub(super) fn open_xrootd(
 pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> {
     // The original is locked for the whole session, whichever file is
     // written.
-    let original = lock(path, "update").map_err(|e| not_a_url(path, e))?;
+    let original = lock(path).map_err(|e| not_a_url(path, e))?;
     let in_file = |e: Error| e.with_context(Context::file(path));
     if options.copy_on_write {
         let name = path
@@ -1321,22 +1344,120 @@ mod tests {
         assert!(!borne_out(&[], &seg(100, 199)));
     }
 
-    /// A file renamed over the one held is another file.
+    /// A folder, removed when dropped.
+    #[cfg(unix)]
+    struct Folder(PathBuf);
+
+    #[cfg(unix)]
+    impl Folder {
+        fn new(tag: &str) -> Self {
+            let name = format!("rhizoid-{tag}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&dir).expect("dir");
+            Self(dir)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// A file renamed over the one just opened, before it is locked, is
+    /// opened instead; so is one made where it was removed.
     #[cfg(unix)]
     #[test]
-    fn a_replaced_file_is_noticed() {
-        let dir = std::env::temp_dir().join(format!("rhizoid-replaced-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let (path, other) = (dir.join("f.root"), dir.join("g.root"));
+    fn a_file_replaced_before_it_is_locked_is_opened_again() {
+        let dir = Folder::new("replaced");
+        let (path, other) = (dir.0.join("f.root"), dir.0.join("g.root"));
+        for replaced in [true, false] {
+            std::fs::write(&path, b"one").expect("write");
+            std::fs::write(&other, b"two").expect("write");
+            let opened = std::cell::Cell::new(0);
+            let open = || {
+                let file = super::super::open_or_make(&path)?;
+                opened.set(opened.get() + 1);
+                if opened.get() == 1 {
+                    if replaced {
+                        std::fs::rename(&other, &path)?;
+                    } else {
+                        std::fs::remove_file(&path)?;
+                    }
+                }
+                Ok(file)
+            };
+            let (held, unlocked) = open_locked(&path, || path.metadata(), open).expect("locked");
+            assert!(unlocked.is_none());
+            assert_eq!(opened.get(), 2);
+            assert!(is_same(&held.0, &path.metadata().expect("named")).expect("stat"));
+            assert_eq!(
+                lock(&path).err().expect("held").to_string(),
+                locked(&path).to_string()
+            );
+            drop(held);
+            assert!(lock(&path).is_ok());
+        }
+    }
+
+    /// A file replaced each time it is opened ends as one that is locked,
+    /// and a path that cannot be looked at as that error.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_held_is_refused() {
+        let dir = Folder::new("held");
+        let (path, other) = (dir.0.join("f.root"), dir.0.join("g.root"));
         std::fs::write(&path, b"one").expect("write");
-        std::fs::write(&other, b"two").expect("write");
-        let held = std::fs::File::open(&path).expect("open");
-        assert!(is_same(&held, &std::fs::metadata(&path).expect("named")).expect("stat"));
-        // On the same device, with another inode.
-        std::fs::rename(&other, &path).expect("rename");
-        assert!(!is_same(&held, &std::fs::metadata(&path).expect("named")).expect("stat"));
-        assert!(lock(&path, "update").is_ok());
-        std::fs::remove_dir_all(&dir).ok();
+        let opened = std::cell::Cell::new(0);
+        let open = || {
+            opened.set(opened.get() + 1);
+            let file = open_there(&path, "update")?;
+            std::fs::write(&other, b"two")?;
+            std::fs::rename(&other, &path)?;
+            Ok(file)
+        };
+        let e = open_locked(&path, || path.metadata(), open).err();
+        let e = e.expect("replaced each time");
+        assert_eq!(e.to_string(), locked(&path).to_string());
+        assert_eq!(opened.get(), 8);
+
+        let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+        let e = open_locked(&path, denied, || open_there(&path, "update")).err();
+        let e = e.expect("not looked at");
+        assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            e.to_string(),
+            format!("cannot look at `{}`: permission denied", path.display())
+        );
+    }
+
+    /// Where a file cannot be locked, it is opened, with the error, which an
+    /// update gives.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_cannot_be_locked_is_said() {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = Folder::new("unlockable");
+        let path = dir.0.join("f.root");
+        std::fs::write(&path, b"one").expect("write");
+        // Opened with O_PATH, a file can be looked at, and not locked.
+        let mut options = std::fs::File::options();
+        options.read(true).custom_flags(0o10_000_000);
+        let opened = open_locked(&path, || path.metadata(), || Ok(options.open(&path)?));
+        let (_, e) = opened.expect("opened");
+        let e = e.expect("not locked");
+        let io = e.to_string();
+        assert_eq!(
+            unlockable(&path, e).to_string(),
+            format!(
+                "cannot lock `{}`: {io}; an update locks the file against other writers, which \
+                 its filesystem may not support: copy the file to a local disk, update it there, \
+                 and copy it back",
+                path.display()
+            )
+        );
     }
 
     /// An in-memory sink that can sync, whose bytes stay readable.
