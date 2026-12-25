@@ -161,7 +161,7 @@ impl XrootdSink {
             .ok_or_else(|| io::Error::other("the file is closed"))?;
         match call(conn, &self.url, &self.options, build) {
             Ok(_) => Ok(()),
-            Err(Failure::Retry(e) | Failure::Fatal(e)) => {
+            Err(Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e) | Failure::Fatal(e)) => {
                 if conn.is_broken() {
                     self.lost.store(true, Ordering::Relaxed);
                 }
@@ -268,10 +268,12 @@ impl ReadAt for UpdateReader {
         let mut results = vec![None; plan.ops.len()];
         let open = (&*self.conn, self.fh, &self.url);
         run_ops(open, &self.options, &plan.ops, &mut results).map_err(|f| match f {
-            Failure::Retry(e) | Failure::Fatal(e) => io::Error::new(
-                e.kind(),
-                format!("reading {} to update it: {e}", self.url.display()),
-            ),
+            Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e) | Failure::Fatal(e) => {
+                io::Error::new(
+                    e.kind(),
+                    format!("reading {} to update it: {e}", self.url.display()),
+                )
+            }
             Failure::Redirect(to) => io::Error::other(format!(
                 "reading {} to update it: redirected to {} with the file open",
                 self.url.display(),

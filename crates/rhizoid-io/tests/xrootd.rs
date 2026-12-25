@@ -3,7 +3,8 @@
 //! server that speaks the XRootD protocol (`support/xrootd_server.rs`):
 //! vector reads, responses in parts, a manager's redirect with a token,
 //! `unix` and GSI authentication, waits and asynchronous answers, transient
-//! faults retried on a new connection, and what is refused (other
+//! faults retried, on a new connection when the connection is at fault and
+//! beside other reads that go on, and what is refused (other
 //! authentication, TLS, missing files, directories, a file that changed).
 //!
 //! With `RHIZOID_XROOTD_NETWORK=1`, a CMS Open Data file is read from
@@ -30,7 +31,7 @@ use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::io::{FileOffset, ReadAt, XrootdOptions, XrootdSource};
 use rhizoid_io::{File, ReadOptions, WriteOptions};
-use support::xrootd_server::{Auth, Server};
+use support::xrootd_server::{Auth, Refuse, Server};
 
 const FIXTURES: [&str; 4] = [
     "uproot_trees.root",
@@ -1464,7 +1465,7 @@ fn waits_and_asynchronous_answers_are_honoured() {
 }
 
 #[test]
-fn transient_faults_are_retried_on_a_new_connection() {
+fn transient_faults_are_retried() {
     let server = server();
     let name = "uproot_hists.root";
     let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
@@ -1481,7 +1482,8 @@ fn transient_faults_are_retried_on_a_new_connection() {
     assert_eq!(src.read_at(rs[3].clone()).expect("short, retried"), want[3]);
     b.redirect_read_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_ranges(&rs).expect("redirected"), want);
-    assert!(b.connections.load(Ordering::Relaxed) >= 4);
+    // A new connection after the one dropped and the redirect only.
+    assert_eq!(b.connections.load(Ordering::Relaxed), 3);
     assert_eq!(fingerprint(&open(src)), local);
 
     // A stall: the request times out, and is retried.
@@ -1490,8 +1492,10 @@ fn transient_faults_are_retried_on_a_new_connection() {
         fast().timeout(Duration::from_millis(300)),
     )
     .expect("open");
+    let before = b.connections.load(Ordering::Relaxed);
     b.stall_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_ranges(&rs).expect("stalled, retried"), want);
+    assert_eq!(b.connections.load(Ordering::Relaxed), before + 1);
     // Every attempt stalls: an error naming the retries.
     b.stall_next.store(10, Ordering::Relaxed);
     let src = XrootdSource::new(
@@ -1510,6 +1514,148 @@ fn transient_faults_are_retried_on_a_new_connection() {
     b.drop_next.store(1, Ordering::Relaxed);
     let e = src.read_ranges(&rs).expect_err("changed");
     assert!(e.to_string().contains("changed"), "{e}");
+}
+
+/// One read, by the source under test.
+type ReadOne<'a> = &'a (dyn Fn(Range<u64>) -> std::io::Result<bytes::Bytes> + Sync);
+
+/// The options of [`healthy_reads_go_on`]: a refused read is refused twice.
+fn refused_twice() -> XrootdOptions {
+    fast().retries(1).max_redirects(1)
+}
+
+/// Eight threads read, their answers held by the server while it refuses
+/// other reads twelve times: they all get their bytes, though losing their
+/// connection twice would fail them. How many connections were made.
+fn healthy_reads_go_on(server: &Server, name: &str, error: Option<i32>, read: ReadOne<'_>) -> u64 {
+    const REFUSED: u64 = 1000;
+    let bytes = std::fs::read(data(name)).expect("fixture");
+    let b = &server.behaviour;
+    let before = b.connections.load(Ordering::Relaxed);
+    let held = b.held_reads.load(Ordering::Relaxed);
+    *b.refuse.lock().expect("refuse") = Some(Refuse {
+        at: REFUSED,
+        error,
+        left: 12,
+    });
+    std::thread::scope(|s| {
+        for t in 0..8 {
+            let bytes = &bytes;
+            s.spawn(move || {
+                for i in 0..5 {
+                    let at = t * 10 + i;
+                    let got = read(at..at + 10).expect("beside a refused read");
+                    let at = usize::try_from(at).expect("offset");
+                    assert_eq!(&got[..], &bytes[at..at + 10]);
+                }
+            });
+        }
+        assert!(passes(&b.held_reads, held + 7), "eight reads in flight");
+        for _ in 0..6 {
+            let e = read(REFUSED..REFUSED + 10)
+                .expect_err("refused")
+                .to_string();
+            let why = error.map_or("more than 1 redirects".to_owned(), |code| {
+                format!("XRootD error {code}: refused (after 1 retries)")
+            });
+            assert!(e.contains(&why), "{e}");
+        }
+    });
+    *b.refuse.lock().expect("refuse") = None;
+    read(0..10).expect("after");
+    b.connections.load(Ordering::Relaxed) - before
+}
+
+/// As [`healthy_reads_go_on`], for each way to refuse a read. An error of
+/// one request leaves the connection to all; a file no longer open, or a
+/// redirect, takes a new one each time, which the other reads get without
+/// it being one of their retries.
+fn healthy_reads_go_on_beside_refused_ones(server: &Server, name: &str, read: ReadOne<'_>) {
+    for code in [3007, 3012, 3024] {
+        let made = healthy_reads_go_on(server, name, Some(code), read);
+        assert_eq!(made, 0, "error {code}");
+    }
+    assert_eq!(healthy_reads_go_on(server, name, Some(3004), read), 12);
+    assert_eq!(healthy_reads_go_on(server, name, None, read), 12);
+}
+
+/// A read whose connection others close each time is tried 17 times
+/// without retries, then fails, saying why.
+fn a_read_cut_off_each_time_ends(server: &Server, read: ReadOne<'_>) {
+    let b = &server.behaviour;
+    let refuse = |left| {
+        *b.refuse.lock().expect("refuse") = Some(Refuse {
+            at: 1000,
+            error: Some(3004),
+            left,
+        });
+    };
+    refuse(usize::MAX);
+    std::thread::scope(|s| {
+        let cut_off = s.spawn(|| read(0..10));
+        let mut tries = 0;
+        while tries < 30 && !cut_off.is_finished() {
+            // In flight again, unless that was its last try.
+            if b.held_reads.load(Ordering::Relaxed) == tries {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            tries += 1;
+            read(1000..1010).expect_err("refused");
+        }
+        refuse(0);
+        let e = cut_off.join().expect("join").expect_err("17 tries");
+        assert_eq!(e.kind(), ErrorKind::ConnectionAborted, "{e}");
+        assert!(
+            e.to_string().starts_with(
+                "the XRootD connection was closed because another read on it failed or was \
+                 redirected (after 0 retries) for root://"
+            ),
+            "{e}"
+        );
+        assert_eq!(tries, 17);
+    });
+}
+
+/// A file of 8 MiB, and three ranges of it that take a request each.
+fn three_requests() -> (Server, [Range<FileOffset>; 3]) {
+    let server = Server::start(vec![("big".to_owned(), vec![7; 8 << 20])]);
+    let len = 5 << 19;
+    (
+        server,
+        [0, len, 2 * len].map(|start| at(start..start + len)),
+    )
+}
+
+/// Reads that fail on their own, for good or not, do not disturb the
+/// others.
+#[test]
+fn healthy_reads_go_on_beside_failing_ones() {
+    let server = server();
+    let name = "uproot_hists.root";
+    let src = XrootdSource::new(&server.url(name), refused_twice()).expect("open");
+    healthy_reads_go_on_beside_refused_ones(&server, name, &|r| src.read_at(at(r)));
+}
+
+#[test]
+fn a_read_others_cut_off_each_time_is_bounded() {
+    let server = server();
+    let src = XrootdSource::new(&server.url("uproot_hists.root"), fast().retries(0));
+    let src = src.expect("open");
+    a_read_cut_off_each_time_ends(&server, &|r| src.read_at(at(r)));
+}
+
+/// Of three requests sent together, the one refused is alone sent again.
+#[test]
+fn only_the_request_that_failed_is_sent_again() {
+    let (server, rs) = three_requests();
+    let b = &server.behaviour;
+    let src = XrootdSource::new(&server.url("big"), fast().retries(1)).expect("open");
+    b.overloaded_next.store(1, Ordering::Relaxed);
+    let got = src.read_ranges(&rs).expect("read");
+    assert!(got.iter().all(|g| g.len() == 5 << 19));
+    assert_eq!(b.reads.load(Ordering::Relaxed), 3, "answered once each");
+    assert_eq!(b.connections.load(Ordering::Relaxed), 1);
 }
 
 /// Waits until `counter` passes `above`, for at most two seconds.
@@ -1695,6 +1841,39 @@ mod asynchronous {
                     .expect("column")
             )
         );
+    }
+
+    /// As `healthy_reads_go_on_beside_failing_ones`, asynchronously.
+    #[test]
+    fn async_healthy_reads_go_on_beside_failing_ones() {
+        let server = server();
+        let name = "uproot_hists.root";
+        let src = block_on(AsyncXrootdSource::new(&server.url(name), refused_twice()));
+        let src = src.expect("open");
+        healthy_reads_go_on_beside_refused_ones(&server, name, &|r| block_on(src.read_at(at(r))));
+    }
+
+    /// As `a_read_others_cut_off_each_time_is_bounded`, asynchronously.
+    #[test]
+    fn an_async_read_others_cut_off_each_time_is_bounded() {
+        let server = server();
+        let url = server.url("uproot_hists.root");
+        let src = block_on(AsyncXrootdSource::new(&url, fast().retries(0))).expect("open");
+        a_read_cut_off_each_time_ends(&server, &|r| block_on(src.read_at(at(r))));
+    }
+
+    /// As `only_the_request_that_failed_is_sent_again`, asynchronously.
+    #[test]
+    fn async_only_the_request_that_failed_is_sent_again() {
+        let (server, rs) = three_requests();
+        let b = &server.behaviour;
+        let url = server.url("big");
+        let src = block_on(AsyncXrootdSource::new(&url, fast().retries(1))).expect("open");
+        b.overloaded_next.store(1, Ordering::Relaxed);
+        let got = block_on(src.read_ranges(rs.to_vec())).expect("read");
+        assert!(got.iter().all(|g| g.len() == 5 << 19));
+        assert_eq!(b.reads.load(Ordering::Relaxed), 3, "answered once each");
+        assert_eq!(b.connections.load(Ordering::Relaxed), 1);
     }
 
     /// As `waits_and_redirects_are_bounded`, asynchronously; and reads

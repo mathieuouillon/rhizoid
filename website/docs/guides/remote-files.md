@@ -104,6 +104,12 @@ let file = File::open_url(
   together.
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
+- A request the server answers with an error that may pass (an I/O error, an
+  overload) is sent again on the same connection, up to `retries` times with
+  exponential backoff, and the other reads go on. After a lost connection, a
+  timeout, or an answer that the file is no longer open, a new connection is
+  made. A read cut off because another one closed the connection starts again
+  without it counting as a retry, up to 16 times.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
 - Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
   `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error: no

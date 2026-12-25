@@ -261,6 +261,19 @@ impl Write for Conn {
     }
 }
 
+/// Reads the server refuses beside others that wait: see
+/// [`Behaviour::refuse`].
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Refuse {
+    /// The offset of the `kXR_read`s refused.
+    pub(crate) at: u64,
+    /// How: an error of this code, or (`None`) a redirect to this server.
+    pub(crate) error: Option<i32>,
+    /// While more than 0, answers to the other `kXR_read`s are held; each
+    /// refusal takes one, and the last sends what its connection holds.
+    pub(crate) left: usize,
+}
+
 /// What the server does; change it while it runs.
 #[derive(Debug, Default)]
 pub(crate) struct Behaviour {
@@ -312,6 +325,10 @@ pub(crate) struct Behaviour {
     pub(crate) stall_next: AtomicUsize,
     /// Redirect the next N data requests to this same server.
     pub(crate) redirect_read_next: AtomicUsize,
+    /// Refuse the reads at one offset, the others in flight meanwhile.
+    pub(crate) refuse: Mutex<Option<Refuse>>,
+    /// Answers held for [`refuse`](Self::refuse), in all.
+    pub(crate) held_reads: AtomicU64,
     /// Add this to the size reported for opens.
     pub(crate) size_skew: AtomicU64,
     /// Return this many bytes too few for the next N `kXR_read`s.
@@ -515,6 +532,13 @@ fn error(sid: [u8; 2], code: i32, message: &str) -> Vec<u8> {
     frame(sid, ERROR, &body)
 }
 
+/// A redirect to this server, at `port`.
+fn redirect(sid: [u8; 2], port: u16) -> Vec<u8> {
+    let mut body = i32::from(port).to_be_bytes().to_vec();
+    body.extend_from_slice(b"127.0.0.1");
+    frame(sid, REDIRECT, &body)
+}
+
 fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes(b.try_into().expect("4 bytes"))
 }
@@ -562,6 +586,7 @@ fn serve(
     let mut logged_in = false;
     let mut protect: Option<Protect> = None;
     let mut sigver: Option<([u8; 24], Vec<u8>)> = None;
+    let mut held_answers = Vec::new();
     #[cfg(feature = "xrootd-gsi")]
     let mut gsi_state: Option<super::gsi_server::State> = None;
     #[cfg(feature = "xrootd-gsi")]
@@ -600,6 +625,23 @@ fn serve(
             }
         }
         let is_data = matches!(request, 3013 | 3025);
+        let mut hold_answer = false;
+        if request == 3013
+            && let Some(refuse) = lock(&b.refuse).as_mut()
+        {
+            if be64(&params[4..12]) == refuse.at {
+                stream.write_all(&match refuse.error {
+                    Some(code) => error(sid, code, "refused"),
+                    None => redirect(sid, port),
+                })?;
+                refuse.left = refuse.left.saturating_sub(1);
+                if refuse.left == 0 {
+                    stream.write_all(&std::mem::take(&mut held_answers))?;
+                }
+                continue;
+            }
+            hold_answer = refuse.left > 0;
+        }
         if is_data {
             if take(&b.drop_next) {
                 stream.shutdown()?;
@@ -628,9 +670,7 @@ fn serve(
                 continue;
             }
             if take(&b.redirect_read_next) {
-                let mut body = i32::from(port).to_be_bytes().to_vec();
-                body.extend_from_slice(b"127.0.0.1");
-                stream.write_all(&frame(sid, REDIRECT, &body))?;
+                stream.write_all(&redirect(sid, port))?;
                 continue;
             }
         }
@@ -1032,6 +1072,11 @@ fn serve(
             let joined = join_parts(&out);
             attn.extend_from_slice(&joined);
             stream.write_all(&frame([0, 0], ATTN, &attn))?;
+            continue;
+        }
+        if hold_answer {
+            held_answers.extend(out);
+            b.held_reads.fetch_add(1, Ordering::Relaxed);
             continue;
         }
         stream.write_all(&out)?;
