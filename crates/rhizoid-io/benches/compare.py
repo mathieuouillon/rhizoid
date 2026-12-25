@@ -5,8 +5,10 @@ generates and the operations it measures: a Markdown table on stdout.
     python crates/rhizoid-io/benches/compare.py [--root root] [--data DIR] [--criterion DIR]
 
 rhizoid's times are criterion's mean estimates; uproot's and ROOT's are the
-best of five runs, each a cold open and a full read into memory, as the
-rhizoid benchmarks do. Same machine, same files: only ratios mean anything.
+best of five runs, each opening the file and reading into memory. rhizoid's
+runs open it too, except those that read one branch (`read/f32`,
+`read/jagged_f32`), which open it once before. Same machine, same files: only
+ratios mean anything.
 """
 
 import argparse

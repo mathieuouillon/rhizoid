@@ -32,9 +32,11 @@ rhizoid, uproot and ROOT on the same files, on one machine, one after the other.
 | write 100 k events, tree, LZ4 | 6.7 ms | 6.3 ms | 41.4 ms | **0.9×** | 6.2× |
 
 29 November 2026, commit `9fc7a83`, between 1.4 and 1.5. rhizoid has become faster
-[since](#160-against-150), so these are its worst ratios, and not those of the latest commit. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
-Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under WSL 2, files in the page cache. A
-jagged array here is 0 to 8 floats; a million of them hold 4 million.
+[since](#160-against-150), so these are not the ratios of the latest commit. ROOT
+is the faster one on [wide files](#wide-files) with LZMA. rhizoid built with Rust 1.100, ROOT
+6.42.00, uproot 5.7.8 on Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under
+WSL 2, files in the page cache. A jagged array here is 0 to 8 floats; a million of them hold
+4 million.
 
 ### Read this before quoting it
 
@@ -52,9 +54,8 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
 ## Wide files
 
 Every branch of 16,000 events of 169 branches, shaped like CMS's NanoAOD
-([how](method.md#how-the-wide-files-are-made)), on one thread. About 95 % of rhizoid's
-time with LZMA goes to decompression, and 85 % with Zstandard (against the same tree not
-compressed), so these compare the codecs more than the libraries.
+([how](method.md#how-the-wide-files-are-made)), on one thread. Most of rhizoid's time goes
+to decompression, so these compare the codecs more than the libraries.
 
 | Operation | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |
 |---|---:|---:|---:|---:|---:|
@@ -63,8 +64,8 @@ compressed), so these compare the codecs more than the libraries.
 
 TO MEASURE: the maintainer fills this table on a machine with nothing else running, with
 the [commands of the next page](running.md#against-uproot-and-root). On 171 branches of
-16,000 events of a real NanoAOD file, one thread, ROOT took 359 ms and rhizoid 498 ms
-(25 December 2026): ROOT is the faster one there.
+16,000 events of a real NanoAOD file, with LZMA, one thread, ROOT took 359 ms and rhizoid
+498 ms (an 8-core desktop, 25 December 2026): ROOT is the faster one there.
 
 ## rhizoid alone
 

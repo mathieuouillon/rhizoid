@@ -205,17 +205,19 @@ fn wide_files() -> [(&'static str, PathBuf); 2] {
     })
 }
 
-/// Every branch of a wide tree, a cluster at a time.
+/// Every branch of a wide tree, a cluster at a time. The file is opened in
+/// the time measured, as uproot and ROOT do in `compare.py`: they take
+/// milliseconds to read what describes this many branches.
 fn read_wide(c: &mut Criterion) {
     let files = wide_files();
     let mut g = c.benchmark_group("read");
     g.throughput(Throughput::Elements(WIDE_ENTRIES));
     g.sample_size(10);
     for (name, path) in &files {
-        let file = File::open(path, ReadOptions::new()).expect("open");
-        let tree = file.tree("Events").expect("tree");
         g.bench_function(BenchmarkId::new("wide", name), |b| {
             b.iter(|| {
+                let file = File::open(path, ReadOptions::new()).expect("open");
+                let tree = file.tree("Events").expect("tree");
                 for batch in tree.reader().build().expect("reader") {
                     black_box(batch.expect("read"));
                 }

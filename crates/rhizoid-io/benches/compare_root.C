@@ -56,6 +56,7 @@ static void read_wide(const std::string &path)
 {
    auto f = std::unique_ptr<TFile>(TFile::Open(path.c_str()));
    auto t = f->Get<TTree>("Events");
+   const Long64_t opened = f->GetBytesRead();
    std::vector<TBranch *> branches;
    for (auto b : *t->GetListOfBranches())
       branches.push_back(static_cast<TBranch *>(b));
@@ -63,11 +64,12 @@ static void read_wide(const std::string &path)
    std::vector<std::array<double, 64>> buffers(branches.size());
    for (std::size_t i = 0; i < branches.size(); ++i)
       branches[i]->SetAddress(buffers[i].data());
+   bool failed = false;
    for (Long64_t e = 0; e < t->GetEntries(); ++e)
       for (auto b : branches)
-         b->GetEntry(e);
+         failed |= b->GetEntry(e) < 0; // 0 is an empty array
    t->ResetBranchAddresses();
-   if (f->GetBytesRead() < t->GetZipBytes())
+   if (failed || f->GetBytesRead() - opened < t->GetZipBytes())
       std::fprintf(stderr, "%s: ROOT did not read every basket\n", path.c_str());
 }
 

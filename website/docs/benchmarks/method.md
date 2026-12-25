@@ -29,8 +29,12 @@ Each reads into memory in the form its library gives users: a `Vec`, a NumPy or 
 array, a `std::vector` filled entry by entry. For the wide files, ROOT calls
 `TBranch::GetEntry` on every branch of every entry, into buffers that the next entry
 overwrites, and rhizoid drops each batch once read; uproot keeps the arrays of all the
-entries. Files are in the page cache, so this measures
-decompression and decoding, not the disk.
+entries. Files are in the page cache, so this measures decompression and decoding, not the
+disk.
+
+In every run that reads, uproot and ROOT open the file first. So does rhizoid for `open/*`
+and `read/wide/*`; for the other `read/*` it opens the file and its tree or RNTuple once,
+before the timing, which favours it slightly.
 
 ### How the wide files are made
 
@@ -38,8 +42,8 @@ Their values are random, from a fixed seed, but follow a simulated NanoAODv9 fil
 about 7 jets, 1.2 electrons and 0.9 muons an event, whose arrays share a counter each;
 two arrays of weights with a counter of their own; momenta ever rarer as they grow;
 floats that keep 4 to 22 bits of mantissa; trigger flags that are mostly false. Beside
-the first 15,964 events (whole baskets) of the `Muon_*`, `Electron_*`, `Jet_*` and `MET_*` branches of
-that file, measured with uproot on 25 December 2026:
+the first 15,964 events (whole baskets) of the `Muon_*`, `Electron_*`, `Jet_*` and
+`MET_*` branches of that file, measured with uproot on 25 December 2026:
 
 | | CMS's file | `wide_lzma` | `wide_zstd` |
 |---|---:|---:|---:|
