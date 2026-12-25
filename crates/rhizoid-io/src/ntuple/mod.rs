@@ -1470,10 +1470,11 @@ impl Reading<'_> {
     }
 
     /// Counts what `range` takes of a page of `elements`, and gives how many
-    /// more of them the next runs may take before they are counted. The page counts whole when it is decoded, not again
-    /// for each run: runs have no element in common, so all of them together
-    /// take no more than it has. Those of a damaged file, whose offsets go
-    /// back to elements already taken, do, and that counts.
+    /// more of them the next runs may take before they are counted. The page
+    /// counts whole when it is decoded, not again for each run: runs have no
+    /// element in common, so all of them together take no more than it has.
+    /// Those of a damaged file, whose offsets go back to elements already
+    /// taken, do, and that counts.
     fn spend_page(
         &self,
         at: PageAt,
@@ -1571,9 +1572,12 @@ impl Reading<'_> {
                 .ok_or_else(|| Error::malformed("page of an unknown column"))?;
             // Bits and packed numbers take more once decoded.
             let width = pages::scalar_of(rec.kind).map_or(16, Scalar::size);
+            // Offsets are read from the one before the first, which may be
+            // the last of the run before.
+            let own = range.start.saturating_add(pages::is_index(rec.kind).into())..range.end;
             let spend = || {
                 self.elements(page.elements, width)?;
-                self.spend_page(at, page.elements, range, width)
+                self.spend_page(at, page.elements, &own, width)
             };
             let (left, work) = if let Some(data) = kept {
                 (spend()?, PageWork::Kept(data))
@@ -2682,6 +2686,39 @@ mod tests {
             read += 1;
         }
         assert!(read > 10, "{read} fields");
+    }
+
+    /// Entries read one by one, in the runs of one read, count for no more
+    /// than all of them together: the offset where a list of one ends and
+    /// that of the next starts is read for both, and counted once.
+    #[test]
+    fn entries_apart_count_as_together() {
+        let mut nested = 0;
+        for name in ["root_ntuple_types", "root_ntuple_soa", "root_ntuple_std"] {
+            let path = format!("{}/tests/data/{name}.root", env!("CARGO_MANIFEST_DIR"));
+            let file = File::open(path, ReadOptions::new()).expect("open");
+            let root = file.root();
+            let mut keys = root.keys().map(|k| k.name().to_owned());
+            let nt = keys.find_map(|k| file.rntuple(&k).ok());
+            let nt = nt.expect("an RNTuple");
+            for field in nt.fields() {
+                if field.field_type().is_err() {
+                    continue;
+                }
+                let takes = |runs: Vec<Range<u64>>| {
+                    let reading = Reading::new(&nt, u64::MAX);
+                    for run in runs {
+                        reading.column(field.id, run).expect("read");
+                    }
+                    u64::MAX - reading.left.get()
+                };
+                let whole = takes(core::iter::once(0..nt.len()).collect());
+                let apart = takes((0..nt.len()).map(|i| i..i + 1).collect());
+                assert!(apart <= whole, "{name} {}: {apart}, {whole}", field.name());
+                nested += usize::from(field.type_name().starts_with("std::vector<std::vector"));
+            }
+        }
+        assert!(nested > 0, "no list of lists");
     }
 
     /// What a read counts, to the byte: columns and their names, strings,
