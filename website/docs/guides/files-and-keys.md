@@ -287,7 +287,11 @@ println!("{} records, {} compressed, {} gaps", report.records, report.compressed
 ```
 
 A file that [was not closed](#files-that-were-not-closed) is not sound, even if
-no record in it is damaged: `is_ok` is false, and `report.recovered` says why.
+no record in it is damaged: `is_ok` is false, and `report.recovered` says why. If
+it needed no recovery, as ROOT had saved it with `AutoSave("SaveSelf")`,
+`report.errors` says so. A job killed after a complete save (`TFile::Write`, or
+the close before an update) leaves a file that is whole as of that save, and
+passes: bytes after the end its header gives are not checked.
 
 On the command line: `rhizoid check run.root`, whose exit code is 0 only if
 the file is sound.

@@ -180,6 +180,36 @@ fn root_version(root: &str) -> u32 {
         .expect("ROOT's version")
 }
 
+/// A job killed after `AutoSave("SaveSelf")` leaves a file that opens
+/// without recovery and holds what was saved: its check says that it was
+/// not closed, whether the job made the file or updated it.
+#[test]
+fn a_file_root_saved_but_did_not_close_fails_its_check() {
+    let Some(root) = root() else { return };
+    let dir = std::env::temp_dir().join(format!("rhizoid-save-self-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (new, updated) = (dir.join("new.root"), dir.join("updated.root"));
+    FileWriter::create(&updated, WriteOptions::new())
+        .expect("create")
+        .finish()
+        .expect("finish");
+    for path in [new, updated] {
+        let out = run_root(&root, "root_save_self.C", &path);
+        assert!(out.status.success(), "{out:?}");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        assert_eq!(file.diagnostics(), [], "{}", path.display());
+        assert_eq!(file.tree("t").expect("tree").len(), 10_000);
+        let report = file.check().expect("check");
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(
+            report.errors[0].1.starts_with("the file was not closed"),
+            "{report:?}"
+        );
+        assert_eq!(report.stopped, None);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 const LONG_HISTOGRAMS: [&str; 3] = ["TH1L", "TH2L", "TH3L"];
 
 /// Whether this ROOT computes Fourier transforms (`TVirtualFFT`, built

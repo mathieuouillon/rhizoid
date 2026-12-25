@@ -45,7 +45,10 @@ All notable changes, per release.
   by recovery: `CheckReport::is_ok` is false, the new field
   `CheckReport::recovered` holds the diagnostic, and the command prints it as
   an error and exits with 1. It printed a warning, then "OK", and exited
-  with 0.
+  with 0. A file that ROOT saved with `AutoSave("SaveSelf")` and did not
+  close opens without recovery, and fails too, with an error in
+  `CheckReport::errors`: its list of free space is missing or older than
+  its header.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

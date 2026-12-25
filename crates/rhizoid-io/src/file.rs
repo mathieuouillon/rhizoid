@@ -1066,9 +1066,15 @@ impl File {
     /// markers, and decompression of every record's data. A file that
     /// opening had to recover, as it was not closed or is truncated, is not
     /// sound, even if no record in it is damaged: the report says so in
-    /// [`CheckReport::recovered`]. The walk ends where the header says the
-    /// file does, which in a file that was not closed may be before records
-    /// that recovery found.
+    /// [`CheckReport::recovered`]. Neither is one that opened without
+    /// recovery but whose list of free space is missing or older than its
+    /// header, as in a file that ROOT saved with `AutoSave("SaveSelf")` and
+    /// did not close: that is one of [`CheckReport::errors`].
+    ///
+    /// The walk ends where the header says the file does, which in a file
+    /// that was not closed may be before records that recovery found. Bytes
+    /// after that end are not checked, and are no error: a writer that was
+    /// stopped leaves them after a file that was whole when last saved.
     ///
     /// # Errors
     ///
@@ -1084,16 +1090,26 @@ impl File {
                 .find(|d| d.kind() == DiagnosticKind::Recovered),
             ..CheckReport::default()
         };
-        let free = if h.seek_free.get() > 0 {
-            match self.read_free_list() {
-                Ok(segments) => segments,
-                Err(e) => {
-                    report.errors.push((h.seek_free, format!("free list: {e}")));
-                    Vec::new()
-                }
+        let free = match self.free_list() {
+            Ok(segments) if report.recovered.is_some() || self.free_list_is_current(&segments) => {
+                segments
             }
-        } else {
-            Vec::new()
+            // Its segments would hide the records written since.
+            Ok(_) => {
+                report.errors.push((
+                    h.seek_free,
+                    format!(
+                        "the file was not closed, and what was written after its last save is \
+                         lost: it has no list of free space for its end, {}",
+                        h.end
+                    ),
+                ));
+                Vec::new()
+            }
+            Err(e) => {
+                report.errors.push((h.seek_free, format!("free list: {e}")));
+                Vec::new()
+            }
         };
         report.free_segments = u64::try_from(free.len()).unwrap_or(u64::MAX);
         let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| match s {
@@ -1138,6 +1154,17 @@ impl File {
             return Ok(Vec::new());
         }
         self.read_free_list()
+    }
+
+    /// Whether the free list, read as `segments`, was written with the
+    /// header, as closing a file does. ROOT's `AutoSave("SaveSelf")` moves
+    /// the header's end and leaves the list as it was, or missing.
+    fn free_list_is_current(&self, segments: &[FreeSegment]) -> bool {
+        let h = &self.inner.header;
+        // The space past the end is free. Some files of ROOT 6.18 say it
+        // starts 10 bytes before; there, the list is the last record.
+        segments.iter().any(|s| s.first == h.end)
+            || h.seek_free.checked_add(u64::from(h.nbytes_free)) == Some(h.end)
     }
 
     /// The record at `seek` (`nbytes` long): its key and decompressed
@@ -1189,7 +1216,9 @@ pub struct CheckReport {
     pub gap_bytes: u64,
     /// Segments in the free list.
     pub free_segments: u64,
-    /// Records that failed to decode or decompress, with their offsets.
+    /// What is wrong, with its offset: records that failed to decode or
+    /// decompress, a damaged list of free space, or one that is missing or
+    /// older than the header, as the file was not closed.
     pub errors: Vec<(FileOffset, String)>,
     /// Why the walk stopped early, if it did.
     pub stopped: Option<String>,
@@ -1202,7 +1231,7 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
-    /// Whether the file is sound: it was closed, and every record in it
+    /// Whether the file is sound: it was saved whole, and every record in it
     /// checked out.
     pub fn is_ok(&self) -> bool {
         self.errors.is_empty() && self.stopped.is_none() && self.recovered.is_none()

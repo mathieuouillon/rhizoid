@@ -27,7 +27,7 @@ fn problem(path: &Path) -> Result<Option<String>> {
     let file = File::open(path, ReadOptions::new().strictness(Strictness::Strict))?;
     let report = file.check()?;
     if let Some((offset, error)) = report.errors.first() {
-        return Ok(Some(format!("record at {offset}: {error}")));
+        return Ok(Some(format!("at {offset}: {error}")));
     }
     if let Some(why) = report.stopped {
         return Ok(Some(why));

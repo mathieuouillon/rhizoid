@@ -129,7 +129,7 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 Histograms and other objects written and read back; objects read and rewritten keep what
 the models do not show; reproducible files are identical byte for byte; an aborted file
 is left not closed, and recovered as one (`an_aborted_file_is_left_not_closed`); unclosed and truncated files are recovered, or
-refused when strict; garbage is not a ROOT file. An object read from a file, whole or as
+refused when strict, and fail their check, as does a file saved but not closed; garbage is not a ROOT file. An object read from a file, whole or as
 a row's value, is written to another with the class descriptions only its file has.
 
 ### `tree_write.rs`
@@ -278,7 +278,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models ag
 
 | Crate | Tests |
 |---|---|
-| `rhizoid-cli` | 16: each command's output and exit code, directories inside themselves, the grid's credentials an XRootD or `gsidcap://` file takes from the environment |
+| `rhizoid-cli` | 17: each command's output and exit code, directories inside themselves, the grid's credentials an XRootD or `gsidcap://` file takes from the environment |
 | `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 44: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
 | `rhizoid-derive` | In the crate, 7: a type that holds itself refused, by its name, as `Self` or in an array, and one that only names a path through itself (`Self::LEN`, `other::Node`) accepted; a count names an earlier member; skipped fields not bound to be elements; a variant holds one value; every error of an expansion given; `rename_all = "none"`. What the derived code does is tested in `rhizoid-io`'s `derive.rs` and `ui.rs` |
 

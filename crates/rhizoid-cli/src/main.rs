@@ -75,7 +75,7 @@ enum Command {
         recursive: bool,
     },
     /// Walk every record and decompress it; report anything wrong, and fail
-    /// if the file is damaged or was not closed.
+    /// if the file is damaged or was not saved whole.
     Check {
         /// The file to check.
         file: PathBuf,
