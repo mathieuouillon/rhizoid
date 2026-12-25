@@ -286,6 +286,9 @@ println!("{} records, {} compressed, {} gaps", report.records, report.compressed
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A file that [was not closed](#files-that-were-not-closed) is not sound, even if
+no record in it is damaged: `is_ok` is false, and `report.recovered` says why.
+
 On the command line: `rhizoid check run.root`, whose exit code is 0 only if
 the file is sound.
 
@@ -313,6 +316,7 @@ for d in file.diagnostics() {
     println!("{:?}: {}", d.kind(), d.message());
 }
 assert!(!file.diagnostics().is_empty());
+assert!(!file.check()?.is_ok());             // what was not written is lost
 
 // Strict mode refuses what lenient mode repairs.
 let strict = ReadOptions::new().strictness(Strictness::Strict);

@@ -23,7 +23,7 @@ so, and the rest is read.
 | Command | Does |
 |---|---|
 | `rhizoid ls FILE[:dir] [-l] [-r]` | list keys, long and recursive |
-| `rhizoid check FILE` | walk and decompress every record |
+| `rhizoid check FILE` | walk and decompress every record; fail if the file is damaged or was not closed |
 | `rhizoid header FILE` | print the file header |
 | `rhizoid dump FILE:object [-f]` | print an object, member by member |
 | `rhizoid tree FILE:tree` | branches, types, baskets, clusters |
@@ -135,8 +135,20 @@ $ echo $?
 0
 ```
 
-The exit code is 0 only when every record was read and decompressed, which makes
-a whole directory one line of shell:
+The exit code is 0 only when the file was closed and every record was read and
+decompressed. A file that a killed job left is not sound, even if what is in it
+can be read. The records are counted up to the end its header gives, here before
+the keys that were recovered:
+
+```text
+$ rhizoid check killed.root
+killed.root: 1 records (0 compressed), 0 gaps (0 bytes), 0 free segments
+error: file was not closed or is truncated (the directory has no key list); recovered 3 keys by walking the records
+$ echo $?
+1
+```
+
+This makes a whole directory one line of shell:
 
 ```bash
 for f in *.root; do rhizoid check "$f" > /dev/null || echo "damaged: $f"; done

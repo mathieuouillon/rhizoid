@@ -74,7 +74,8 @@ enum Command {
         #[arg(short, long)]
         recursive: bool,
     },
-    /// Walk every record and decompress it; report anything wrong.
+    /// Walk every record and decompress it; report anything wrong, and fail
+    /// if the file is damaged or was not closed.
     Check {
         /// The file to check.
         file: PathBuf,
@@ -288,11 +289,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             list(&mut out, &root, long, recursive, &mut Vec::new())?;
         }
         Command::Check { file: path } => {
-            let file = open_file(&path, read)?;
-            for d in file.diagnostics() {
-                writeln!(out, "warning: {d}")?;
-            }
-            let report = file.check()?;
+            let report = open_file(&path, read)?.check()?;
             writeln!(
                 out,
                 "{}: {} records ({} compressed), {} gaps ({} bytes), {} free segments",
@@ -303,6 +300,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 report.gap_bytes,
                 report.free_segments
             )?;
+            if let Some(d) = &report.recovered {
+                writeln!(out, "error: {d}")?;
+            }
             for (at, e) in &report.errors {
                 writeln!(out, "error at {at}: {e}")?;
             }

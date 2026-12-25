@@ -94,6 +94,24 @@ fn unclosed_file_is_recovered_by_default() {
     assert_eq!(file.keys().count(), 0);
 }
 
+/// A file that was not closed is not sound, though no record in it is
+/// damaged: its check says why, in the words of the diagnostic.
+#[test]
+fn a_recovered_file_fails_its_check() {
+    let dir = TempDir::new("check-unclosed");
+    let path = dir.path("u.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("n", &Named::new("n", "kept")).expect("put");
+    drop(f);
+    let (file, keys) = recovered(&path);
+    assert_eq!(keys, ["n"]);
+    let report = file.check().expect("check");
+    assert_eq!(report.errors, []);
+    assert_eq!(report.stopped, None);
+    assert_eq!(report.recovered.as_ref(), file.diagnostics().first());
+    assert!(!report.is_ok(), "{report:?}");
+}
+
 /// Makes the file at `path` as an unclosed file that ROOT wrote: its header
 /// names no `StreamerInfo` record (`fSeekInfo`, `fNbytesInfo` zero), and its
 /// end, the key list's, is cut.

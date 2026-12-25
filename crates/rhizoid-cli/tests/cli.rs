@@ -155,6 +155,29 @@ fn new_writes_a_valid_empty_file() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A file that was not closed fails its check, which says why and not "OK",
+/// though no record in it is damaged.
+#[test]
+fn check_fails_on_a_file_that_was_not_closed() {
+    let path =
+        std::env::temp_dir().join(format!("rhizoid-cli-unclosed-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("n", &rhizoid_io::objects::Named::new("n", "kept"))
+        .expect("put");
+    drop(f);
+    let (success, said, _) = rhizoid(&["check", &path.to_string_lossy()]);
+    std::fs::remove_file(&path).ok();
+    assert!(!success, "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(lines[0].contains(" records ("), "{said}");
+    assert_eq!(
+        lines[1],
+        "error: file was not closed or is truncated (the directory has no key list); \
+         recovered 1 keys by walking the records"
+    );
+}
+
 #[test]
 fn compact_copies_a_file_without_its_gaps() {
     let dir = std::env::temp_dir().join(format!("rhizoid-cli-compact-{}", std::process::id()));

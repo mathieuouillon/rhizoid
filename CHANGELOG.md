@@ -40,6 +40,12 @@ All notable changes, per release.
 
 ### Fixed
 
+- `File::check` and `rhizoid check` no longer say that a file is sound when
+  it was not closed, is truncated, or has a damaged key list, and opened only
+  by recovery: `CheckReport::is_ok` is false, the new field
+  `CheckReport::recovered` holds the diagnostic, and the command prints it as
+  an error and exits with 1. It printed a warning, then "OK", and exited
+  with 0.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:
