@@ -19,7 +19,8 @@ use crate::tree::write::{Target, TreeOptions, TreeState};
 ///
 /// A column is written as the reader gives it, and nested ones are too:
 /// lists, records and variants of anything, where the file has a field or
-/// a branch for them.
+/// a branch for them. In a tree, a list has a counter of its own unless
+/// [`TreeOptions::counters`] names one.
 ///
 /// The tree or `RNTuple` is complete once [`finish`](Self::finish)
 /// returns. A writer dropped before `finish` writes nothing more: it is not
@@ -258,7 +259,7 @@ impl<'a> ColumnWriter<'a> {
         fields: &[(&str, FieldType)],
         options: TreeOptions,
     ) -> Result<Self> {
-        let fields: Vec<RowField> = fields
+        let mut fields: Vec<RowField> = fields
             .iter()
             .map(|(name, ty)| RowField {
                 name: (*name).to_owned(),
@@ -269,6 +270,7 @@ impl<'a> ColumnWriter<'a> {
                 default: false,
             })
             .collect();
+        options.count(&mut fields)?;
         let state = TreeState::start(&mut target, name, &fields, options)?;
         let fields = fields.into_iter().map(|f| (f.name, f.ty)).collect();
         Ok(Self::new(State::Tree(state), target, fields))
@@ -329,8 +331,9 @@ impl<'a> ColumnWriter<'a> {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for another number of columns, or columns of
-    /// different lengths; `TypeMismatch` for a column of another type or
+    /// `InvalidInput` for another number of columns, columns of different
+    /// lengths, or lists that disagree with their counter
+    /// ([`TreeOptions::counters`]); `TypeMismatch` for a column of another type or
     /// shape than the writer was made with (nothing of the batch is
     /// written); I/O errors writing a cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
@@ -372,6 +375,10 @@ impl<'a> ColumnWriter<'a> {
         let Some(state) = self.state.as_mut() else {
             return Err(Error::invalid_input("the writer is finished"));
         };
+        if let State::Tree(tree) = &*state {
+            let buffered = self.buffered.first().map_or(0, Column::len) as u64;
+            tree.check_columns(columns, tree.entries() + buffered)?;
+        }
         let columns = columns.iter().zip(&self.types).map(|(column, ty)| {
             let mut column = (*column).clone();
             tuples_in_order(ty, &mut column);

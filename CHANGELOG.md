@@ -17,6 +17,13 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
+- **Columns that share a counter.** `TreeOptions::counters([("Muon_*",
+  "nMuon")])` names the branch that counts columns of lists, in `put_tree`
+  and `tree_columns`, where each had one of its own (`n_Muon_pt`). The
+  counter may be a column too, whose values are checked, or is made from
+  the lists. `Tree::counters` gives those of a tree that is read, so a skim
+  keeps its layout: one of a NanoAOD file has its 1,504 branches, where it
+  had 1,967. The skim recipe shows it.
 
 ### Changed
 
