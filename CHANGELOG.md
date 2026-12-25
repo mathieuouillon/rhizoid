@@ -40,6 +40,17 @@ All notable changes, per release.
 
 ### Fixed
 
+- A URL given to a call that takes a local path is an error that says so, and
+  what to call instead, with the feature it needs: `File::open` names
+  `File::open_url`; `Chain::open` and `Chain::glob`, `from_fn`;
+  `FileWriter::create`, `HttpSink`, `XrootdSink` or `ObjectStoreSink`; `merge`,
+  `compact` and the command's `new`, a local copy. They said "No such file or
+  directory" alone. A local path with `://` in it still opens.
+- The first example of the README and of the website reads a tree of any
+  length: `read(0..1000)` is an error for one of fewer entries. The install
+  lines of `rhizoid-io`'s and `rhizoid-cli`'s READMEs, and of the API pages of
+  `rhizoid-io` and `rhizoid-source`, give the tag of a release: they named
+  versions on crates.io, where nothing is yet.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

@@ -15,9 +15,11 @@
 //!
 //! # Usage
 //!
+//! Not on crates.io yet: depend on the tag of a release.
+//!
 //! ```toml
 //! [dependencies]
-//! rhizoid-source = "1.0"
+//! rhizoid-source = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 //! ```
 //!
 //! # Example
