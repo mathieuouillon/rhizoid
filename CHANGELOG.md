@@ -40,6 +40,20 @@ All notable changes, per release.
 
 ### Fixed
 
+- **A read that fails while a file is opened is returned as its error.**
+  A refused request (403, 412), a server that stays unavailable (503) or a
+  lost connection was taken for a file not closed: `File::open`,
+  `open_url` and `from_source` then gave a file with only the keys that
+  could be reached, and a diagnostic. Only bytes that are there and wrong,
+  or a file that is too short, are recovered from, and a read that fails
+  during the recovery is an error too. Strict reading, and updates, said of
+  an answer cut short (`UnexpectedEof`) that the file was damaged. The
+  async API was right.
+- `File::check` returns the errors of the source, as its documentation
+  says: it reported them as damage of the file.
+- An update returns a read that fails while it looks for the file's gaps,
+  or for the records of an `RNTuple` it removes: it went on without them,
+  and did not use or free their space.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

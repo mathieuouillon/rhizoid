@@ -78,15 +78,20 @@ fn normalized(free: &[FreeSegment]) -> Vec<FreeSegment> {
 /// Walks every record between `begin` and `end`, skipping the free segments
 /// in `free`, and hands each step to `visit` as it is found: nothing is
 /// kept, so a file of any number of records walks in constant memory.
-/// Stops at the first structure that cannot be decoded and returns the
-/// error; the steps before it were visited.
+/// Stops at the first structure that cannot be decoded and returns why
+/// (`Ok(Some(_))`); the steps before it were visited.
+///
+/// # Errors
+///
+/// Those of the source, which say nothing of the file, and those of `visit`,
+/// which stop the walk.
 pub(crate) fn walk(
     source: &dyn ReadAt,
     begin: FileOffset,
     end: FileOffset,
     free: &[FreeSegment],
-    visit: &mut dyn FnMut(Step),
-) -> Option<Error> {
+    visit: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<Option<Error>> {
     let free = normalized(free);
     let mut window = Window {
         start: 0,
@@ -117,15 +122,16 @@ pub(crate) fn walk(
             }
             Ok((record, len)) => {
                 if gap > 0 {
-                    visit(Step::Gap { len: gap });
+                    visit(Step::Gap { len: gap })?;
                     gap = 0;
                 }
-                visit(record);
+                visit(record)?;
                 match at.checked_add(len) {
                     Some(next) => at = next,
                     None => break,
                 }
             }
+            Err(e) if e.source_failed() => return Err(e),
             Err(e) => {
                 stopped = Some(e);
                 break;
@@ -133,9 +139,9 @@ pub(crate) fn walk(
         }
     }
     if gap > 0 {
-        visit(Step::Gap { len: gap });
+        visit(Step::Gap { len: gap })?;
     }
-    stopped
+    Ok(stopped)
 }
 
 /// [`walk`], with its steps collected.
@@ -147,8 +153,11 @@ pub(crate) fn walk_all(
     free: &[FreeSegment],
 ) -> (Vec<Step>, Option<Error>) {
     let mut steps = Vec::new();
-    let stopped = walk(source, begin, end, free, &mut |s| steps.push(s));
-    (steps, stopped)
+    let stopped = walk(source, begin, end, free, &mut |s| {
+        steps.push(s);
+        Ok(())
+    });
+    (steps, stopped.expect("the source does not fail"))
 }
 
 fn step(

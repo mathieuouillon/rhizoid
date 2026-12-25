@@ -486,7 +486,8 @@ impl File {
     ///
     /// I/O errors, `NotRootFile`, or `Malformed` if the header or root
     /// directory cannot be decoded. Unclosed or truncated files are recovered
-    /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set.
+    /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set. A
+    /// read that fails is an error in either mode, never taken for damage.
     pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
         let path = path.as_ref();
         let f = std::fs::File::open(path).map_err(|e| {
@@ -690,6 +691,11 @@ impl File {
         let keys = match read_keys(&*source, &root_dir, len, header.end, limit) {
             Ok(keys) => keys,
             Err(e) => {
+                // What was not read may be whole: only bytes that are there,
+                // and wrong, are recovered from.
+                if e.source_failed() {
+                    return Err(e);
+                }
                 let damage = matches!(e.kind(), ErrorKind::Malformed | ErrorKind::UnexpectedEof);
                 if options.strictness == Strictness::Strict && !damage {
                     return Err(e);
@@ -700,7 +706,7 @@ impl File {
                         format!("the key list is unreadable and recovery is disabled: {e}"),
                     ));
                 }
-                let (keys, info) = recover(&*source, &header, &root_dir, len);
+                let (keys, info) = recover(&*source, &header, &root_dir, len)?;
                 if let Some(info) = info {
                     header.seek_info = info.seek_key;
                     header.nbytes_info = info.nbytes;
@@ -1018,7 +1024,8 @@ impl File {
             if let Step::Record(key) = step {
                 records.push((key.seek_key.get(), key.nbytes));
             }
-        });
+            Ok(())
+        })?;
         match stopped {
             Some(e) => Err(e),
             None => Ok(records),
@@ -1076,6 +1083,7 @@ impl File {
         let free = if h.seek_free.get() > 0 {
             match self.read_free_list() {
                 Ok(segments) => segments,
+                Err(e) if e.source_failed() => return Err(e),
                 Err(e) => {
                     report.errors.push((h.seek_free, format!("free list: {e}")));
                     Vec::new()
@@ -1085,38 +1093,40 @@ impl File {
             Vec::new()
         };
         report.free_segments = u64::try_from(free.len()).unwrap_or(u64::MAX);
-        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| match s {
-            Step::Gap { len } => {
-                report.gaps += 1;
-                report.gap_bytes += len;
-            }
-            // An RNTuple blob holds what its metadata describes, not
-            // one object: ROOT packs a cluster's pages, each compressed
-            // on its own and followed by its checksum, into one blob
-            // whose `ObjLen` is their uncompressed total. Its bytes
-            // only have to be there; `rntuple` reads check the pages.
-            Step::Record(key) if key.class_name == "RBlob" => {
-                report.records += 1;
-                if let Err(e) = fetch(
-                    &*self.source,
-                    key.seek_key,
-                    u64::from(key.nbytes),
-                    self.inner.len,
-                ) {
-                    report.errors.push((key.seek_key, e.to_string()));
+        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| {
+            let (at, read) = match s {
+                Step::Gap { len } => {
+                    report.gaps += 1;
+                    report.gap_bytes += len;
+                    return Ok(());
                 }
-            }
-            Step::Record(key) => {
-                report.records += 1;
-                if key.is_compressed() {
-                    report.compressed += 1;
+                // An RNTuple blob holds what its metadata describes, not
+                // one object: ROOT packs a cluster's pages, each compressed
+                // on its own and followed by its checksum, into one blob
+                // whose `ObjLen` is their uncompressed total. Its bytes
+                // only have to be there; `rntuple` reads check the pages.
+                Step::Record(key) if key.class_name == "RBlob" => {
+                    report.records += 1;
+                    let nbytes = u64::from(key.nbytes);
+                    let read = fetch(&*self.source, key.seek_key, nbytes, self.inner.len);
+                    (key.seek_key, read.map(|_| ()))
                 }
-                let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
-                if let Err(e) = self.read_object(&key, &label) {
-                    report.errors.push((key.seek_key, e.to_string()));
+                Step::Record(key) => {
+                    report.records += 1;
+                    if key.is_compressed() {
+                        report.compressed += 1;
+                    }
+                    let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
+                    (key.seek_key, self.read_object(&key, &label).map(|_| ()))
                 }
+            };
+            match read {
+                Err(e) if e.source_failed() => return Err(e),
+                Err(e) => report.errors.push((at, e.to_string())),
+                Ok(()) => {}
             }
-        });
+            Ok(())
+        })?;
         report.stopped = stopped.map(|e| e.to_string());
         Ok(report)
     }
@@ -1238,13 +1248,15 @@ fn read_keys(
 /// except bookkeeping records (the key list and the free segments, of class
 /// `TFile`, baskets, blobs). A `TList` named `StreamerInfo` is not a key
 /// but the class descriptions: the last one found is returned apart, to
-/// read them from, whatever the header said.
+/// read them from, whatever the header said. The walk ends where the bytes
+/// do, or make no sense; a source that fails is an error, as the keys past
+/// that place would be missing.
 fn recover(
     source: &dyn ReadAt,
     header: &FileHeader,
     root: &DirectoryRecord,
     len: u64,
-) -> (Vec<KeyHeader>, Option<KeyHeader>) {
+) -> Result<(Vec<KeyHeader>, Option<KeyHeader>)> {
     // The free list of an unclosed file is not trustworthy: walk without it.
     let mut keys = Vec::new();
     let mut info = None;
@@ -1268,9 +1280,10 @@ fn recover(
                     keys.push(k);
                 }
             }
+            Ok(())
         },
-    );
-    (keys, info)
+    )?;
+    Ok((keys, info))
 }
 
 /// Why the object of a key was kept as its bytes, and what to report when
