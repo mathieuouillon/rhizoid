@@ -17,6 +17,11 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
+- **Project:** the benchmarks read a wide tree, every one of 169 branches
+  shaped like CMS's NanoAOD, with LZMA (`read/wide/lzma`) and Zstandard
+  (`read/wide/zstd`), in rhizoid, uproot and ROOT. The others read one
+  branch of zlib or LZ4, and did not show that ROOT reads such files
+  faster on one thread.
 
 ### Changed
 

@@ -5,6 +5,7 @@
 //   root -b -q -l 'benches/compare_root.C("/tmp/rhizoid-bench", 5)'
 
 #include <ROOT/RNTupleReader.hxx>
+#include <TBranch.h>
 #include <TFile.h>
 #include <TROOT.h>
 #include <TStopwatch.h>
@@ -14,6 +15,7 @@
 #include <TTreeReaderValue.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -47,6 +49,26 @@ static void read_tree(const std::string &path, const char *branch)
    out.reserve(1000000);
    while (r.Next())
       out.push_back(*x);
+}
+
+// Every branch of a wide tree, entry by entry, each into a buffer of its own.
+static void read_wide(const std::string &path)
+{
+   auto f = std::unique_ptr<TFile>(TFile::Open(path.c_str()));
+   auto t = f->Get<TTree>("Events");
+   std::vector<TBranch *> branches;
+   for (auto b : *t->GetListOfBranches())
+      branches.push_back(static_cast<TBranch *>(b));
+   // No entry of a branch is as long: at most 20 floats.
+   std::vector<std::array<double, 64>> buffers(branches.size());
+   for (std::size_t i = 0; i < branches.size(); ++i)
+      branches[i]->SetAddress(buffers[i].data());
+   for (Long64_t e = 0; e < t->GetEntries(); ++e)
+      for (auto b : branches)
+         b->GetEntry(e);
+   t->ResetBranchAddresses();
+   if (f->GetBytesRead() < t->GetZipBytes())
+      std::fprintf(stderr, "%s: ROOT did not read every basket\n", path.c_str());
 }
 
 void compare_root(const char *dir, int repeat = 5)
@@ -93,6 +115,10 @@ void compare_root(const char *dir, int repeat = 5)
          values.insert(values.end(), v.begin(), v.end());
       }
    });
+   for (auto name : {"lzma", "zstd"}) {
+      std::string path = d + "/wide_" + name + ".root";
+      bench((std::string("read/wide/") + name).c_str(), repeat, [&] { read_wide(path); });
+   }
    for (auto [name, algo] : {std::pair{"zlib", 101}, std::pair{"lz4", 404}}) {
       bench((std::string("write/tree/") + name).c_str(), repeat, [&] {
          TFile f("/tmp/rhizoid-bench-root-write.root", "RECREATE", "", algo);

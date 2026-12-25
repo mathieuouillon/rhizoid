@@ -25,6 +25,8 @@ OPS = [
     ("read/jagged_f32/tree_lz4", "read/jagged_f32/tree_lz4"),
     ("read/f32/rntuple", "read/f32/rntuple"),
     ("read/jagged_f32/rntuple", "read/jagged_f32/rntuple"),
+    ("read/wide/lzma", "read/wide/lzma"),
+    ("read/wide/zstd", "read/wide/zstd"),
     ("write/tree/zlib", "write/tree/zlib"),
     ("write/tree/lz4", "write/tree/lz4"),
 ]
@@ -55,6 +57,9 @@ def uproot_times(data):
     nt = os.path.join(data, "rntuple.root")
     out["read/f32/rntuple"] = best(lambda: uproot.open(nt)["events"]["x"].array(library="np"))
     out["read/jagged_f32/rntuple"] = best(lambda: uproot.open(nt)["events"]["pt"].array(library="ak"))
+    for name in ["lzma", "zstd"]:
+        wide = os.path.join(data, f"wide_{name}.root")
+        out[f"read/wide/{name}"] = best(lambda: uproot.open(wide)["Events"].arrays(library="ak"))
 
     n = 100_000
     ids = np.arange(n, dtype=np.int32)
@@ -73,7 +78,7 @@ def uproot_times(data):
 def root_times(root, data):
     macro = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compare_root.C")
     res = subprocess.run([root, "-b", "-q", "-l", f'{macro}("{data}", 5)'],
-                         capture_output=True, text=True, check=False)
+                         stdout=subprocess.PIPE, text=True, check=False)
     out = {}
     for line in res.stdout.splitlines():
         parts = line.split()
@@ -105,7 +110,7 @@ def main():
     ours = rhizoid_times(a.criterion)
     up = uproot_times(a.data)
     rt = root_times(a.root, a.data) if a.root else {}
-    print("| operation (1M entries; writes 100k) | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |")
+    print("| operation (1M entries; wide 16k; writes 100k) | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |")
     print("|---|---|---|---|---|---|")
     for op, _ in OPS:
         r, u, o = ours.get(op), up.get(op), rt.get(op)

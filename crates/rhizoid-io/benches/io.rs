@@ -1,6 +1,7 @@
 //! Benchmarks of the operations users wait on: opening a file, reading a
 //! column (flat and jagged, from a tree and an `RNTuple`, zlib and LZ4, and
-//! as values, as objects read), and writing trees and `RNTuple`s.
+//! as values, as objects read), reading every branch of a wide tree (LZMA
+//! and Zstandard), and writing trees and `RNTuple`s.
 //!
 //! ```text
 //! cargo bench -p rhizoid-io --bench io
@@ -11,6 +12,8 @@
 //! `benches/compare.py` times uproot and ROOT on the same files.
 
 #![expect(missing_docs, reason = "criterion's macros")]
+
+mod wide;
 
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -23,6 +26,9 @@ use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, Value, WriteO
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
+/// Entries in the generated files of a wide tree, and in each cluster.
+const WIDE_ENTRIES: u64 = 16_000;
+const WIDE_CLUSTER: u64 = 4_000;
 /// Rows written per write benchmark.
 const WRITTEN: u64 = 100_000;
 
@@ -167,6 +173,58 @@ fn read(c: &mut Criterion) {
     g.finish();
 }
 
+/// The generated files of a wide tree, written once: with LZMA at the level
+/// of CMS's `NanoAOD`, and with Zstandard at that of ATLAS's files.
+fn wide_files() -> [(&'static str, PathBuf); 2] {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).expect("bench data dir");
+    [
+        ("lzma", Compression::lzma::<9>()),
+        ("zstd", Compression::zstd::<5>()),
+    ]
+    .map(|(name, compression)| {
+        let path = dir.join(format!("wide_{name}.root"));
+        if !path.exists() {
+            let options = WriteOptions::default().compression(compression);
+            let f = FileWriter::create(&path, options).expect("open");
+            // Baskets that hold a branch's whole part of a cluster, as there.
+            let options = TreeOptions::new()
+                .cluster_entries(WIDE_CLUSTER)
+                .basket_bytes(1 << 18);
+            let mut w = f
+                .tree::<wide::NanoEvent>("Events", options)
+                .expect("write bench data");
+            let mut random = wide::Random::new();
+            (0..WIDE_ENTRIES)
+                .try_for_each(|i| w.fill(wide::NanoEvent::new(i, &mut random)))
+                .expect("write bench data");
+            w.finish().expect("write bench data");
+            f.finish().expect("write bench data");
+        }
+        (name, path)
+    })
+}
+
+/// Every branch of a wide tree, a cluster at a time.
+fn read_wide(c: &mut Criterion) {
+    let files = wide_files();
+    let mut g = c.benchmark_group("read");
+    g.throughput(Throughput::Elements(WIDE_ENTRIES));
+    g.sample_size(10);
+    for (name, path) in &files {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let tree = file.tree("Events").expect("tree");
+        g.bench_function(BenchmarkId::new("wide", name), |b| {
+            b.iter(|| {
+                for batch in tree.reader().build().expect("reader") {
+                    black_box(batch.expect("read"));
+                }
+            });
+        });
+    }
+    g.finish();
+}
+
 fn write(c: &mut Criterion) {
     let rows: Vec<Event> = (0..WRITTEN).map(event).collect();
     let mut g = c.benchmark_group("write");
@@ -202,5 +260,5 @@ fn write(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, open, read, write);
+criterion_group!(benches, open, read, read_wide, write);
 criterion_main!(benches);

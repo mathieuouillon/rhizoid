@@ -49,6 +49,23 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
   rhizoid is filled row by row.
 - Under about 10 %, differences are noise.
 
+## Wide files
+
+Every branch of 16,000 events of 169 branches, shaped like CMS's NanoAOD
+([how](method.md#how-the-wide-files-are-made)), on one thread. About 95 % of rhizoid's
+time with LZMA goes to decompression, and 85 % with Zstandard (against the same tree not
+compressed), so these compare the codecs more than the libraries.
+
+| Operation | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |
+|---|---:|---:|---:|---:|---:|
+| read 169 branches, LZMA | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE |
+| read 169 branches, Zstandard | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE |
+
+TO MEASURE: the maintainer fills this table on a machine with nothing else running, with
+the [commands of the next page](running.md#against-uproot-and-root). On 171 branches of
+16,000 events of a real NanoAOD file, one thread, ROOT took 359 ms and rhizoid 498 ms
+(25 December 2026): ROOT is the faster one there.
+
 ## rhizoid alone
 
 At the same commit, on the same machine:
