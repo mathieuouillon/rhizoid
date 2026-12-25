@@ -53,7 +53,7 @@ use crate::core::error::{
 };
 use crate::core::names::instead;
 use crate::file::File;
-use crate::read::EntrySelection;
+use crate::read::{EntrySelection, inside};
 use crate::streamer::{
     self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
     Scalars, StreamerInfo, StreamerSet, Value, deeper,
@@ -1971,19 +1971,10 @@ impl Tree {
                     if basket.offsets.is_none() {
                         self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
                     }
-                    for r in runs
-                        .iter()
-                        .filter(|r| r.start < b.entries.end && r.end > b.entries.start)
-                    {
-                        let lo = usize::try_from(r.start.max(b.entries.start) - b.entries.start)
-                            .unwrap_or(0);
-                        let hi = usize::try_from(r.end.min(b.entries.end) - b.entries.start)
-                            .unwrap_or(0);
-                        let pushed = out.push(&basket, lo, hi);
-                        match at {
-                            Some(seek) => pushed.context(Context::Offset(seek))?,
-                            None => pushed?,
-                        }
+                    let pushed = out.push(&basket, &b.entries, runs);
+                    match at {
+                        Some(seek) => pushed.context(Context::Offset(seek))?,
+                        None => pushed?,
                     }
                 }
             }
@@ -2715,11 +2706,29 @@ impl Builder {
         }
     }
 
-    fn push(&mut self, basket: &basket::Basket, lo: usize, hi: usize) -> Result<()> {
+    /// Takes the entries of `runs` (sorted, disjoint) that are in `basket`,
+    /// which holds `entries`. The basket counts against the read budget
+    /// once, however many runs there are: they have no entry in common, so
+    /// all of them together take no more than it holds.
+    fn push(
+        &mut self,
+        basket: &basket::Basket,
+        entries: &Range<u64>,
+        runs: &[Range<u64>],
+    ) -> Result<()> {
+        self.cx.spend(basket.uncompressed)?;
+        for r in inside(runs, entries) {
+            let lo = usize::try_from(r.start - entries.start).unwrap_or(0);
+            let hi = usize::try_from(r.end - entries.start).unwrap_or(0);
+            self.push_run(basket, lo, hi)?;
+        }
+        Ok(())
+    }
+
+    fn push_run(&mut self, basket: &basket::Basket, lo: usize, hi: usize) -> Result<()> {
         if let Some(e) = self.expected.take() {
             self.reserve(&e, basket, lo, hi);
         }
-        self.cx.spend(basket.uncompressed)?;
         let header = self.header;
         match &mut self.kind {
             Kind::Jagged {
