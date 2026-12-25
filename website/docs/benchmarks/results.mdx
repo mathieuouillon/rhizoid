@@ -89,6 +89,11 @@ of the test corpus (210 MB uncompressed), its output is within 0.2 % of the size
 library's at every level; rhizoid's own match finder, used before, made it 14 to 17 %
 larger.
 
+After 2.0.0, structured-zstd reads Zstandard too, in place of ruzstd. On 2757 baskets of
+a CMS file, compressed again with Zstandard (60 MB uncompressed, one thread, 25 December
+2026), it decodes about 1500 MB/s, against 370 MB/s for ruzstd and 1540 MB/s for the C
+library.
+
 ## Memory
 
 Reading a jagged branch of a million entries, from a tree ROOT wrote with its own 32 kB baskets:

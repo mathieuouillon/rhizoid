@@ -16,7 +16,8 @@ For any input bytes, reading with `rhizoid-io`:
   error, on a thread of 512 KiB or more);
 - uses no `unsafe` code of its own (`unsafe_code = "forbid"` in the
   workspace's lints, which every crate takes); a panic inside a codec,
-  another crate's, is returned as an error;
+  another crate's, is returned as an error. Two codecs, zlib-rs and
+  structured-zstd, have `unsafe` code, which reads a file's bytes;
 - checks every length and count read from a file against `ReadLimits`
   before allocating (`ReadLimits::untrusted()` for files you do not
   trust), and fails with `LimitExceeded` rather than allocating what the

@@ -11,9 +11,9 @@ file's size does not justify.
 
 1. **The language.** `unsafe_code = "forbid"` in the workspace's lints, which every
    crate takes. A bug can give a wrong
-   answer or an error, not memory corruption. Of the codecs, zlib-rs (zlib, both ways)
-   and structured-zstd (Zstandard, writing only) use `unsafe` inside. Zstandard is
-   read by ruzstd, and the `zstd_levels` fuzz target runs the encoder every night.
+   answer or an error, not memory corruption. Of the codecs, zlib-rs (zlib) and
+   structured-zstd (Zstandard) use `unsafe` inside, both ways: [the
+   price of speed](#the-zstandard-decoder), below.
    graviola, the cryptography of TLS, is assembly called through `unsafe` Rust; it
    is built for x86_64 and aarch64 only, and not called before the processor is
    checked.
@@ -27,6 +27,25 @@ file's size does not justify.
    report to stderr first; rhizoid does not replace a program's hook.
 5. **Limits**, below.
 6. **Fuzzing**, [every night](../testing/fuzzing.md).
+
+## The Zstandard decoder
+
+A file's bytes go to structured-zstd, whose decoder has hundreds of `unsafe` blocks:
+copies whose bounds it checks by hand. A mistake there could corrupt memory, which no
+lint of rhizoid's can prevent. It was chosen for its speed: on baskets of a CMS file it
+decodes about four times as fast as ruzstd, the decoder used before, which has a few
+dozen such blocks, and as fast as the C library ([numbers](../benchmarks/results.mdx)).
+What stands against a mistake:
+
+- its version is pinned, and its SIMD kernels are not built;
+- the `zstd_frames` fuzz target gives it damaged frames every night, under
+  AddressSanitizer, and compares what it reads with what ruzstd reads; `decompress`
+  and `open_file` reach it too;
+- the tests do the same with damaged frames of every level, and read what rhizoid
+  compresses with both decoders.
+
+A program that must not take that risk with files it does not trust should read them in
+a process of its own.
 
 ## Limits
 
@@ -42,6 +61,7 @@ file's size does not justify.
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
 | The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |
 | A compressed block | its declared size, for every codec | `compress` |
+| The window of a zstd frame | not allocated, whatever the frame claims: a frame is decoded into its block's room, with less than 2 MiB beside it. A claim past 2 GiB (1 GiB on 32-bit systems) is an error | `compress` |
 | Irregularities recorded | 256 | diagnostics |
 | A class name after a tag | 4096 bytes | object decoder |
 | RNTuple fields | 256 deep | schema |

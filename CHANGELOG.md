@@ -20,6 +20,17 @@ All notable changes, per release.
 
 ### Changed
 
+- **Zstandard is read by structured-zstd**, which already wrote it, in place
+  of ruzstd: about 1500 MB/s against 370 MB/s on the baskets of a CMS file.
+  The price is that a file's bytes reach a decoder with hundreds of
+  `unsafe` blocks, where ruzstd has a few dozen; the safety page says what
+  stands against a mistake there, and a new fuzz target, `zstd_frames`,
+  compares the two decoders. A frame is now decoded straight into its
+  block's room, so the window it claims is never allocated: frames with a
+  window of more than 128 MiB, which were refused, read. A damaged frame
+  that holds another size than it declares, sets a reserved bit, or has
+  Huffman data that do not end where they should, is an error; ruzstd let
+  them pass.
 - Writing a `std::tuple` in an object or in a collection kept whole stays
   refused, now for a measured reason the error gives: without a
   dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout

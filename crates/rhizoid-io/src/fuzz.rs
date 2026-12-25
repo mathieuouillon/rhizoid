@@ -121,6 +121,18 @@ pub fn zstd_levels(data: &[u8]) {
     }
 }
 
+/// The Zstandard decoder: the first three bytes are the size a block claims
+/// (capped at 1 MiB), and the rest a frame without its magic number, put
+/// back here. Gives the frame and what it decodes to, if it does to that
+/// size: for the target to compare with another decoder.
+pub fn zstd_frames(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let ([a, b, c], rest) = data.split_first_chunk::<3>()?;
+    let size = usize::try_from(u32::from_le_bytes([*a, *b, *c, 0]) % (1 << 20)).ok()?;
+    let frame = [&[0x28, 0xB5, 0x2F, 0xFD], rest].concat();
+    let decoded = crate::compress::fuzz_zstd_frame(&frame, size)?;
+    Some((frame, decoded))
+}
+
 /// A file copied without its free space, and merged with itself, into
 /// memory: every offset the copy follows is the file's claim.
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,6 +292,25 @@ mod tests {
         }
         super::zstd_levels(&[]);
         super::zstd_levels(&[4]);
+    }
+
+    /// The Zstandard decoder's target, on every run: a frame reads to the
+    /// size claimed, and to no other.
+    #[test]
+    fn zstandard_frames_read_or_fail() {
+        // One block, the last: 1000 times 7; a window of 1 MiB.
+        let input = [0xE8, 3, 0, 0, 0x50, 0x43, 0x1F, 0, 7];
+        let (frame, decoded) = super::zstd_frames(&input).expect("reads");
+        assert_eq!(frame, [&[0x28, 0xB5, 0x2F, 0xFD], &input[3..]].concat());
+        assert_eq!(decoded, [7; 1000]);
+        for size in [0xE7, 0xE9] {
+            let mut other = input;
+            other[0] = size;
+            assert_eq!(super::zstd_frames(&other), None);
+        }
+        for input in inputs() {
+            super::zstd_frames(&input);
+        }
     }
 
     /// The compaction target, on every run: bytes that are no file, and
