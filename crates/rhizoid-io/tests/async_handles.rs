@@ -111,7 +111,7 @@ fn reads_through_an_async_tree_are_counted() {
     let before = tree.read_stats();
     block_on(tree.read("x", ..)).expect("read");
     let after = tree.read_stats();
-    assert!(after.requests > before.requests, "{after:?}");
+    assert_eq!(after.requests - before.requests, 1, "{after:?}");
     assert!(after.baskets > before.baskets, "{after:?}");
     assert!(after.bytes_read > before.bytes_read, "{after:?}");
     assert!(

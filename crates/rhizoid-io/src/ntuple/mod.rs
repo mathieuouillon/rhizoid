@@ -34,7 +34,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::ops::Range;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rhizoid_source::FileOffset;
 
@@ -516,10 +516,41 @@ pub struct RNTuple {
     kept: Option<Arc<Kept>>,
 }
 
-/// The last page each column was read of, and what it decodes to, by column.
-/// The next batch of entries starts in it. The whole page says which it is:
-/// ROOT stores equal bytes once, for pages of other lengths too.
-type Kept = Mutex<HashMap<u32, (format::Page, Arc<Decoded>)>>;
+/// A page of each column, and what it decodes to, by column. The whole page
+/// says which it is: ROOT stores equal bytes once, for pages of other
+/// lengths too.
+type Pages = HashMap<u32, (format::Page, Arc<Decoded>)>;
+
+/// The pages a reader keeps from one batch of entries to the next.
+#[derive(Default)]
+struct Kept {
+    /// The last page each column was read of: the next batch starts in it.
+    last: Arc<Mutex<Pages>>,
+    /// For a batch whose bytes are fetched first, those kept when it began:
+    /// its plan leaves them out, and several of its fields may read one,
+    /// after `last` has moved on.
+    before: Pages,
+}
+
+impl Kept {
+    fn last(&self) -> MutexGuard<'_, Pages> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The same pages, for a batch that begins.
+    fn begin(&self) -> Self {
+        Self {
+            last: Arc::clone(&self.last),
+            before: self.last().clone(),
+        }
+    }
+}
+
+/// What `page` of a column decodes to, if it is in `pages`.
+fn decoded(pages: &Pages, column: u32, page: &format::Page) -> Option<Arc<Decoded>> {
+    let (kept, data) = pages.get(&column)?;
+    (kept == page).then(|| Arc::clone(data))
+}
 
 struct Inner {
     path: String,
@@ -599,6 +630,32 @@ impl Need {
     }
 }
 
+/// What a read needs of each column, and how it was found.
+struct Needs {
+    columns: Vec<(Alternatives, Need)>,
+    /// How many collections deep the offsets are read, to say where the
+    /// items are.
+    levels: usize,
+    /// Whether there was a collection that deep.
+    reached: bool,
+}
+
+/// Where the items of some elements are, as their offsets say.
+type Place<'a> = dyn Fn(&Reading<'_>, &Range<u64>) -> Result<Range<u64>> + 'a;
+
+/// The items of elements that start at `start` and end at `ends`.
+fn span((start, ends): (u64, Vec<u64>)) -> Range<u64> {
+    start..ends.last().copied().unwrap_or(start)
+}
+
+/// From the first to the last element picked of an alternative.
+fn picked_of(picks: &[Option<(usize, u64)>], alternative: usize) -> Range<u64> {
+    let of = |p: &Option<(usize, u64)>| p.filter(|(a, _)| *a == alternative).map(|(_, g)| g);
+    let picked = || picks.iter().filter_map(of);
+    let end = picked().max().map_or(0, |last| last.saturating_add(1));
+    picked().min().unwrap_or(0)..end
+}
+
 impl sealed::Sealed for RNTuple {}
 
 impl Readable for RNTuple {
@@ -654,6 +711,18 @@ impl SyncReadable for RNTuple {
         self.target(name)
             .map(|t| RNTuple::plan(self, &t, runs))
             .unwrap_or_default()
+    }
+    fn plan_step(
+        &self,
+        name: &str,
+        _: Wanted,
+        runs: &[Range<u64>],
+        step: usize,
+    ) -> Option<Vec<Range<FileOffset>>> {
+        RNTuple::plan_step(self, &self.target(name).ok()?, runs, step)
+    }
+    fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
+        self.file.batch_source()
     }
     fn file_len(&self) -> u64 {
         self.file.len()
@@ -972,12 +1041,12 @@ impl RNTuple {
     }
 
     /// The same `RNTuple`, reading through `source` (see
-    /// `File::with_source`).
+    /// `File::with_source`) and with the pages it kept.
     pub(crate) fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
             file: self.file.with_source(source),
-            kept: None,
+            kept: self.kept.as_ref().map(|kept| Arc::new(kept.begin())),
         }
     }
 
@@ -1008,52 +1077,143 @@ impl RNTuple {
     /// every page of the touched clusters below a collection or variant,
     /// whose element ranges depend on the data.
     pub(crate) fn plan(&self, target: &Target, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
+        let needs = self.needs(target, runs, 0);
+        self.pages_of(&needs.columns, &|c| {
+            let end = c.first_entry.saturating_add(c.entries);
+            runs.iter().any(|r| r.start < end && r.end > c.first_entry)
+        })
+    }
+
+    /// The same, in steps, without the pages of the touched clusters that
+    /// are not read. The first step has what follows from the entries, and
+    /// all of the clusters read whole. Each one after has the items of
+    /// collections (and variants) one level deeper, of clusters read in
+    /// part: the offsets the step before fetched say which.
+    pub(crate) fn plan_step(
+        &self,
+        target: &Target,
+        runs: &[Range<u64>],
+        step: usize,
+    ) -> Option<Vec<Range<FileOffset>>> {
+        let whole = |c: &Cluster| {
+            let end = c.first_entry.saturating_add(c.entries);
+            runs.iter()
+                .any(|r| r.start <= c.first_entry && r.end >= end)
+        };
+        let in_part = |r: &Range<u64>| {
+            let bounds = [r.start, r.end];
+            let inside =
+                |c: &Cluster, at: u64| at > c.first_entry && at - c.first_entry < c.entries;
+            let clusters = &self.inner.model.clusters;
+            clusters
+                .iter()
+                .any(|c| bounds.iter().any(|&at| inside(c, at)))
+        };
+        if step > 0 && !runs.iter().any(in_part) {
+            return None;
+        }
+        let needs = self.needs(target, runs, step);
+        (step == 0 || needs.reached).then(|| self.pages_of(&needs.columns, &whole))
+    }
+
+    /// What reading `target` over entries `runs` needs of each column. Where
+    /// the items of collections are is read `levels` deep.
+    fn needs(&self, target: &Target, runs: &[Range<u64>], levels: usize) -> Needs {
         let m = &self.inner.model;
-        let mut needs = Vec::new();
+        let mut needs = Needs {
+            columns: Vec::new(),
+            levels,
+            reached: false,
+        };
         // Of a member of a collection, the collection's offsets, and the
-        // member's pages in the clusters touched.
+        // member's values in its items.
         let mut need = Need::Elements(runs.to_vec());
+        let mut level = 0;
         for via in &target.via {
             need = match via {
                 Via::Array(n) => need.times(*n),
                 Via::Collection(c) => {
-                    if let Kind::Collection { index, .. } = m.kind_of(*c) {
-                        needs.push((index.clone(), need.with_previous()));
+                    let mut items = Need::Clusters;
+                    if let Kind::Collection { index, children } = m.kind_of(*c) {
+                        items = self.items(&need, level, &mut needs, &|reading, r| {
+                            reading.spans(index, children, r).map(span)
+                        });
+                        needs.columns.push((index.clone(), need.with_previous()));
                     }
-                    Need::Clusters
+                    level += 1;
+                    items
                 }
-                Via::Variant { variant, .. } => {
-                    if let Kind::Variant { switch, .. } = m.kind_of(*variant) {
-                        needs.push((switch.clone(), need));
+                Via::Variant {
+                    variant,
+                    alternative,
+                } => {
+                    let mut items = Need::Clusters;
+                    if let Kind::Variant {
+                        switch,
+                        alternatives,
+                    } = m.kind_of(*variant)
+                    {
+                        items = self.items(&need, level, &mut needs, &|reading, r| {
+                            let picks = reading.picks(switch, alternatives, r)?;
+                            Ok(picked_of(&picks, *alternative))
+                        });
+                        needs.columns.push((switch.clone(), need));
                     }
-                    Need::Clusters
+                    level += 1;
+                    items
                 }
             };
         }
-        self.plan_field(target.id, need, &mut needs, 0);
-        let touched = |c: &Cluster| {
-            runs.iter()
-                .any(|r| r.start < c.first_entry.saturating_add(c.entries) && r.end > c.first_entry)
+        self.plan_field(target.id, need, &mut needs, level, 0);
+        needs
+    }
+
+    /// What is needed of the items of the elements `need`, at `level`
+    /// collections deep: those `of` reads the place of, if that deep the
+    /// offsets are read. Where they cannot be, nothing: reading says why.
+    fn items(&self, need: &Need, level: usize, needs: &mut Needs, of: &Place<'_>) -> Need {
+        let Need::Elements(ranges) = need else {
+            return Need::Clusters;
+        };
+        if level >= needs.levels {
+            return Need::Clusters;
+        }
+        needs.reached |= level + 1 == needs.levels;
+        let reading = Reading {
+            ntuple: self,
+            left: Cell::new(self.file.read_budget()),
+        };
+        Need::Elements(ranges.iter().filter_map(|r| of(&reading, r).ok()).collect())
+    }
+
+    /// Where the pages are that hold the elements needed of each column, of
+    /// [`Need::Clusters`] in the clusters `within`. Pages kept are left out.
+    fn pages_of(
+        &self,
+        needs: &[(Alternatives, Need)],
+        within: &dyn Fn(&Cluster) -> bool,
+    ) -> Vec<Range<FileOffset>> {
+        let kept = |column: u32, page: &format::Page| {
+            let kept = self.kept.as_ref();
+            kept.is_some_and(|kept| decoded(&kept.before, column, page).is_some())
         };
         let mut out = Vec::new();
-        for (alts, need) in &needs {
-            for cl in &m.clusters {
-                if matches!(need, Need::Clusters) && !touched(cl) {
-                    continue;
-                }
-                let Some((cp, mut start)) = alts.iter().find_map(|&col| {
+        for (alts, need) in needs {
+            let ranges = match need {
+                Need::Elements(ranges) => ranges,
+                Need::Clusters => &self.elements_in(alts, within),
+            };
+            for cl in &self.inner.model.clusters {
+                let Some((col, cp, mut start)) = alts.iter().find_map(|&col| {
                     let cp = cl.columns.get(usize::try_from(col).ok()?)?;
-                    Some((cp, cp.first_element?))
+                    Some((col, cp, cp.first_element?))
                 }) else {
                     continue;
                 };
                 for page in &cp.pages {
                     let end = start.saturating_add(page.elements);
-                    let wanted = match need {
-                        Need::Clusters => true,
-                        Need::Elements(rs) => rs.iter().any(|r| start < r.end && end > r.start),
-                    };
-                    if wanted && page.elements > 0 {
+                    let wanted = ranges.iter().any(|r| start < r.end && end > r.start);
+                    if wanted && page.elements > 0 && !kept(col, page) {
                         out.push(self.page_range(page));
                     }
                     start = end;
@@ -1063,45 +1223,86 @@ impl RNTuple {
         out
     }
 
-    fn plan_field(&self, id: u32, need: Need, out: &mut Vec<(Alternatives, Need)>, depth: usize) {
+    /// The elements of a column in the clusters `within`; of offsets, with
+    /// the one before, which may be in another cluster.
+    fn elements_in(&self, alts: &[u32], within: &dyn Fn(&Cluster) -> bool) -> Vec<Range<u64>> {
+        let m = &self.inner.model;
+        let mut out: Vec<Range<u64>> = Vec::new();
+        for cl in m.clusters.iter().filter(|cl| within(cl)) {
+            let first = alts.iter().find_map(|&col| {
+                let cp = cl.columns.get(usize::try_from(col).ok()?)?;
+                Some((col, cp, cp.first_element?))
+            });
+            let Some((col, cp, first)) = first else {
+                continue;
+            };
+            let held = cp.pages.iter().map(|p| p.elements);
+            let end = held.fold(first, u64::saturating_add);
+            let offsets = m.column(col).is_some_and(|c| pages::is_index(c.kind));
+            let start = first.saturating_sub(u64::from(offsets));
+            match out.last_mut() {
+                Some(last) if last.end >= start && last.start <= start => {
+                    last.end = last.end.max(end);
+                }
+                _ => out.push(start..end),
+            }
+        }
+        out
+    }
+
+    fn plan_field(&self, id: u32, need: Need, out: &mut Needs, level: usize, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
+        let m = &self.inner.model;
         let d = depth + 1;
-        match self.inner.model.kind_of(id) {
-            Kind::Scalar { column, .. } => out.push((column.clone(), need)),
-            Kind::Fixed { column, n, .. } => out.push((column.clone(), need.times(*n))),
-            Kind::Repeated { child, n } => self.plan_field(*child, need.times(*n), out, d),
+        match m.kind_of(id) {
+            Kind::Scalar { column, .. } => out.columns.push((column.clone(), need)),
+            Kind::Fixed { column, n, .. } => out.columns.push((column.clone(), need.times(*n))),
+            Kind::Repeated { child, n } => self.plan_field(*child, need.times(*n), out, level, d),
             Kind::Text { index, chars }
             | Kind::Streamed {
                 index,
                 bytes: chars,
             } => {
-                out.push((index.clone(), need.with_previous()));
-                out.push((chars.clone(), Need::Clusters));
+                let items = self.items(&need, level, out, &|reading, r| {
+                    let first = |cluster| m.first_element(chars, cluster);
+                    reading.spans_of(index, &first, r).map(span)
+                });
+                out.columns.push((index.clone(), need.with_previous()));
+                out.columns.push((chars.clone(), items));
             }
             Kind::Collection { index, children } => {
-                out.push((index.clone(), need.with_previous()));
+                let items = self.items(&need, level, out, &|reading, r| {
+                    reading.spans(index, children, r).map(span)
+                });
+                out.columns.push((index.clone(), need.with_previous()));
                 for &c in children {
-                    self.plan_field(c, Need::Clusters, out, d);
+                    self.plan_field(c, items.clone(), out, level + 1, d);
                 }
             }
             Kind::Record { children } => {
                 for &c in children {
-                    self.plan_field(c, need.clone(), out, d);
+                    self.plan_field(c, need.clone(), out, level, d);
                 }
             }
             Kind::Variant {
                 switch,
                 alternatives,
             } => {
-                out.push((switch.clone(), need));
-                for &a in alternatives {
-                    self.plan_field(a, Need::Clusters, out, d);
+                for (i, &a) in alternatives.iter().enumerate() {
+                    let items = self.items(&need, level, out, &|reading, r| {
+                        let picks = reading.picks(switch, alternatives, r)?;
+                        Ok(picked_of(&picks, i))
+                    });
+                    self.plan_field(a, items, out, level + 1, d);
                 }
+                out.columns.push((switch.clone(), need));
             }
-            Kind::Cardinality { index, .. } => out.push((index.clone(), need.with_previous())),
-            Kind::Transparent { child } => self.plan_field(*child, need, out, d),
+            Kind::Cardinality { index, .. } => {
+                out.columns.push((index.clone(), need.with_previous()));
+            }
+            Kind::Transparent { child } => self.plan_field(*child, need, out, level, d),
             Kind::Unsupported(_) => {}
         }
     }
@@ -1446,10 +1647,8 @@ impl Reading<'_> {
 
     /// A page that was kept, decoded.
     fn kept_page(&self, column: u32, page: &format::Page) -> Option<Arc<Decoded>> {
-        let kept = self.kept.as_ref()?.lock();
-        let kept = kept.unwrap_or_else(PoisonError::into_inner);
-        let (kept, data) = kept.get(&column)?;
-        (kept == page).then(|| Arc::clone(data))
+        let kept = self.kept.as_ref()?;
+        decoded(&kept.before, column, page).or_else(|| decoded(&kept.last(), column, page))
     }
 
     /// Fetches and decodes the pages of a column that hold `range`.
@@ -1553,8 +1752,7 @@ impl Reading<'_> {
             });
         }
         if let (Some(kept), Some((col, page, data))) = (&self.kept, last) {
-            let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.insert(col, (page, data));
+            kept.last().insert(col, (page, data));
         }
         Ok(out)
     }

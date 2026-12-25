@@ -450,6 +450,42 @@ aborted: by `FileWriter::abort`, or by a `finish` that fails (a new file is then
 such as one that sends whole files, is refused when the update opens, before
 anything is written.
 
+## One request a batch
+
+Each request to a server costs a round trip, so read the columns you need together,
+not one after another. A batch (`reader`, `rows`, `par_batches`, `par_rows`) and
+`read_columns` fetch the bytes of all their columns with one call to the source, before
+they decode any:
+
+```rust
+use rhizoid_io::io::Counted;
+use rhizoid_io::{File, ReadOptions};
+
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
+let source = Counted::new(std::fs::read(path)?);
+let stats = source.stats_handle();
+let tree = File::from_source(source, ReadOptions::new())?.tree("events")?;
+
+let before = stats().calls;
+let (x, y) = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..)?;
+assert_eq!(stats().calls - before, 1);
+# assert_eq!(x.len(), y.len());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+152 branches of 8,000 events of a CMS file at CERN, read over XRootD in 3 batches, took
+3 calls to the source and 0.5 s, where a call for each branch of each batch, 456 of
+them, took 3.4 s (December 2026).
+
+- The compressed bytes of a batch are in memory until it is decoded: of one batch, or
+  with `par_batches` and `par_rows`, of one for each thread. For less, read fewer
+  entries in each (`batch_size`).
+- A chain takes a request for each batch, or for each file with `read_columns`.
+- In an `RNTuple`, a batch that ends inside a cluster takes one more request for each
+  level of collections or strings in it: their offsets say which pages to fetch.
+- A single column takes a request for each branch or `RNTuple` column it is made of.
+- Branches whose baskets are in another file are fetched from it one by one.
+
 ## Coalescing
 
 A tree's baskets are interleaved, so reading two branches means many small

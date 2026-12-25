@@ -232,11 +232,13 @@ The contract: paths and cycles; a directory listed inside itself walked once; mi
 output; handles shared across threads; a `Send + Sync` check of every public type; a
 directory handle of one file refused by another.
 
-### `sources.rs`, `http_ranges.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
+### `sources.rs`, `one_request.rs`, `http_ranges.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
 
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
   changes) are retried or reported, never decoded; the over-read bound holds.
+- `one_request.rs`: several columns read together, of a tree, an RNTuple or a chain, are
+  fetched in one call to the source and are what each reads alone.
 - `http_ranges.rs`: the ranges an HTTP source asks for, sync and async: reads that end at
   the end of the file, empty ranges not requested, one range never sent as a multi-range
   request, one part answering several ranges, a connection hung up on retried.

@@ -522,7 +522,7 @@ exclude_re = [
     # A field more than MAX_DEPTH deep is Unsupported and plans nothing, and
     # every other field's sub-fields are fewer than MAX_DEPTH deep, so the
     # depth check never fires: a depth that stays at 0 plans the same pages.
-    "ntuple/mod\\.rs:\\d+:\\d+: replace \\+ with \\* in RNTuple::plan_field",
+    "ntuple/mod\\.rs:\\d+:23: replace \\+ with \\* in RNTuple::plan_field",
     # An async file opens only from a valid file, which is never empty:
     # is_empty is always false.
     "replace AsyncFile<S>::is_empty -> bool with false",

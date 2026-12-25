@@ -30,7 +30,13 @@ async fn read_column<H: SyncReadable, S: AsyncSource>(
 ) -> Result<Column> {
     let runs = selection.resolve(handle.num_entries_()).unwrap_or_default();
     let first = handle.plan(name, wanted, &runs);
+    // Whether a fetch came before the next run: before all but a first of
+    // which nothing is planned.
+    let mut fetched = !first.is_empty();
     drive(source, handle.file_len(), first, |s| {
+        if core::mem::replace(&mut fetched, true) {
+            handle.count_requests(1);
+        }
         read(&handle.with_source(s), name, selection.clone())
     })
     .await

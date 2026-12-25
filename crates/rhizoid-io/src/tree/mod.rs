@@ -234,7 +234,9 @@ struct Stats {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReadStats {
-    /// Calls to the source (`read_ranges`), one per branch read.
+    /// Calls to the source (`read_ranges`) for baskets: one for a batch of
+    /// several branches, and one for each branch when they are read alone or
+    /// from a file on a local disk (`File::open`).
     pub requests: u64,
     /// Baskets fetched and decoded.
     pub baskets: u64,
@@ -1728,6 +1730,11 @@ impl Tree {
         }
     }
 
+    /// Counts `n` calls to the source.
+    pub(crate) fn count_requests(&self, n: u64) {
+        self.inner.stats.requests.fetch_add(n, Ordering::Relaxed);
+    }
+
     /// Where each name is, found at the first look.
     fn names(&self) -> &Names {
         let top = self.inner.branches.as_slice();
@@ -2282,9 +2289,11 @@ impl Tree {
         let records = if ranges.is_empty() {
             Vec::new()
         } else {
+            if !file.is_prefetched() {
+                self.count_requests(1);
+            }
             file.source().read_ranges(&ranges)?
         };
-        self.inner.stats.requests.fetch_add(1, Ordering::Relaxed);
         Ok(records.into_iter())
     }
 

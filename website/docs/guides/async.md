@@ -87,8 +87,9 @@ assert_eq!(entries, 1001);
 # }
 ```
 
-The stream fetches a batch with **one** request for all its columns. While one
-batch is decoded, the next can be on its way.
+The stream fetches a batch with **one** request for all its columns, as the sync
+reader does of a [remote file](remote-files.md#one-request-a-batch). While one batch is
+decoded, the next can be on its way.
 
 ## Sources
 

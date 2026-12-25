@@ -21,8 +21,22 @@ Reading is by position, so there is no shared cursor and no lock. `FileOffset` i
 type of its own: the compiler tells an offset in a file from a length or a position
 in a buffer.
 
-A branch read is one `read_ranges` call with every basket it needs; the source decides
-how to serve it: in one request, several, or in parallel.
+A branch read is one `read_ranges` call with every basket it needs, and so is a batch
+of several branches, with the baskets of them all; the source decides how to serve it:
+in one request, several, or in parallel.
+
+A batch is planned from the metadata, as an async read is (below): the ranges of all
+its columns are fetched, those that overlap as one, and the columns are decoded from
+these bytes, which are held until the batch is decoded. Bytes the plan does not name are
+asked of the source as they are needed. Which pages hold the items of a collection of
+an `RNTuple`, only its offsets say, unless the batch reads the whole cluster, as it
+does by default. In a cluster read in part, the offsets are fetched first, then the
+items of all the columns, in one call for each level collections are nested. A page
+that a reader kept from the batch before is not asked for.
+
+A file opened by its path (`File::open`) is read a branch at a time: `std::fs::File`
+reads ranges one after another whatever is asked, and holding a batch's bytes made a
+read of the 26 branches of an LHCb file 12 % slower (one thread, December 2026).
 
 Adapters wrap a source and are sources themselves:
 
