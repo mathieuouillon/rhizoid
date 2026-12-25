@@ -131,7 +131,9 @@ pub(crate) fn walk(
                     None => break,
                 }
             }
-            Err(e) if e.source_failed() => return Err(e),
+            Err(e) if e.source_failed() => {
+                return Err(e.reading("a record").with_context(Context::Offset(at)));
+            }
             Err(e) => {
                 stopped = Some(e);
                 break;

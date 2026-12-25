@@ -38,8 +38,9 @@ type Fault = Option<(Range<u64>, io::ErrorKind)>;
 #[derive(Default)]
 struct State {
     fault: Fault,
-    /// How many reads failed.
+    /// How many reads failed, and where the last of them began.
     failed: usize,
+    began: u64,
 }
 
 /// Bytes in memory, some of which may not be read.
@@ -51,7 +52,10 @@ struct Flaky {
 
 impl Flaky {
     fn new(bytes: &[u8], fault: Fault) -> Self {
-        let state = State { fault, failed: 0 };
+        let state = State {
+            fault,
+            ..State::default()
+        };
         Self {
             bytes: Bytes::copy_from_slice(bytes),
             state: Arc::new(Mutex::new(state)),
@@ -59,11 +63,21 @@ impl Flaky {
     }
 
     fn set(&self, fault: Fault) {
-        *self.state.lock().expect("lock") = State { fault, failed: 0 };
+        *self.state.lock().expect("lock") = State {
+            fault,
+            ..State::default()
+        };
     }
 
     fn failed(&self) -> usize {
         self.state.lock().expect("lock").failed
+    }
+
+    /// `e` says where the read that failed began.
+    #[track_caller]
+    fn assert_placed(&self, e: &rhizoid_io::Error) {
+        let began = self.state.lock().expect("lock").began;
+        assert_eq!(e.offset().map(FileOffset::get), Some(began), "{e}");
     }
 }
 
@@ -79,6 +93,7 @@ impl ReadAt for Flaky {
             && bad.start < range.end.get()
         {
             state.failed += 1;
+            state.began = range.start.get();
             return Err(io::Error::new(kind, "the line is down"));
         }
         self.bytes.read_at(range)
@@ -148,10 +163,24 @@ fn a_source_that_fails_is_not_recovered_from() {
             let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
             let e = File::from_source(source.clone(), ReadOptions::new()).expect_err(what);
             assert_of_source(&e, io, kind);
+            source.assert_placed(&e);
+            let read = if what == "opening" {
+                "the key list"
+            } else {
+                "a record"
+            };
+            let message = format!("cannot read {read}: the line is down (at offset ");
+            assert!(e.to_string().starts_with(&message), "{e}");
             assert_eq!(source.failed(), 1, "{what}, {io:?}: nothing is read after");
         }
     }
     let (_, bytes, from) = openings().swap_remove(0);
+    let source = Flaky::new(&bytes, Some((0..1, io::ErrorKind::TimedOut)));
+    let e = File::from_source(source, ReadOptions::new()).expect_err("the header");
+    assert_eq!(
+        e.to_string(),
+        "cannot read the file header: the line is down (at offset 0x0)"
+    );
     for (io, kind) in KINDS {
         let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
         let strict = ReadOptions::new().strictness(Strictness::Strict);
@@ -207,7 +236,9 @@ fn fail_everywhere(bytes: &[u8], call: impl Fn(&File) -> Result<()>) -> usize {
             let result = call(&file);
             if source.failed() > 0 {
                 read += 1;
-                assert_of_source(&result.expect_err("a read failed"), *io, *kind);
+                let e = result.expect_err("a read failed");
+                assert_of_source(&e, *io, *kind);
+                source.assert_placed(&e);
                 assert_eq!(source.failed(), 1, "at {at}: nothing is read after");
             } else {
                 result.expect("no read failed");
@@ -231,7 +262,51 @@ fn check_returns_the_errors_of_the_source() {
     source.set(Some((free..free + 1, io::ErrorKind::UnexpectedEof)));
     let e = file.check().expect_err("the free list");
     assert_of_source(&e, io::ErrorKind::UnexpectedEof, ErrorKind::UnexpectedEof);
+    source.assert_placed(&e);
+    let message = "cannot read the free list: the line is down (at offset ";
+    assert!(e.to_string().starts_with(message), "{e}");
     assert_eq!(source.failed(), 1, "nothing is read after");
+    // The data of an object, then of the `RNTuple`'s page after it (160 kB
+    // each), past what the walk reads ahead.
+    let big = file.root().key("big", None).expect("big").offset().get();
+    for (at, message, end) in [
+        (
+            big + 100_000,
+            "the line is down (at offset ",
+            ", in key `big;1 (TH1D)`)",
+        ),
+        (
+            big + 260_000,
+            "cannot read an RNTuple blob: the line is down (at offset ",
+            ")",
+        ),
+    ] {
+        source.set(Some((at..at + 1, io::ErrorKind::TimedOut)));
+        let e = file.check().expect_err("a record");
+        assert_of_source(&e, io::ErrorKind::TimedOut, ErrorKind::Io);
+        source.assert_placed(&e);
+        let e = e.to_string();
+        assert!(e.starts_with(message) && e.ends_with(end), "{e}");
+    }
+}
+
+/// An object whose read the source refuses as `Unsupported` is not one of a
+/// class that is not known, which `references` passes over.
+#[test]
+fn references_return_the_errors_of_the_source() {
+    let bytes = sound();
+    let source = Flaky::new(&bytes, None);
+    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let at = file.root().key("n7", None).expect("n7").offset().get();
+    for (io, kind) in KINDS {
+        source.set(Some((at..at + 1, io)));
+        let e = file.references().expect_err("a read failed");
+        assert_of_source(&e, io, kind);
+        source.assert_placed(&e);
+        assert_eq!(e.object_path(), Some("n7;1"));
+    }
+    source.set(None);
+    file.references().expect("no read fails");
 }
 
 /// What is read once the file is open: the class descriptions, and the
@@ -263,7 +338,9 @@ fn updates_return_the_errors_of_the_source() {
             let opened = FileWriter::update_in(source.clone(), bytes.clone(), UpdateOptions::new());
             if source.failed() > 0 {
                 read += 1;
-                assert_of_source(&opened.expect_err("a read failed"), *io, *kind);
+                let e = opened.expect_err("a read failed");
+                assert_of_source(&e, *io, *kind);
+                source.assert_placed(&e);
             } else {
                 opened.expect("no read failed").abort().expect("abort");
             }

@@ -49,8 +49,17 @@ All notable changes, per release.
   during the recovery is an error too. Strict reading, and updates, said of
   an answer cut short (`UnexpectedEof`) that the file was damaged. The
   async API was right.
+- A read that fails while a file is opened or checked says where in the file
+  it was, and what was read: "cannot read the key list: … (at offset
+  0x1f3a0)".
 - `File::check` returns the errors of the source, as its documentation
   says: it reported them as damage of the file.
+- `File::references` returns the error of a source that refuses a read as
+  `Unsupported` (a server that ignores byte ranges): it passed over the
+  object, as one of a class it does not know.
+- `merge` returns a read that fails while it compares the attribute sets of
+  the files: if the same read then succeeded, sets that are not alike were
+  copied, not written again.
 - An update returns a read that fails while it looks for the file's gaps,
   or for the records of an `RNTuple` it removes: it went on without them,
   and did not use or free their space.

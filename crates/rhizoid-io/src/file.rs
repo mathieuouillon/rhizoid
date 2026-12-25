@@ -373,12 +373,12 @@ pub(crate) fn fetch(
     file_len: u64,
 ) -> Result<bytes::Bytes> {
     match at.checked_add(len) {
-        Some(end) if end.get() <= file_len => Ok(source.read_at(at..end)?),
+        Some(end) if end.get() <= file_len => source.read_at(at..end).map_err(Error::from),
         _ => Err(Error::unexpected_eof(format!(
             "{len} bytes at {at} are past the end of the file ({file_len} bytes)"
-        ))
-        .with_context(Context::Offset(at))),
+        ))),
     }
+    .context(Context::Offset(at))
 }
 
 /// The most directories a file remembers the keys of.
@@ -663,8 +663,9 @@ impl File {
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
         let len = source.len()?;
-        let probe =
-            source.read_at(FileOffset::new(0)..FileOffset::new(len.min(FileHeader::PROBE_LEN)))?;
+        let probe = len.min(FileHeader::PROBE_LEN);
+        let probe = fetch(&*source, FileOffset::new(0), probe, len)
+            .map_err(|e| e.reading("the file header"))?;
         let mut header = FileHeader::decode(&probe)?;
 
         // The TFile key at fBEGIN: key header, then TNamed (name, title), then
@@ -1109,6 +1110,7 @@ impl File {
                     report.records += 1;
                     let nbytes = u64::from(key.nbytes);
                     let read = fetch(&*self.source, key.seek_key, nbytes, self.inner.len);
+                    let read = read.map_err(|e| e.reading("an RNTuple blob"));
                     (key.seek_key, read.map(|_| ()))
                 }
                 Step::Record(key) => {
@@ -1155,7 +1157,8 @@ impl File {
     fn read_free_list(&self) -> Result<Vec<FreeSegment>> {
         let h = &self.inner.header;
         let at = h.seek_free;
-        let rec = fetch(&*self.source, at, u64::from(h.nbytes_free), self.inner.len)?;
+        let rec = fetch(&*self.source, at, u64::from(h.nbytes_free), self.inner.len)
+            .map_err(|e| e.reading("the free list"))?;
         let mut r = RBuffer::new(&rec, 0).at(at);
         let key = KeyHeader::decode(&mut r)?;
         let segments = decode_free_list(&mut RBuffer::new(
@@ -1217,7 +1220,8 @@ fn read_keys(
         return Err(Error::malformed("the directory has no key list"));
     }
     let start = dir.seek_keys;
-    let rec = fetch(source, start, u64::from(dir.nbytes_keys), len)?;
+    let rec = fetch(source, start, u64::from(dir.nbytes_keys), len)
+        .map_err(|e| e.reading("the key list"))?;
     let mut r = RBuffer::new(&rec, 0).at(start);
     let key = KeyHeader::decode(&mut r)?;
     let data = rec
