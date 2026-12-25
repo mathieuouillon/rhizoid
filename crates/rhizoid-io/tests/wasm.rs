@@ -331,6 +331,23 @@ mod wasm {
         );
     }
 
+    /// Two UUIDs of one module differ even without `Math.random()`, but two
+    /// pages would make the same ones in the same millisecond. The test
+    /// counts the calls, as one module cannot see what another makes.
+    #[cfg(feature = "async")]
+    #[wasm_bindgen_test]
+    fn uuids_use_the_random_numbers_of_javascript() {
+        js_sys::eval(
+            "globalThis.randomCalls = 0;
+             const random = Math.random;
+             Math.random = () => { globalThis.randomCalls += 1; return random(); };",
+        )
+        .expect("count the calls");
+        let _ = Uuid::new_random();
+        let calls = js_sys::eval("globalThis.randomCalls").expect("the count");
+        assert_eq!(calls.as_f64(), Some(2.0), "one for each half");
+    }
+
     #[cfg(feature = "async")]
     #[wasm_bindgen_test]
     async fn batches_stream_on_wasm() {

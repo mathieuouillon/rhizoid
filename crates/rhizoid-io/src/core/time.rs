@@ -178,7 +178,8 @@ impl Uuid {
             let mut h = RandomState::new().build_hasher();
             h.write_usize(i);
             h.write_u128(now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-            // `RandomState` is not random there.
+            // `RandomState` has the same keys there each time the module is
+            // loaded: only this keeps two pages apart in one millisecond.
             #[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "async"))]
             h.write_u64(js_sys::Math::random().to_bits());
             chunk.copy_from_slice(&h.finish().to_le_bytes());
