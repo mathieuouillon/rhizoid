@@ -269,8 +269,8 @@ pub(crate) struct Refuse {
     pub(crate) at: u64,
     /// How: an error of this code, or (`None`) a redirect to this server.
     pub(crate) error: Option<i32>,
-    /// While more than 0, answers to the other `kXR_read`s are held; each
-    /// refusal takes one, and the last sends what its connection holds.
+    /// While more than 0, answers to the other `kXR_read`s are held (without TLS); each
+    /// refusal takes one, and the last sends what is held.
     pub(crate) left: usize,
 }
 
@@ -306,6 +306,9 @@ pub(crate) struct Behaviour {
     pub(crate) gsi_users: Mutex<Vec<String>>,
     /// Redirect every open to this port (with `?token=secret`).
     pub(crate) redirect_to: AtomicU16,
+    /// Redirect each open to the next of these ports, the last again and
+    /// again: a manager's choice of replicas.
+    pub(crate) replicas: Mutex<Vec<u16>>,
     /// Refuse opens without `token=secret` in the CGI.
     pub(crate) require_token: AtomicBool,
     /// Answer opens without the stat (the client then asks `kXR_stat`).
@@ -329,6 +332,8 @@ pub(crate) struct Behaviour {
     pub(crate) refuse: Mutex<Option<Refuse>>,
     /// Answers held for [`refuse`](Self::refuse), in all.
     pub(crate) held_reads: AtomicU64,
+    /// Those answers, and where they go.
+    pub(crate) held_answers: Mutex<Vec<(TcpStream, Vec<u8>)>>,
     /// Add this to the size reported for opens.
     pub(crate) size_skew: AtomicU64,
     /// Return this many bytes too few for the next N `kXR_read`s.
@@ -586,7 +591,6 @@ fn serve(
     let mut logged_in = false;
     let mut protect: Option<Protect> = None;
     let mut sigver: Option<([u8; 24], Vec<u8>)> = None;
-    let mut held_answers = Vec::new();
     #[cfg(feature = "xrootd-gsi")]
     let mut gsi_state: Option<super::gsi_server::State> = None;
     #[cfg(feature = "xrootd-gsi")]
@@ -625,22 +629,22 @@ fn serve(
             }
         }
         let is_data = matches!(request, 3013 | 3025);
-        let mut hold_answer = false;
         if request == 3013
             && let Some(refuse) = lock(&b.refuse).as_mut()
+            && be64(&params[4..12]) == refuse.at
         {
-            if be64(&params[4..12]) == refuse.at {
-                stream.write_all(&match refuse.error {
-                    Some(code) => error(sid, code, "refused"),
-                    None => redirect(sid, port),
-                })?;
-                refuse.left = refuse.left.saturating_sub(1);
-                if refuse.left == 0 {
-                    stream.write_all(&std::mem::take(&mut held_answers))?;
+            stream.write_all(&match refuse.error {
+                Some(code) => error(sid, code, "refused"),
+                None => redirect(sid, port),
+            })?;
+            refuse.left = refuse.left.saturating_sub(1);
+            if refuse.left == 0 {
+                for (mut to, answer) in std::mem::take(&mut *lock(&b.held_answers)) {
+                    // The client may be gone.
+                    let _ = to.write_all(&answer);
                 }
-                continue;
             }
-            hold_answer = refuse.left > 0;
+            continue;
         }
         if is_data {
             if take(&b.drop_next) {
@@ -848,7 +852,16 @@ fn serve(
                 } else {
                     assert_eq!(options & 0x0010, 0x0010, "kXR_open_read");
                 }
-                let to = b.redirect_to.load(Ordering::Relaxed);
+                let mut to = b.redirect_to.load(Ordering::Relaxed);
+                {
+                    let mut replicas = lock(&b.replicas);
+                    if let Some(&next) = replicas.first() {
+                        to = next;
+                        if replicas.len() > 1 {
+                            replicas.remove(0);
+                        }
+                    }
+                }
                 let there = lock(&b.written).contains_key(path) || files.contains_key(path);
                 if (new || update) && to == 0 {
                     if path.starts_with("/readonly/") {
@@ -1074,10 +1087,16 @@ fn serve(
             stream.write_all(&frame([0, 0], ATTN, &attn))?;
             continue;
         }
-        if hold_answer {
-            held_answers.extend(out);
-            b.held_reads.fetch_add(1, Ordering::Relaxed);
-            continue;
+        if request == 3013
+            && let Conn::Plain(to) = &stream
+        {
+            // Locked until it is held: the last refusal sends what is.
+            let refuse = lock(&b.refuse);
+            if refuse.is_some_and(|r| r.left > 0) {
+                lock(&b.held_answers).push((to.try_clone()?, out));
+                b.held_reads.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
         }
         stream.write_all(&out)?;
         if is_data && take(&b.hangup_after_next) {

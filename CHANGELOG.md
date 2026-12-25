@@ -40,13 +40,12 @@ All notable changes, per release.
 
 ### Fixed
 
-- An XRootD read that the server answers with an error (an I/O error, an
-  overload) no longer makes the reads beside it fail. It closed the
-  connection they share, and each lost one of its retries: 4 of 20 reads
-  failed beside a range that always does. The request is now sent again on
-  the same connection. A new one is made after a lost connection, a timeout,
-  a redirect, or an answer that the file is no longer open, and the other
-  reads then start again without it counting as a retry, up to 16 times.
+- An XRootD read that fails no longer makes the reads beside it fail. Its
+  retry closed the connection they share, and each lost one of its own
+  retries: 4 of 20 reads failed beside a range that always does. The retry
+  still takes a new connection, on which a manager may choose another
+  replica, but the other reads finish on the old one, which closes with the
+  last of them. Requests answered beside one that failed are not sent again.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

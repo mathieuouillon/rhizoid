@@ -361,11 +361,12 @@ pub(super) fn parse_error(body: &[u8]) -> ServerError {
 }
 
 impl ServerError {
-    /// Whether the same request may succeed if sent again.
+    /// Whether a new attempt (on a new connection) may succeed.
     fn transient(&self) -> bool {
         matches!(
             self.code,
-            3007 // kXR_IOError
+            3004 // kXR_FileNotOpen: the server restarted
+            | 3007 // kXR_IOError
             | 3012 // kXR_ServerError
             | 3014 // kXR_noserver
             | 3017 // kXR_Cancelled
@@ -563,11 +564,8 @@ pub(super) enum Outcome {
     Wait(Duration),
     /// `kXR_redirect`: go there and start again.
     Redirect(Url),
-    /// The request failed: worth another attempt.
+    /// Worth another attempt on a new connection.
     Retry(io::Error),
-    /// The file is no longer open on this connection: worth another
-    /// attempt on a new one.
-    NotOpen(io::Error),
     Fatal(io::Error),
 }
 
@@ -582,10 +580,7 @@ pub(super) fn classify(status: u16, body: Vec<u8>, current: &Url) -> Outcome {
         },
         ERROR => {
             let e = parse_error(&body);
-            if e.code == 3004 {
-                // kXR_FileNotOpen: the server restarted.
-                Outcome::NotOpen(e.into_io())
-            } else if e.transient() {
+            if e.transient() {
                 Outcome::Retry(e.into_io())
             } else {
                 Outcome::Fatal(e.into_io())
@@ -1105,7 +1100,6 @@ mod tests {
             classify(ERROR, b, &cur)
         };
         assert!(matches!(err(3024), Outcome::Retry(_)));
-        assert!(matches!(err(3004), Outcome::NotOpen(_)));
         // What a real xrootd answers when asked to open a directory.
         assert!(matches!(err(3016), Outcome::Fatal(e) if e.kind() == io::ErrorKind::InvalidInput));
         match err(3011) {

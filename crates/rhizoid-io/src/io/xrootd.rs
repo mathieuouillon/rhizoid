@@ -13,15 +13,13 @@
 //!   elements of at most 2 MiB each, as servers accept).
 //! - Every answer is checked against the request (lengths, offsets, file
 //!   handle); a response larger than asked closes the connection.
-//! - Transient failures are retried with exponential backoff. A request the
-//!   server answers with an error of its own (an I/O error, an overload) is
-//!   sent again on the same connection, which the other reads keep. A
-//!   connection lost, a timeout, or a file the server no longer has open
-//!   takes a new connection, from the URL first given. The reads cut off
-//!   because another one closed the connection start again without it
-//!   counting as one of their retries, up to `MAX_GIVEN_UP` times. The file
-//!   must not change while it is read: a reopened file must have the size
-//!   and modification time seen at first.
+//! - Transient failures (connection lost, timeouts, overloaded or
+//!   restarted servers) are retried on a new connection with exponential
+//!   backoff, from the URL first given: a manager may then choose another
+//!   replica. The other reads in flight finish on the old connection, which
+//!   closes with the last of them. The file must not change while it is
+//!   read: a reopened file must have the size and modification time seen at
+//!   first.
 //! - Authentication: none, `unix`, a bearer token (`ztn`), or an X.509
 //!   proxy or a user's certificate and key (`gsi`, feature `xrootd-gsi`,
 //!   see `xrootd_gsi`), which may delegate the proxy when allowed. Kerberos
@@ -56,9 +54,6 @@ use super::xrootd_sign::{Key, Requirements, Signer};
 const MAX_REQUEST: u64 = 16 << 20;
 /// The most `kXR_wait`s honoured for one request.
 pub(super) const MAX_WAITS: u32 = 10;
-/// The most times one read starts again for free because another read
-/// closed the connection; past it, each time is one of its retries.
-pub(super) const MAX_GIVEN_UP: u32 = 16;
 
 /// How an XRootD source connects, waits, retries and logs in.
 ///
@@ -211,10 +206,10 @@ impl XrootdOptions {
         Ok(self)
     }
 
-    /// Retries of a read, or of an open, after a transient failure. A read
-    /// cut off because another one closed the connection they share (after
-    /// a timeout, for one) starts again without it counting, up to 16
-    /// times. The default is 3.
+    /// Retries of a read, or of an open, after a transient failure, each on
+    /// a new connection. The other reads finish on the old one, which stays
+    /// open until then: there are at most as many connections as reads in
+    /// flight, and one more. The default is 3.
     #[must_use]
     pub fn retries(mut self, n: u32) -> Self {
         self.retries = n;
@@ -360,14 +355,8 @@ fn given_token(options: &XrootdOptions) -> Option<String> {
 /// Why an attempt failed.
 #[derive(Debug)]
 pub(super) enum Failure {
-    /// The request failed, not the connection: worth another attempt.
+    /// Worth another attempt, on a new connection.
     Retry(io::Error),
-    /// The connection is lost, or the file no longer open on it: worth
-    /// another attempt, on a new connection.
-    Lost(io::Error),
-    /// Another read closed the connection: worth another attempt, on a new
-    /// connection, and no fault of this one.
-    GivenUp(io::Error),
     /// Go there and start again.
     Redirect(Url),
     Fatal(io::Error),
@@ -400,7 +389,7 @@ struct Slot {
 #[derive(Debug, Default)]
 struct SlotState {
     body: Vec<u8>,
-    done: Option<Result<Reply, Failure>>,
+    done: Option<io::Result<Reply>>,
     #[cfg(feature = "async")]
     waker: Option<Waker>,
     /// Time the server asked for with `kXR_waitresp`.
@@ -408,7 +397,7 @@ struct SlotState {
 }
 
 impl Slot {
-    fn finish(&self, result: Result<Reply, Failure>) {
+    fn finish(&self, result: io::Result<Reply>) {
         let mut s = lock(&self.state);
         if s.done.is_none() {
             s.done = Some(result);
@@ -433,46 +422,17 @@ struct Slots {
     map: HashMap<StreamId, Arc<Slot>>,
     next: u16,
     /// Why the connection is gone.
-    broken: Option<Broken>,
-}
-
-/// Why a connection is gone.
-#[derive(Debug)]
-enum Broken {
-    /// It failed.
-    Lost(io::ErrorKind, String),
-    /// It was closed here, for one of its reads.
-    GivenUp,
-}
-
-impl Broken {
-    fn lost(e: &io::Error) -> Self {
-        Self::Lost(e.kind(), format!("XRootD connection lost: {e}"))
-    }
-
-    /// What it is to a request on the connection.
-    fn failure(&self) -> Failure {
-        match self {
-            Self::Lost(kind, why) => transport(io::Error::new(*kind, why.clone())),
-            Self::GivenUp => Failure::GivenUp(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "the XRootD connection was closed because another read on it failed or was \
-                 redirected",
-            )),
-        }
-    }
+    broken: Option<(io::ErrorKind, String)>,
 }
 
 impl Demux {
-    fn register(&self, max_body: usize) -> Result<(StreamId, Arc<Slot>), Failure> {
+    fn register(&self, max_body: usize) -> io::Result<(StreamId, Arc<Slot>)> {
         let mut s = lock(&self.slots);
-        if let Some(why) = &s.broken {
-            return Err(why.failure());
+        if let Some((kind, why)) = &s.broken {
+            return Err(io::Error::new(*kind, why.clone()));
         }
         if s.map.len() >= 0x8000 {
-            return Err(Failure::Retry(io::Error::other(
-                "too many XRootD requests in flight",
-            )));
+            return Err(io::Error::other("too many XRootD requests in flight"));
         }
         let sid = loop {
             s.next = s.next.wrapping_add(1).max(1); // 0 is the server's own
@@ -505,23 +465,21 @@ impl Demux {
         lock(&self.slots).broken.is_some()
     }
 
-    /// Fails every request in flight and every later one, with `why` or
-    /// what broke the connection before: that failure.
-    fn break_with(&self, why: Broken) -> Failure {
-        let mut guard = lock(&self.slots);
-        let s = &mut *guard;
-        let why = s.broken.get_or_insert(why);
-        let failure = why.failure();
-        let failed: Vec<(Arc<Slot>, Failure)> = s
-            .map
-            .drain()
-            .map(|(_, slot)| (slot, why.failure()))
-            .collect();
-        drop(guard);
-        for (slot, failure) in failed {
-            slot.finish(Err(failure));
+    /// Fails every request in flight and every later one.
+    fn break_with(&self, e: &io::Error) {
+        let slots: Vec<Arc<Slot>> = {
+            let mut s = lock(&self.slots);
+            if s.broken.is_none() {
+                s.broken = Some((e.kind(), format!("XRootD connection lost: {e}")));
+            }
+            s.map.drain().map(|(_, slot)| slot).collect()
+        };
+        for slot in slots {
+            slot.finish(Err(io::Error::new(
+                e.kind(),
+                format!("XRootD connection lost: {e}"),
+            )));
         }
-        failure
     }
 
     /// Reads one response from the server and hands it to its request.
@@ -633,17 +591,17 @@ impl Drop for Ticket {
     }
 }
 
-pub(super) fn timed_out(timeout: Duration) -> Failure {
-    Failure::Lost(io::Error::new(
+pub(super) fn timed_out(timeout: Duration) -> io::Error {
+    io::Error::new(
         io::ErrorKind::TimedOut,
         format!("no XRootD response within {timeout:?}"),
-    ))
+    )
 }
 
 impl Ticket {
     /// Waits for the response, blocking, at most `timeout` (plus what the
     /// server asked with `kXR_waitresp`).
-    pub(super) fn wait(&self, timeout: Duration) -> Result<Reply, Failure> {
+    pub(super) fn wait(&self, timeout: Duration) -> io::Result<Reply> {
         let start = Instant::now();
         let mut s = lock(&self.slot.state);
         loop {
@@ -666,7 +624,7 @@ impl Ticket {
 
     /// Polls for the response.
     #[cfg(feature = "async")]
-    pub(super) fn poll(&self, cx: &Context<'_>) -> Poll<Result<Reply, Failure>> {
+    pub(super) fn poll(&self, cx: &Context<'_>) -> Poll<io::Result<Reply>> {
         let mut s = lock(&self.slot.state);
         if let Some(done) = s.done.take() {
             return Poll::Ready(done);
@@ -766,7 +724,7 @@ impl Connection {
                         break e;
                     }
                 };
-                d.break_with(Broken::lost(&e));
+                d.break_with(&e);
                 let _ = socket.shutdown(Shutdown::Both);
             })?;
         Ok(Self {
@@ -794,7 +752,7 @@ impl Connection {
         &self,
         max_body: usize,
         build: impl FnOnce(StreamId) -> Vec<u8>,
-    ) -> Result<Ticket, Failure> {
+    ) -> io::Result<Ticket> {
         let (sid, slot) = self.demux.register(max_body)?;
         let ticket = Ticket {
             sid,
@@ -804,7 +762,7 @@ impl Connection {
         let bytes = build(sid);
         let mut w = lock(&self.writer);
         let signature = match w.signer.as_mut().map(|s| s.sign(&bytes)) {
-            Some(Err(e)) => return Err(transport(e)),
+            Some(Err(e)) => return Err(e),
             Some(Ok(signature)) => signature,
             None => None,
         };
@@ -816,20 +774,14 @@ impl Connection {
         if let Err(e) = written {
             w.wire.shutdown();
             drop(w);
-            return Err(self.demux.break_with(Broken::lost(&e)));
+            self.demux.break_with(&e);
+            return Err(e);
         }
         Ok(ticket)
     }
 
     pub(super) fn is_broken(&self) -> bool {
         self.demux.is_broken()
-    }
-
-    /// Closes the connection because of one of its reads: the others in
-    /// flight are told so.
-    fn give_up(&self) {
-        self.demux.break_with(Broken::GivenUp);
-        self.shutdown();
     }
 
     pub(super) fn shutdown(&self) {
@@ -860,7 +812,7 @@ fn read_frame(stream: &mut TcpStream) -> io::Result<(Header, Vec<u8>)> {
 pub(super) fn transport(e: io::Error) -> Failure {
     match e.kind() {
         io::ErrorKind::OutOfMemory | io::ErrorKind::InvalidData => Failure::Fatal(e),
-        _ => Failure::Lost(e),
+        _ => Failure::Retry(e),
     }
 }
 
@@ -993,7 +945,6 @@ pub(super) fn outcome_failure(o: Outcome) -> Failure {
         Outcome::Wait(_) => Failure::Retry(io::Error::other("the server keeps asking to wait")),
         Outcome::Redirect(url) => Failure::Redirect(url),
         Outcome::Retry(e) => Failure::Retry(e),
-        Outcome::NotOpen(e) => Failure::Lost(e),
         Outcome::Fatal(e) => Failure::Fatal(e),
     }
 }
@@ -1006,8 +957,8 @@ pub(super) fn call(
     build: impl Fn(StreamId) -> Vec<u8>,
 ) -> Result<Vec<u8>, Failure> {
     for _ in 0..=MAX_WAITS {
-        let ticket = conn.submit(MAX_CONTROL_BODY, &build)?;
-        let reply = ticket.wait(options.timeout)?;
+        let ticket = conn.submit(MAX_CONTROL_BODY, &build).map_err(transport)?;
+        let reply = ticket.wait(options.timeout).map_err(transport)?;
         match proto::classify(reply.status, reply.body, url) {
             Outcome::Done(body) => return Ok(body),
             Outcome::Wait(d) => std::thread::sleep(d),
@@ -1154,8 +1105,10 @@ fn auth(
     credentials: &[u8],
 ) -> Result<AuthAnswer, Failure> {
     for _ in 0..=MAX_WAITS {
-        let ticket = conn.submit(MAX_CONTROL_BODY, |sid| proto::auth(sid, name, credentials))?;
-        let reply = ticket.wait(options.timeout)?;
+        let ticket = conn
+            .submit(MAX_CONTROL_BODY, |sid| proto::auth(sid, name, credentials))
+            .map_err(transport)?;
+        let reply = ticket.wait(options.timeout).map_err(transport)?;
         if reply.status == proto::AUTHMORE {
             return Ok(AuthAnswer::More(reply.body));
         }
@@ -1574,28 +1527,22 @@ impl Core {
         Ok(session)
     }
 
-    /// Drops `session` (if still current), to start again from `next`.
-    pub(super) fn invalidate(&self, session: &Arc<Session>, next: Option<Url>) {
-        let current = {
-            let mut s = lock(&self.state);
-            if next.is_some() {
-                s.next = next;
-            }
-            s.session.take_if(|x| Arc::ptr_eq(x, session))
-        };
-        // Without the lock: a request being written holds the connection
-        // for up to the timeout, and the other reads need not wait for it.
-        if let Some(session) = current {
-            session.conn.give_up();
+    /// Drops `session` (if still current), to start again from `next`. The
+    /// reads in flight on it hold it, and finish: its connection closes
+    /// with the last of them.
+    fn invalidate(&self, session: &Arc<Session>, next: Option<Url>) {
+        let mut s = lock(&self.state);
+        if s.session.as_ref().is_some_and(|x| Arc::ptr_eq(x, session)) {
+            s.session = None;
+            s.next = next;
         }
     }
 
-    /// After a failed attempt on `session`: a lost connection or a redirect
-    /// starts on a new one. A request that failed alone leaves it to the
-    /// other reads.
+    /// After a failed attempt on `session`: a retry or a redirect starts
+    /// on a new connection.
     pub(super) fn after<T>(&self, session: &Arc<Session>, done: &Result<T, Failure>) {
         match done {
-            Err(Failure::Lost(_)) => self.invalidate(session, None),
+            Err(Failure::Retry(_)) => self.invalidate(session, None),
             Err(Failure::Redirect(to)) => self.invalidate(session, Some(to.clone())),
             _ => {}
         }
@@ -1689,8 +1636,7 @@ impl XrootdSource {
     fn run(&self, ops: &[Op]) -> io::Result<Vec<Vec<Bytes>>> {
         let mut results: Vec<Option<Vec<Bytes>>> = vec![None; ops.len()];
         let options = &self.core.options;
-        let (mut retries, mut redirects, mut given_up) = (0, 0, 0);
-        let mut wait = options.backoff;
+        let (mut retries, mut redirects, mut wait) = (0, 0, options.backoff);
         loop {
             let attempt = self.session().and_then(|session| {
                 let done = self.run_on(&session, ops, &mut results);
@@ -1715,8 +1661,7 @@ impl XrootdSource {
                         )));
                     }
                 }
-                Err(Failure::GivenUp(_)) if given_up < MAX_GIVEN_UP => given_up += 1,
-                Err(Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e)) => {
+                Err(Failure::Retry(e)) => {
                     if retries == options.retries {
                         return Err(self.core.exhausted(&e));
                     }
@@ -1730,10 +1675,9 @@ impl XrootdSource {
 }
 
 /// Runs read ops on the file open as `fh` on `conn`, filling the
-/// `results` not yet filled, at most `max_in_flight` at a time. After a
-/// request that failed alone, the answers of those sent with it are still
-/// taken: they are not asked again, and none is left to come on a
-/// connection that goes on.
+/// `results` not yet filled, at most `max_in_flight` at a time. When the
+/// server refuses one for now, the answers to those sent with it are still
+/// taken, not to ask them again.
 pub(super) fn run_ops(
     (conn, fh, url): (&Connection, FileHandle, &Url),
     options: &XrootdOptions,
@@ -1745,40 +1689,46 @@ pub(super) fn run_ops(
         let mut tickets = Vec::with_capacity(window.len());
         for &i in window {
             let op = &ops[i];
-            let t = conn.submit(op.max_body(), |sid| op.request(sid, fh))?;
+            let t = conn
+                .submit(op.max_body(), |sid| op.request(sid, fh))
+                .map_err(transport)?;
             tickets.push((i, t));
         }
-        let mut failed = Ok(());
+        let mut refused = Ok(());
         for (i, ticket) in tickets {
-            match answer((conn, fh, url), options, &ops[i], ticket) {
+            match answer((conn, fh, url), options, &ops[i], ticket)? {
                 Ok(parts) => results[i] = Some(parts),
-                Err(Failure::Retry(e)) => failed = Err(Failure::Retry(e)),
+                Err(Failure::Retry(e)) => refused = Err(Failure::Retry(e)),
                 Err(other) => return Err(other),
             }
         }
-        failed?;
+        refused?;
     }
     Ok(())
 }
 
-/// The bytes of `op`, sent as `ticket`, waits honoured.
+/// What the server answers to `op`, sent as `ticket`, waits honoured: its
+/// bytes, or a refusal. The outer error is that no answer came: none will
+/// to the requests sent with it either.
 fn answer(
     (conn, fh, url): (&Connection, FileHandle, &Url),
     options: &XrootdOptions,
     op: &Op,
     mut ticket: Ticket,
-) -> Result<Vec<Bytes>, Failure> {
+) -> Result<Result<Vec<Bytes>, Failure>, Failure> {
     let mut waits = 0;
     loop {
-        let reply = ticket.wait(options.timeout)?;
+        let reply = ticket.wait(options.timeout).map_err(transport)?;
         match proto::classify(reply.status, reply.body, url) {
-            Outcome::Done(body) => return op.decode(body, fh),
+            Outcome::Done(body) => return Ok(op.decode(body, fh)),
             Outcome::Wait(d) if waits < MAX_WAITS => {
                 waits += 1;
                 std::thread::sleep(d);
-                ticket = conn.submit(op.max_body(), |sid| op.request(sid, fh))?;
+                ticket = conn
+                    .submit(op.max_body(), |sid| op.request(sid, fh))
+                    .map_err(transport)?;
             }
-            other => return Err(outcome_failure(other)),
+            other => return Ok(Err(outcome_failure(other))),
         }
     }
 }
@@ -1801,7 +1751,7 @@ pub(super) fn retrying<T>(
                     u.display()
                 )));
             }
-            Err(Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e)) => {
+            Err(Failure::Retry(e)) => {
                 if n == options.retries {
                     return Err(io::Error::new(
                         e.kind(),
@@ -1854,7 +1804,7 @@ pub(crate) fn fuzz_stream(data: &[u8]) {
     }
     let mut r = data;
     while demux.pump(&mut r).is_ok() {}
-    demux.break_with(Broken::lost(&io::Error::other("end")));
+    demux.break_with(&io::Error::other("end"));
     for (_, slot) in tickets {
         let _ = lock(&slot.state).done.take();
     }
@@ -2073,60 +2023,54 @@ mod tests {
         // A broken connection fails what is in flight and what comes.
         let (_, slot_e) = demux.register(10).expect("e");
         assert!(!demux.is_broken());
-        demux.break_with(Broken::lost(&io::Error::other("gone")));
+        demux.break_with(&io::Error::other("gone"));
         assert!(demux.is_broken());
         assert!(lock(&slot_e.state).done.take().expect("done").is_err());
         assert!(demux.register(1).is_err());
-        // The first reason stays: what follows from it is not a new one.
-        let failure = demux.break_with(Broken::GivenUp);
-        assert!(matches!(failure, Failure::Lost(e) if e.to_string().ends_with("lost: gone")));
     }
 
-    /// Too many requests in flight is no fault of the connection.
+    /// A failed read replaces the session it used, not a newer one, and
+    /// where a redirect sent it is forgotten with it. The connection stays
+    /// for who still holds the session, then closes.
     #[test]
-    fn a_full_connection_is_not_a_lost_one() {
-        let demux = Demux::default();
-        for _ in 0..0x8000 {
-            demux.register(0).expect("room");
-        }
-        let failure = demux.register(0).expect_err("full");
-        assert!(
-            matches!(&failure, Failure::Retry(e) if e.to_string().contains("too many")),
-            "{failure:?}"
-        );
-        assert!(!demux.is_broken());
-    }
-
-    /// Closing a connection waits for the request being written on it; the
-    /// other reads do not wait, and are told at once.
-    #[test]
-    fn closing_a_connection_does_not_hold_the_other_reads() {
+    fn only_the_session_that_failed_is_replaced() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let stream = TcpStream::connect(addr).expect("connect");
-        let _server = listener.accept().expect("accept");
-        let url = Url::parse("root://127.0.0.1//f").expect("url");
-        let session = Arc::new(Session {
-            conn: Connection::start(stream, None).expect("start"),
-            fh: [0; 4],
-            stat: Stat {
-                size: 1,
-                flags: 0,
-                mtime: 0,
-            },
-            url: url.clone(),
-        });
-        let core = Core::new(url, "f", XrootdOptions::new(), Arc::clone(&session));
-        let ticket = session.conn.submit(1, |_| Vec::new()).expect("submit");
-        let writing = lock(&session.conn.writer);
-        std::thread::scope(|s| {
-            s.spawn(|| core.invalidate(&session, None));
-            let failure = ticket.wait(Duration::from_secs(10)).expect_err("closed");
-            assert!(matches!(failure, Failure::GivenUp(_)), "{failure:?}");
-            assert!(core.state.try_lock().is_ok(), "held while it closes");
-            assert!(core.current().is_none());
-            drop(writing);
-        });
+        let url = Url::parse("root://given//f").expect("url");
+        let other = Url::parse("root://other//f").expect("url");
+        let session = || {
+            let stream = TcpStream::connect(addr).expect("connect");
+            let (server, _) = listener.accept().expect("accept");
+            let session = Session {
+                conn: Connection::start(stream, None).expect("start"),
+                fh: [0; 4],
+                stat: Stat {
+                    size: 1,
+                    flags: 0,
+                    mtime: 0,
+                },
+                url: url.clone(),
+            };
+            (session, server)
+        };
+        let (first, mut server) = session();
+        let first = Arc::new(first);
+        let core = Core::new(url.clone(), "f", XrootdOptions::new(), Arc::clone(&first));
+        core.invalidate(&first, Some(other.clone()));
+        assert!(core.current().is_none());
+        assert_eq!(core.start(), other);
+
+        let (second, _open) = session();
+        let second = core.install(second).expect("install");
+        core.invalidate(&first, Some(other));
+        assert!(Arc::ptr_eq(&core.current().expect("current"), &second));
+        assert_eq!(core.start(), url);
+
+        first.conn.submit(1, |_| vec![7]).expect("still open");
+        drop(first);
+        let mut sent = Vec::new();
+        server.read_to_end(&mut sent).expect("closed");
+        assert_eq!(sent, [7]);
     }
 
     /// A request given up leaves the demux, unless its stream id was

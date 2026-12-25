@@ -11,7 +11,7 @@ use std::future::Future;
 use std::io;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,8 @@ use futures_timer::Delay;
 use rhizoid_source::{AsyncReadAt, BoxFuture, FileOffset};
 
 use super::xrootd::{
-    Core, Failure, MAX_GIVEN_UP, MAX_WAITS, Op, Plan, Reply, Session, Ticket, XrootdOptions,
-    check_ranges, open_session, outcome_failure, retrying, timed_out,
+    Core, Failure, MAX_WAITS, Op, Plan, Reply, Session, Ticket, XrootdOptions, check_ranges,
+    open_session, outcome_failure, retrying, timed_out, transport,
 };
 use super::xrootd_proto::{self as proto, Outcome, Url};
 
@@ -87,7 +87,7 @@ struct Shared {
 impl From<Failure> for Shared {
     fn from(f: Failure) -> Self {
         let (retry, e) = match f {
-            Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e) => (true, e),
+            Failure::Retry(e) => (true, e),
             Failure::Fatal(e) => (false, e),
             Failure::Redirect(u) => (
                 true,
@@ -127,7 +127,7 @@ async fn on_thread<T: Clone + Send + 'static>(
 
 /// Awaits a response, at most `timeout` (plus what the server asked with
 /// `kXR_waitresp`).
-async fn wait_reply(ticket: &Ticket, timeout: Duration) -> Result<Reply, Failure> {
+async fn wait_reply(ticket: &Ticket, timeout: Duration) -> io::Result<Reply> {
     let start = Instant::now();
     let mut delay = Delay::new(timeout);
     std::future::poll_fn(|cx| {
@@ -157,7 +157,9 @@ async fn wait_reply(ticket: &Ticket, timeout: Duration) -> Result<Reply, Failure
 #[derive(Debug)]
 pub struct AsyncXrootdSource {
     core: Arc<Core>,
-    connecting: Mutex<Option<Arc<Latch<Connected>>>>,
+    /// The connection attempt under way, held by who makes or awaits it:
+    /// kept here, its result would keep a replaced connection open.
+    connecting: Mutex<Weak<Latch<Connected>>>,
 }
 
 impl AsyncXrootdSource {
@@ -182,7 +184,7 @@ impl AsyncXrootdSource {
         .map_err(|s| io::Error::new(s.kind, s.message))?;
         Ok(Self {
             core: Arc::new(Core::new(start, url, options, first)),
-            connecting: Mutex::new(None),
+            connecting: Mutex::new(Weak::new()),
         })
     }
 
@@ -194,17 +196,14 @@ impl AsyncXrootdSource {
     /// The live session, or a new one (one connection attempt at a time,
     /// awaited by every read that needs it).
     async fn session(&self) -> Result<Arc<Session>, Failure> {
-        if let Some(s) = self.core.current() {
-            return Ok(s);
-        }
         let latch = {
+            // Locked first: an attempt that ended meanwhile is seen.
             let mut c = lock(&self.connecting);
-            // Connected meanwhile.
             if let Some(s) = self.core.current() {
                 return Ok(s);
             }
-            match &*c {
-                Some(l) if !l.is_set() => Arc::clone(l),
+            match c.upgrade() {
+                Some(l) if !l.is_set() => l,
                 _ => {
                     let l = Arc::new(Latch::new());
                     let (core, done) = (Arc::clone(&self.core), Arc::clone(&l));
@@ -218,7 +217,7 @@ impl AsyncXrootdSource {
                             done.set(r);
                         })
                         .map_err(Failure::Retry)?;
-                    *c = Some(Arc::clone(&l));
+                    *c = Arc::downgrade(&l);
                     l
                 }
             }
@@ -239,44 +238,46 @@ impl AsyncXrootdSource {
                 let op = &ops[i];
                 let t = session
                     .conn
-                    .submit(op.max_body(), |sid| op.request(sid, session.fh))?;
+                    .submit(op.max_body(), |sid| op.request(sid, session.fh))
+                    .map_err(transport)?;
                 tickets.push((i, t));
             }
-            // As the blocking source: the answers sent with a request that
-            // failed alone are still taken.
-            let mut failed = Ok(());
+            let mut refused = Ok(());
             for (i, ticket) in tickets {
-                match self.answer(session, &ops[i], ticket).await {
+                match self.answer(session, &ops[i], ticket).await? {
                     Ok(parts) => results[i] = Some(parts),
-                    Err(Failure::Retry(e)) => failed = Err(Failure::Retry(e)),
+                    Err(Failure::Retry(e)) => refused = Err(Failure::Retry(e)),
                     Err(other) => return Err(other),
                 }
             }
-            failed?;
+            refused?;
         }
         Ok(())
     }
 
-    /// The bytes of `op`, sent as `ticket`, waits honoured.
+    /// As `answer` of the blocking source.
     async fn answer(
         &self,
         session: &Session,
         op: &Op,
         mut ticket: Ticket,
-    ) -> Result<Vec<Bytes>, Failure> {
+    ) -> Result<Result<Vec<Bytes>, Failure>, Failure> {
         let mut waits = 0;
         loop {
-            let reply = wait_reply(&ticket, self.core.options.timeout).await?;
+            let reply = wait_reply(&ticket, self.core.options.timeout)
+                .await
+                .map_err(transport)?;
             match proto::classify(reply.status, reply.body, &session.url) {
-                Outcome::Done(body) => return op.decode(body, session.fh),
+                Outcome::Done(body) => return Ok(op.decode(body, session.fh)),
                 Outcome::Wait(d) if waits < MAX_WAITS => {
                     waits += 1;
                     Delay::new(d).await;
                     ticket = session
                         .conn
-                        .submit(op.max_body(), |sid| op.request(sid, session.fh))?;
+                        .submit(op.max_body(), |sid| op.request(sid, session.fh))
+                        .map_err(transport)?;
                 }
-                other => return Err(outcome_failure(other)),
+                other => return Ok(Err(outcome_failure(other))),
             }
         }
     }
@@ -284,8 +285,7 @@ impl AsyncXrootdSource {
     async fn run(&self, ops: &[Op]) -> io::Result<Vec<Vec<Bytes>>> {
         let mut results: Vec<Option<Vec<Bytes>>> = vec![None; ops.len()];
         let options = self.core.options.clone();
-        let (mut retries, mut redirects, mut given_up) = (0, 0, 0);
-        let mut wait = options.backoff;
+        let (mut retries, mut redirects, mut wait) = (0, 0, options.backoff);
         loop {
             let attempt = match self.session().await {
                 Ok(session) => {
@@ -313,8 +313,7 @@ impl AsyncXrootdSource {
                         )));
                     }
                 }
-                Err(Failure::GivenUp(_)) if given_up < MAX_GIVEN_UP => given_up += 1,
-                Err(Failure::Retry(e) | Failure::Lost(e) | Failure::GivenUp(e)) => {
+                Err(Failure::Retry(e)) => {
                     if retries == options.retries {
                         return Err(self.core.exhausted(&e));
                     }

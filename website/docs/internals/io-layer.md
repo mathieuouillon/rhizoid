@@ -71,14 +71,15 @@ many reads. Partial answers, redirections, waits and asynchronous answers are st
 of that demultiplexer. Parsing is in a module without I/O, which is what a fuzz target
 feeds with arbitrary bytes.
 
-A failed request and a failed connection are two things. An error the server answers to
-one request (`kXR_IOError`, `kXR_Overloaded`) is that request's: it is sent again on the
-same connection. A broken socket, a timeout and `kXR_FileNotOpen` are the connection's:
-it is closed, and the next try opens another. So is it for a redirect while reading. The
-other reads on a connection closed this way are told that they are not at fault, and
-start again without spending a retry, up to 16 times each, so every read ends. Nothing
-that writes is sent again once the file is open, except after a `kXR_wait`, which says
-that the server did not do it.
+A failed read does not disturb the others. Each retry takes a new connection from the URL
+first given, even when only one request was refused: the server may have a bad copy, and
+the manager another. The connection that failed is replaced for the reads to come, not
+closed. The reads in flight hold it and finish on it, and it closes when the last of them
+ends, so there are at most as many connections as reads in flight, and one more. Reads that
+fail on one connection share the next. A read whose requests went out together keeps the
+answers it got beside a refusal, and sends again only what was refused. Nothing that writes
+is sent again once the file is open, except after a `kXR_wait`, which says that the server
+did not do it.
 
 ### Logins
 
