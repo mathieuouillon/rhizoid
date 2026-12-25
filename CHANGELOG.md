@@ -27,6 +27,11 @@ All notable changes, per release.
   instead of 3.4 s. The compressed bytes of a batch are in memory until it
   is decoded. An `RNTuple`'s cluster read in part takes one more request
   for each level of collections. Files on a local disk are read as before.
+- The HTTP sources ask for at most 8 MiB at a time, in one request or in
+  several single ranges, so that a long read is not cut by the timeout of
+  one request (30 s by default) on a link of 280 kB/s or more. `Coalesce`
+  merges up to that size, and object stores make a request for each 8 MiB
+  of a range.
 - `ReadStats::requests` counts such a batch as the one request it is, sync
   and async: it counted one for each branch.
 - `read_columns` of a chain opens each file once, not once for each column.

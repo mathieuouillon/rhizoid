@@ -61,8 +61,8 @@
 //!
 //! # How reads are made
 //!
-//! - Each range is one `get` with a byte range; several run concurrently
-//!   (10 at a time). `object_store`'s own `get_ranges` is not used: it
+//! - Each range is one `get` with a byte range, or one for each 8 MiB of
+//!   it; several run concurrently (10 at a time). `object_store`'s own `get_ranges` is not used: it
 //!   merges ranges across 1 MiB gaps, which on ROOT's interleaved baskets
 //!   can download most of a file. Wrap the source in
 //!   [`Coalesce`](rhizoid_io::io::Coalesce) for merging within rhizoid's
@@ -89,6 +89,7 @@ use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt as _};
+use rhizoid_source::requests::Pieces;
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
@@ -242,23 +243,14 @@ impl Object {
         })
     }
 
-    fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + 'static {
-        let (store, path, e_tag, len) = (
+    /// One range, not empty, in one request.
+    fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + use<> {
+        let (store, path, e_tag) = (
             Arc::clone(&self.store),
             self.path.clone(),
             self.e_tag.clone(),
-            self.len,
         );
         async move {
-            if r.start >= r.end {
-                return Ok(Bytes::new());
-            }
-            if r.end > len {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!("{r:?} is beyond the {len} bytes of the object"),
-                ));
-            }
             let options = GetOptions {
                 range: Some(GetRange::Bounded(r.clone())),
                 if_match: e_tag,
@@ -284,14 +276,42 @@ impl Object {
     fn get_many(
         &self,
         ranges: &[Range<FileOffset>],
-    ) -> impl Future<Output = io::Result<Vec<Bytes>>> + Send + 'static {
-        let requests: Vec<_> = ranges
+    ) -> impl Future<Output = io::Result<Vec<Bytes>>> + Send + use<> {
+        let ranges: Vec<_> = ranges.iter().map(|r| r.start.get()..r.end.get()).collect();
+        let past = ranges
             .iter()
-            .map(|r| self.get(r.start.get()..r.end.get()))
+            .find(|r| r.start < r.end && r.end > self.len)
+            .map(|r| {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    format!("{r:?} is beyond the {} bytes of the object", self.len),
+                )
+            });
+        // Nothing is cut, however long, that is not in the object.
+        let pieces = Pieces::new(if past.is_none() { &ranges } else { &[] });
+        let requests: Vec<_> = pieces
+            .as_slice()
+            .iter()
+            .map(|r| self.get(r.clone()))
             .collect();
-        futures_util::stream::iter(requests)
-            .buffered(MAX_PARALLEL)
-            .try_collect()
+        async move {
+            if let Some(e) = past {
+                return Err(e);
+            }
+            let got = futures_util::stream::iter(requests)
+                .buffered(MAX_PARALLEL)
+                .try_collect()
+                .await?;
+            pieces.join(got)
+        }
+    }
+
+    fn get_one(
+        &self,
+        range: Range<FileOffset>,
+    ) -> impl Future<Output = io::Result<Bytes>> + Send + use<> {
+        let read = self.get_many(&[range]);
+        async move { Ok(read.await?.into_iter().next().unwrap_or_default()) }
     }
 }
 
@@ -354,8 +374,7 @@ impl ReadAt for ObjectStoreSource {
     }
 
     fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
-        self.runtime
-            .block_on(self.object.get(range.start.get()..range.end.get()))?
+        self.runtime.block_on(self.object.get_one(range))?
     }
 
     fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> io::Result<Vec<Bytes>> {
@@ -409,7 +428,7 @@ impl AsyncReadAt for AsyncObjectStoreSource {
     }
 
     fn read_at(&self, range: Range<FileOffset>) -> BoxFuture<'_, io::Result<Bytes>> {
-        Box::pin(self.object.get(range.start.get()..range.end.get()))
+        Box::pin(self.object.get_one(range))
     }
 
     fn read_ranges(&self, ranges: Vec<Range<FileOffset>>) -> BoxFuture<'_, io::Result<Vec<Bytes>>> {

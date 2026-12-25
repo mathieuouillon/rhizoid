@@ -37,6 +37,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[doc(hidden)]
+pub mod requests;
+
 pub use bytes::Bytes;
 pub use futures_core::future::{BoxFuture, LocalBoxFuture};
 

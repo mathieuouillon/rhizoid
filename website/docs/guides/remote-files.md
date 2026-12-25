@@ -62,6 +62,12 @@ let file = File::open_url("https://example.org/events.root", options)?;
   and answers with the whole file, the body is not read: the source falls back to
   single ranges, a few at a time. So it does when the server refuses them with
   `501`, `416` or `400` (raw.githubusercontent.com answers `501`).
+- At most 8 MiB are asked for at a time, whether in one request or in several single
+  ranges. A longer read is made of several requests, one after another, and one that
+  fails is made again alone. The timeout, 30 s by default, is for a request's whole
+  answer: a link must carry 280 kB/s for each read made at a time, so 2.2 MB/s for
+  `par_batches` on 8 threads. On a slower one, give more time
+  (`HttpPoolOptions::timeout`).
 - Every answer is checked against the request: status, `Content-Range`, total
   length, body length. A short or mislabelled body is never decoded.
 - Server errors, rate limits and broken connections are retried with exponential
@@ -478,7 +484,7 @@ assert_eq!(stats().calls - before, 1);
 them, took 3.4 s (December 2026).
 
 - The compressed bytes of a batch are in memory until it is decoded: of one batch, or
-  with `par_batches` and `par_rows`, of one for each thread. For less, read fewer
+  with `par_batches` and `par_rows`, of about as many as there are threads. For less, read fewer
   entries in each (`batch_size`).
 - A chain takes a request for each batch, or for each file with `read_columns`.
 - In an `RNTuple`, a batch that ends inside a cluster takes one more request for each
@@ -491,7 +497,8 @@ them, took 3.4 s (December 2026).
 A tree's baskets are interleaved, so reading two branches means many small
 ranges. Merging them all would download most of the file; merging none would make
 thousands of requests. `Coalesce` merges two ranges only if the gap is small
-**and** the merged request fetches at most a bounded excess:
+**and** the merged request fetches at most a bounded excess. It stops at 8 MiB, what
+an HTTP source asks for at a time:
 
 ```rust
 use rhizoid_io::io::CoalesceOptions;

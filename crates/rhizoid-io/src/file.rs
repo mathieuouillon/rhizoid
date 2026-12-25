@@ -397,7 +397,7 @@ pub struct File {
 /// What a file's source is, for how a batch asks it for bytes.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum SourceKind {
-    /// A file on a local disk, which is read a range at a time, however many
+    /// A file on a local disk ([`File::open`]), which is read a range at a time, however many
     /// are asked for at once.
     Disk,
     /// Any other, which may take a round trip for each call.
@@ -513,7 +513,9 @@ impl File {
             }
             at_path("open", path, e)
         })?;
-        let file = Self::from_disk(f, options).map_err(|e| e.with_context(Context::file(path)))?;
+        let mut file = Self::from_arc(Arc::new(f), options)
+            .map_err(|e| e.with_context(Context::file(path)))?;
+        file.kind = SourceKind::Disk;
         // Others are found next to it, from where it is now: a later
         // change of the current directory changes nothing. A path that is
         // no string is nowhere.
@@ -670,14 +672,6 @@ impl File {
     /// As [`File::open`].
     pub fn from_source(source: impl ReadAt + 'static, options: ReadOptions) -> Result<Self> {
         Self::from_arc(Arc::new(source), options)
-    }
-
-    /// Opens a file on a local disk.
-    fn from_disk(file: std::fs::File, options: ReadOptions) -> Result<Self> {
-        Ok(Self {
-            kind: SourceKind::Disk,
-            ..Self::from_arc(Arc::new(file), options)?
-        })
     }
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
@@ -852,7 +846,7 @@ impl File {
         let options = self.inner.options.clone();
         match locate(&options.other_files, here, name)? {
             Target::Local(file, path) => {
-                let file = File::from_disk(file, options)
+                let file = File::from_arc(Arc::new(file), options)
                     .map_err(|e| e.with_context(Context::file(&path)))?;
                 Ok(match path.to_str() {
                     Some(path) => file.located(path),

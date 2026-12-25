@@ -2189,7 +2189,7 @@ struct Need<'t> {
 }
 
 /// The entries in any of `runs`, sorted and disjoint.
-fn union(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
+pub(crate) fn union(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
     runs.sort_unstable_by_key(|r| r.start);
     runs.dedup_by(|next, run| {
         let meet = next.start <= run.end;

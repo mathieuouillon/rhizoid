@@ -1138,8 +1138,8 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     }
 
     /// The batches, read in parallel on the current rayon pool, in
-    /// order. Each is fetched as [`build`](Self::build) says: as many are in
-    /// memory at once as there are threads.
+    /// order. Each is fetched as [`build`](Self::build) says: about as many
+    /// are in memory at once as there are threads.
     ///
     /// # Errors
     ///

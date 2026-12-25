@@ -45,7 +45,7 @@ use crate::core::names::instead;
 use crate::file::File;
 use crate::read::{EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, sealed};
 use crate::streamer::{self, Scalar, Scalars, Value};
-use crate::tree::{PRINTED_DEPTH, write_table};
+use crate::tree::{PRINTED_DEPTH, union, write_table};
 use rhizoid_source::ReadAt;
 
 use format::{COLLECTION, Cluster, ColumnRecord, FieldRecord, LEAF, RECORD, STREAMER, VARIANT};
@@ -315,6 +315,15 @@ impl Model {
     fn first_in_cluster(&self, f: u32, cluster: usize) -> Option<u64> {
         let (column, per) = self.principal_per_element(f, 0)?;
         Some(self.first_element(column, cluster)? / per)
+    }
+
+    /// The first item in a cluster of a collection whose items are
+    /// `children`: that of the first of them that has columns.
+    fn first_of(&self, children: &[u32], cluster: usize) -> Option<u64> {
+        let mut with_columns = children
+            .iter()
+            .filter(|&&c| self.principal_per_element(c, 0).is_some());
+        self.first_in_cluster(*with_columns.next()?, cluster)
     }
 
     /// Whether a field lies more than [`MAX_DEPTH`] fields deep.
@@ -640,20 +649,19 @@ struct Needs {
     reached: bool,
 }
 
-/// Where the items of some elements are, as their offsets say.
-type Place<'a> = dyn Fn(&Reading<'_>, &Range<u64>) -> Result<Range<u64>> + 'a;
+/// Where the items of each of some ranges of elements are, as their offsets
+/// say.
+type Place<'a> = dyn Fn(&Reading<'_>, &[Range<u64>]) -> Result<Vec<Range<u64>>> + 'a;
 
-/// The items of elements that start at `start` and end at `ends`.
-fn span((start, ends): (u64, Vec<u64>)) -> Range<u64> {
-    start..ends.last().copied().unwrap_or(start)
+/// The entries of a cluster.
+fn entries_of(c: &Cluster) -> Range<u64> {
+    c.first_entry..c.first_entry.saturating_add(c.entries)
 }
 
-/// From the first to the last element picked of an alternative.
-fn picked_of(picks: &[Option<(usize, u64)>], alternative: usize) -> Range<u64> {
-    let of = |p: &Option<(usize, u64)>| p.filter(|(a, _)| *a == alternative).map(|(_, g)| g);
-    let picked = || picks.iter().filter_map(of);
-    let end = picked().max().map_or(0, |last| last.saturating_add(1));
-    picked().min().unwrap_or(0)..end
+/// Whether `r` has anything of `ranges`, which are sorted.
+fn meets(ranges: &[Range<u64>], r: &Range<u64>) -> bool {
+    let next = ranges.get(ranges.partition_point(|other| other.end <= r.start));
+    next.is_some_and(|next| next.start < r.end)
 }
 
 impl sealed::Sealed for RNTuple {}
@@ -1078,10 +1086,7 @@ impl RNTuple {
     /// whose element ranges depend on the data.
     pub(crate) fn plan(&self, target: &Target, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         let needs = self.needs(target, runs, 0);
-        self.pages_of(&needs.columns, &|c| {
-            let end = c.first_entry.saturating_add(c.entries);
-            runs.iter().any(|r| r.start < end && r.end > c.first_entry)
-        })
+        self.pages_of(&needs.columns, &|c| meets(runs, &entries_of(c)))
     }
 
     /// The same, in steps, without the pages of the touched clusters that
@@ -1096,20 +1101,12 @@ impl RNTuple {
         step: usize,
     ) -> Option<Vec<Range<FileOffset>>> {
         let whole = |c: &Cluster| {
-            let end = c.first_entry.saturating_add(c.entries);
-            runs.iter()
-                .any(|r| r.start <= c.first_entry && r.end >= end)
+            let entries = entries_of(c);
+            let run = runs.get(runs.partition_point(|r| r.end < entries.end));
+            run.is_some_and(|r| r.start <= entries.start)
         };
-        let in_part = |r: &Range<u64>| {
-            let bounds = [r.start, r.end];
-            let inside =
-                |c: &Cluster, at: u64| at > c.first_entry && at - c.first_entry < c.entries;
-            let clusters = &self.inner.model.clusters;
-            clusters
-                .iter()
-                .any(|c| bounds.iter().any(|&at| inside(c, at)))
-        };
-        if step > 0 && !runs.iter().any(in_part) {
+        let in_part = |c: &Cluster| meets(runs, &entries_of(c)) && !whole(c);
+        if step > 0 && !self.inner.model.clusters.iter().any(in_part) {
             return None;
         }
         let needs = self.needs(target, runs, step);
@@ -1135,8 +1132,8 @@ impl RNTuple {
                 Via::Collection(c) => {
                     let mut items = Need::Clusters;
                     if let Kind::Collection { index, children } = m.kind_of(*c) {
-                        items = self.items(&need, level, &mut needs, &|reading, r| {
-                            reading.spans(index, children, r).map(span)
+                        items = self.items(&need, level, &mut needs, &|reading, ranges| {
+                            reading.items_of(index, &|c| m.first_of(children, c), ranges)
                         });
                         needs.columns.push((index.clone(), need.with_previous()));
                     }
@@ -1153,9 +1150,8 @@ impl RNTuple {
                         alternatives,
                     } = m.kind_of(*variant)
                     {
-                        items = self.items(&need, level, &mut needs, &|reading, r| {
-                            let picks = reading.picks(switch, alternatives, r)?;
-                            Ok(picked_of(&picks, *alternative))
+                        items = self.items(&need, level, &mut needs, &|reading, ranges| {
+                            reading.held_as(switch, alternatives, *alternative, ranges)
                         });
                         needs.columns.push((switch.clone(), need));
                     }
@@ -1183,7 +1179,10 @@ impl RNTuple {
             ntuple: self,
             left: Cell::new(self.file.read_budget()),
         };
-        Need::Elements(ranges.iter().filter_map(|r| of(&reading, r).ok()).collect())
+        let mut items = of(&reading, ranges).unwrap_or_default();
+        // No items are read too: of the page they would be in.
+        items.retain(|r| r.start <= r.end);
+        Need::Elements(union(items))
     }
 
     /// Where the pages are that hold the elements needed of each column, of
@@ -1212,8 +1211,7 @@ impl RNTuple {
                 };
                 for page in &cp.pages {
                     let end = start.saturating_add(page.elements);
-                    let wanted = ranges.iter().any(|r| start < r.end && end > r.start);
-                    if wanted && page.elements > 0 && !kept(col, page) {
+                    if meets(ranges, &(start..end)) && page.elements > 0 && !kept(col, page) {
                         out.push(self.page_range(page));
                     }
                     start = end;
@@ -1265,16 +1263,15 @@ impl RNTuple {
                 index,
                 bytes: chars,
             } => {
-                let items = self.items(&need, level, out, &|reading, r| {
-                    let first = |cluster| m.first_element(chars, cluster);
-                    reading.spans_of(index, &first, r).map(span)
+                let items = self.items(&need, level, out, &|reading, ranges| {
+                    reading.items_of(index, &|c| m.first_element(chars, c), ranges)
                 });
                 out.columns.push((index.clone(), need.with_previous()));
                 out.columns.push((chars.clone(), items));
             }
             Kind::Collection { index, children } => {
-                let items = self.items(&need, level, out, &|reading, r| {
-                    reading.spans(index, children, r).map(span)
+                let items = self.items(&need, level, out, &|reading, ranges| {
+                    reading.items_of(index, &|c| m.first_of(children, c), ranges)
                 });
                 out.columns.push((index.clone(), need.with_previous()));
                 for &c in children {
@@ -1291,9 +1288,8 @@ impl RNTuple {
                 alternatives,
             } => {
                 for (i, &a) in alternatives.iter().enumerate() {
-                    let items = self.items(&need, level, out, &|reading, r| {
-                        let picks = reading.picks(switch, alternatives, r)?;
-                        Ok(picked_of(&picks, i))
+                    let items = self.items(&need, level, out, &|reading, ranges| {
+                        reading.held_as(switch, alternatives, i, ranges)
                     });
                     self.plan_field(a, items, out, level + 1, d);
                 }
@@ -1653,6 +1649,15 @@ impl Reading<'_> {
 
     /// Fetches and decodes the pages of a column that hold `range`.
     fn segments(&self, alts: &[u32], range: &Range<u64>) -> Result<Vec<Segment>> {
+        self.segments_of(alts, core::slice::from_ref(range))
+    }
+
+    /// The same of several ranges, sorted: each page once.
+    fn segments_of(&self, alts: &[u32], ranges: &[Range<u64>]) -> Result<Vec<Segment>> {
+        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+            return Ok(Vec::new());
+        };
+        let range = first.start..last.end;
         let m = &self.inner.model;
         let mut plan = Vec::new();
         for (c, cl) in m.clusters.iter().enumerate() {
@@ -1665,7 +1670,7 @@ impl Reading<'_> {
             };
             for page in &cp.pages {
                 let end = start + page.elements;
-                if start < range.end && end > range.start && page.elements > 0 {
+                if meets(ranges, &(start..end)) && page.elements > 0 {
                     plan.push((c, col, start, *page));
                 }
                 start = end;
@@ -1841,11 +1846,11 @@ impl Reading<'_> {
         range: &Range<u64>,
     ) -> Result<(u64, Vec<u64>)> {
         let m = &self.inner.model;
-        if let Some(&item) = children
+        if children
             .iter()
-            .find(|&&c| m.principal_per_element(c, 0).is_some())
+            .any(|&c| m.principal_per_element(c, 0).is_some())
         {
-            return self.spans_of(index, &|cluster| m.first_in_cluster(item, cluster), range);
+            return self.spans_of(index, &|cluster| m.first_of(children, cluster), range);
         }
         // Items without columns: nothing says where a cluster's start, and
         // nothing needs it.
@@ -1895,6 +1900,73 @@ impl Reading<'_> {
         ends.resize(n, last);
         let start = if range.start == 0 { 0 } else { ends.remove(0) };
         Ok((start, ends))
+    }
+
+    /// Where the items of each of `ranges` of elements are, sorted: what
+    /// [`spans_of`](Self::spans_of) gives, from each page once, and without
+    /// its checks.
+    fn items_of(
+        &self,
+        index: &[u32],
+        first: &dyn Fn(usize) -> Option<u64>,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Range<u64>>> {
+        // With the element before each: its items end where theirs start.
+        let pages = ranges.iter().map(|r| r.start.saturating_sub(1)..r.end);
+        let pages = self.segments_of(index, &pages.collect::<Vec<_>>())?;
+        let end_of = |element: u64| {
+            let at = pages.partition_point(|page| page.start <= element);
+            let page = pages.get(at.checked_sub(1)?)?;
+            let Decoded::Values(Scalars::U64(ends)) = &*page.data else {
+                return None;
+            };
+            let at = usize::try_from(element - page.start).ok()?;
+            let end = ends.get(at).or(ends.last())?;
+            first(page.cluster).unwrap_or(0).checked_add(*end)
+        };
+        let items = |r: &Range<u64>| {
+            let before = r.start.checked_sub(1).and_then(end_of);
+            Some(before.unwrap_or(0)..end_of(r.end.checked_sub(1)?)?)
+        };
+        Ok(ranges.iter().filter_map(items).collect())
+    }
+
+    /// Of each of `ranges` of elements, sorted, where those are that hold
+    /// `alternative`, among all that do: what [`picks`](Self::picks) gives,
+    /// from each page once, and without its checks.
+    fn held_as(
+        &self,
+        switch: &[u32],
+        alternatives: &[u32],
+        alternative: usize,
+        ranges: &[Range<u64>],
+    ) -> Result<Vec<Range<u64>>> {
+        let m = &self.inner.model;
+        let pages = self.segments_of(switch, ranges)?;
+        let held = |r: &Range<u64>| {
+            let mut found: Option<Range<u64>> = None;
+            let from = pages.partition_point(|page| page.start <= r.start);
+            let pages = pages.get(from.saturating_sub(1)..).unwrap_or_default();
+            for page in pages.iter().take_while(|page| page.start < r.end) {
+                let Decoded::Switch(held) = &*page.data else {
+                    continue;
+                };
+                let field = alternatives.get(alternative)?;
+                let base = m.first_in_cluster(*field, page.cluster).unwrap_or(0);
+                let at = |g: u64| usize::try_from(g.saturating_sub(page.start)).ok();
+                let end = at(r.end)?.min(held.len());
+                for &(index, tag) in held.get(at(r.start)?..end).unwrap_or_default() {
+                    if usize::try_from(tag).ok() == alternative.checked_add(1) {
+                        let g = base.saturating_add(index);
+                        let all = found.get_or_insert(g..g);
+                        all.start = all.start.min(g);
+                        all.end = all.end.max(g.saturating_add(1));
+                    }
+                }
+            }
+            found
+        };
+        Ok(ranges.iter().filter_map(held).collect())
     }
 
     /// How many items elements `range` of a collection hold. Offsets are
@@ -3282,6 +3354,20 @@ mod tests {
 
     fn dirs_path() -> &'static str {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root")
+    }
+
+    /// A page is read for a range that has any of its elements, or an empty
+    /// one inside it; not for ranges that only touch it.
+    #[test]
+    fn pages_meet_the_ranges_they_hold_part_of() {
+        let ranges = [2..5, 5..7, 20..20, 30..40];
+        for page in [0..3, 6..8, 0..100, 10..25, 39..50, 32..33] {
+            assert!(meets(&ranges, &page), "{page:?}");
+        }
+        for page in [0..2, 7..20, 20..30, 40..50] {
+            assert!(!meets(&ranges, &page), "{page:?}");
+        }
+        assert!(!meets(&[], &(0..9)));
     }
 
     /// An `RNTuple` is empty when it has no entry.

@@ -18,8 +18,36 @@ use crate::core::error::{Context, Error, Result};
 /// The bytes fetched for one read, served to the sync decoders as a
 /// [`ReadAt`].
 pub(crate) struct Prefetched {
-    chunks: Mutex<BTreeMap<(u64, u64), Bytes>>,
+    chunks: Mutex<Chunks>,
     rest: Rest,
+}
+
+/// Bytes of a file, by where they start. None are inside others: so the
+/// later one starts, the later it ends, and only the last to start at or
+/// before a range can hold it.
+#[derive(Default)]
+struct Chunks(BTreeMap<u64, Bytes>);
+
+impl Chunks {
+    fn insert(&mut self, start: u64, bytes: Bytes) {
+        let end = start.saturating_add(bytes.len() as u64);
+        if self.find(start, end).is_some() {
+            return;
+        }
+        while let Some((&at, inside)) = self.0.range(start..).next()
+            && at.saturating_add(inside.len() as u64) <= end
+        {
+            self.0.remove(&at);
+        }
+        self.0.insert(start, bytes);
+    }
+
+    fn find(&self, start: u64, end: u64) -> Option<Bytes> {
+        let (at, bytes) = self.0.range(..=start).next_back()?;
+        let from = usize::try_from(start - at).ok()?;
+        let to = usize::try_from(end.checked_sub(*at)?).ok()?;
+        (from <= to && to <= bytes.len()).then(|| bytes.slice(from..to))
+    }
 }
 
 /// What a request for bytes not fetched gets.
@@ -90,7 +118,7 @@ impl Prefetched {
                     b.len()
                 )));
             }
-            chunks.insert((start, end), b);
+            chunks.insert(start, b);
         }
         Ok(())
     }
@@ -117,20 +145,8 @@ impl Prefetched {
     }
 
     fn find(&self, r: &Range<FileOffset>) -> Option<Bytes> {
-        let (start, end) = (r.start.get(), r.end.get());
         let chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(b) = chunks.get(&(start, end)) {
-            return Some(b.clone());
-        }
-        chunks
-            .range(..=(start, u64::MAX))
-            .rev()
-            .find(|((_, e), _)| *e >= end)
-            .and_then(|((s, _), b)| {
-                let a = usize::try_from(start - s).ok()?;
-                let z = usize::try_from(end.checked_sub(*s)?).ok()?;
-                b.get(a..z).map(|_| b.slice(a..z))
-            })
+        chunks.find(r.start.get(), r.end.get())
     }
 }
 
@@ -345,6 +361,29 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(p.take_missing(), None);
+    }
+
+    /// A range is found in any chunk that holds it, whatever smaller ones are
+    /// beside it, or were there first.
+    #[test]
+    fn a_range_is_found_in_the_chunk_that_holds_it() {
+        let chunk = |r: Range<u8>| (u64::from(r.start), r.collect::<Bytes>());
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0, 3, 2]] {
+            let all = [chunk(10..60), chunk(20..30), chunk(10..15), chunk(50..80)];
+            let mut chunks = Chunks::default();
+            for i in order {
+                let (start, bytes) = all[i].clone();
+                chunks.insert(start, bytes);
+            }
+            assert_eq!(chunks.0.len(), 2, "{order:?}");
+            let found = |a, b| chunks.find(a, b).map(|b| b.to_vec());
+            assert_eq!(found(25, 45), Some((25..45).collect()));
+            assert_eq!(found(10, 60), Some((10..60).collect()));
+            assert_eq!(found(55, 80), Some((55..80).collect()));
+            assert_eq!(found(40, 61), None);
+            assert_eq!(found(9, 12), None);
+            assert_eq!(found(80, 81), None);
+        }
     }
 
     #[test]

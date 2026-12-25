@@ -233,6 +233,92 @@ fn a_hang_up_is_retried() {
     assert_eq!(&got[..], &data[5..15]);
 }
 
+const MIB: u64 = 1 << 20;
+
+/// 30 MiB, no two of which are the same, so that a piece out of place shows.
+fn big() -> Vec<u8> {
+    (0..30 * MIB / 4)
+        .flat_map(|i| u32::try_from(i).expect("small").to_le_bytes())
+        .collect()
+}
+
+/// Reads of more than 8 MiB, with one that a request serves beside them, and
+/// what a server that takes several ranges in a request answers.
+fn big_ranges() -> ([core::ops::Range<FileOffset>; 5], [u64; 5]) {
+    let ranges = [
+        at(5 * MIB + 1, 25 * MIB + 1), // 20 MiB: 8, 8 and 4
+        at(3, 3),
+        at(MIB, 3 * MIB),       // 2 more: 6
+        at(20 * MIB, 23 * MIB), // 3 more would be 9
+        at(0, 10),
+    ];
+    (ranges, [8 * MIB, 8 * MIB, 6 * MIB, 3 * MIB + 10, 0])
+}
+
+fn check_big(data: &[u8], got: &[bytes::Bytes]) {
+    let (ranges, _) = big_ranges();
+    assert_eq!(got.len(), ranges.len());
+    for (r, got) in ranges.iter().zip(got) {
+        let of = |o: FileOffset| usize::try_from(o.get()).expect("small");
+        // Not `assert_eq`, which would print megabytes.
+        assert!(got[..] == data[of(r.start)..of(r.end)], "{r:?}");
+    }
+}
+
+fn answers(server: &Server) -> Vec<u64> {
+    std::mem::take(&mut *server.behaviour.answers.lock().expect("lock"))
+}
+
+/// No request asks for more than 8 MiB, of one range or of several: a slow
+/// link would not carry the answer within the timeout.
+#[test]
+fn long_reads_are_several_requests() {
+    let data = big();
+    let server = Server::start(vec![("f".to_owned(), data.clone())]);
+    let src = HttpSource::new(server.url("f"), pool(), fast()).expect("open");
+    let (ranges, wanted) = big_ranges();
+    check_big(&data, &src.read_ranges(&ranges).expect("read"));
+    assert_eq!(answers(&server), wanted[..4]);
+    let whole = src.read_at(at(0, 30 * MIB)).expect("read");
+    assert!(whole[..] == data[..]);
+    assert_eq!(answers(&server), [8 * MIB, 8 * MIB, 8 * MIB, 6 * MIB]);
+
+    // One that fails is made again, and that one only.
+    server.behaviour.truncate_next.store(1, Ordering::Relaxed);
+    let before = server.behaviour.requests.load(Ordering::Relaxed);
+    check_big(&data, &src.read_ranges(&ranges).expect("read"));
+    assert_eq!(answers(&server), wanted[..4]);
+    assert_eq!(
+        server.behaviour.requests.load(Ordering::Relaxed) - before,
+        5
+    );
+
+    // A file that changes between two of them is an error.
+    *server.behaviour.etag.lock().expect("lock") = "\"v2\"".to_owned();
+    let e = src.read_at(at(0, 30 * MIB)).expect_err("changed");
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+}
+
+/// A server that takes one range in each request is asked for as much, in
+/// requests made together.
+#[test]
+fn long_reads_of_single_ranges_are_several_requests() {
+    let data = big();
+    let server = Server::start(vec![("f".to_owned(), data.clone())]);
+    let refuse = &server.behaviour.refuse_multi_range;
+    refuse.store(501, Ordering::Relaxed);
+    let src = HttpSource::new(server.url("f"), pool(), fast()).expect("open");
+    check_big(&data, &src.read_ranges(&big_ranges().0).expect("read"));
+    let mut sizes = answers(&server);
+    sizes.sort_unstable();
+    let wanted = [10, 2 * MIB, 3 * MIB, 4 * MIB, 8 * MIB, 8 * MIB];
+    assert_eq!(sizes, wanted);
+    assert_eq!(
+        server.behaviour.multi_range_refused.load(Ordering::Relaxed),
+        1
+    );
+}
+
 #[cfg(feature = "async")]
 mod asynchronous {
     use rhizoid_io::io::{AsyncHttpSource, AsyncReadAt};
@@ -360,6 +446,34 @@ mod asynchronous {
             assert_eq!(server.requests() - before, 1);
             assert_eq!(&got[0][..], &data[100..110]);
             assert_eq!(&got[1][..], &data[120..130]);
+        });
+    }
+
+    /// As the blocking source: no request asks for more than 8 MiB.
+    #[test]
+    fn long_reads_are_several_requests() {
+        let data = big();
+        let server = Server::start(vec![("f".to_owned(), data.clone())]);
+        let url = server.url("f");
+        runtime().block_on(async {
+            let src = source(&url).await;
+            let (ranges, wanted) = big_ranges();
+            let got = src.read_ranges(ranges.to_vec()).await.expect("read");
+            check_big(&data, &got);
+            assert_eq!(answers(&server), wanted[..4]);
+            let whole = src.read_at(at(0, 30 * MIB)).await.expect("read");
+            assert!(whole[..] == data[..]);
+            assert_eq!(answers(&server), [8 * MIB, 8 * MIB, 8 * MIB, 6 * MIB]);
+
+            let refuse = &server.behaviour.refuse_multi_range;
+            refuse.store(501, Ordering::Relaxed);
+            let got = src.read_ranges(ranges.to_vec()).await.expect("read");
+            check_big(&data, &got);
+            let mut sizes = answers(&server);
+            sizes.sort_unstable();
+            // The first two went before a request had two ranges.
+            let wanted = [10, 2 * MIB, 3 * MIB, 4 * MIB, 8 * MIB, 8 * MIB];
+            assert_eq!(sizes, wanted);
         });
     }
 }

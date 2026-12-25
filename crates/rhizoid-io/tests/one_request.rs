@@ -289,6 +289,33 @@ fn a_part_of_a_cluster_is_a_request_for_each_level() {
     assert_eq!(n, 1);
 }
 
+/// Entries picked one by one are planned together: in as many requests as a
+/// range of them, and no page twice.
+#[test]
+fn scattered_entries_are_as_many_requests() {
+    let bytes = file("scattered");
+    let (f, stats) = counted(&bytes);
+    let ntuple = f.rntuple("n").expect("rntuple");
+    let apart = counted(&bytes).0.rntuple("n").expect("rntuple");
+    for step in [2, 7, 90] {
+        let list: Vec<u64> = (5..ENTRIES.into()).step_by(step).collect();
+        let picked = rhizoid_io::read::EntrySelection::from_entry_list(&list);
+        let reader = ntuple.reader().selection(picked.clone());
+        let mut batches = reader
+            .batch_size(BatchSize::entries(1000))
+            .build()
+            .expect("reader");
+        let before = stats().bytes;
+        let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
+        assert_eq!(n, 3, "every {step}: the entries, the hits, their ids");
+        assert!(stats().bytes - before <= bytes.len() as u64);
+        for (name, column) in batch.expect("read").columns() {
+            let wanted = apart.read(name, picked.clone()).expect("read");
+            assert_eq!(*column, wanted, "{name}, every {step}");
+        }
+    }
+}
+
 #[derive(Root, Clone, Debug, PartialEq)]
 enum Shape {
     Radius(f32),
@@ -496,7 +523,10 @@ fn a_basket_past_the_end_is_the_error_of_its_branch() {
     let wanted = t.read("label", 300..600).expect_err("past the end");
     assert_eq!(wanted.kind(), ErrorKind::UnexpectedEof);
     assert!(wanted.to_string().contains("in column `label`"), "{wanted}");
+    let before = t.read_stats().requests;
     let batches: Vec<_> = t.reader().build().expect("reader").collect();
+    // One each, and one for the basket left out of the second's.
+    assert_eq!(t.read_stats().requests - before, CLUSTERS + 1);
     let read: Vec<bool> = batches.iter().map(Result::is_ok).collect();
     assert_eq!(read, [true, false, true]);
     let e = batches[1].as_ref().expect_err("past the end");
