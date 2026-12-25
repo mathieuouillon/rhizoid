@@ -193,7 +193,7 @@ impl<'f> DirWriter<'f> {
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
         let (at, name) = self.place(name)?;
         let object = object.to_dyn();
-        with(self.file, |f| f.put_dyn(at.dir, name, &object))
+        with(self.file, |f| f.put_object(at.dir, name, &object))
     }
 
     /// Copies what `from` has under `path` into this directory, under its own
@@ -239,10 +239,19 @@ impl<'f> DirWriter<'f> {
 
     /// Removes an object from this directory: every cycle of `name`, which
     /// may be a path (`"a/b/h"`), or one (`"h;2"`). In an update, what only
-    /// it referred to becomes free space, which this update and later ones
-    /// write into: a tree's baskets, an `RNTuple`'s pages, and everything in
-    /// and under a directory. Like the rest of an update, nothing is removed until it
-    /// is committed.
+    /// it referred to becomes free space, which later updates write into: a
+    /// tree's baskets, an `RNTuple`'s pages, and everything in and under a
+    /// directory. Like the rest of an update, nothing is removed until it is
+    /// committed.
+    ///
+    /// Baskets that another tree of the file uses too stay, whatever its name
+    /// and directory (ROOT's `t.Write(); t.Write("backup")` makes two trees on
+    /// the same baskets), and so do those a branch keeps in another file. To
+    /// know which are used, finishing an update that removed a tree or an
+    /// `RNTuple` reads the description (not the data) of every tree and
+    /// `RNTuple` left in the file. If one of them cannot be read, or a
+    /// directory, no basket and no page is freed: the file keeps their bytes,
+    /// unused.
     ///
     /// The file does not get smaller: its free space is reused.
     ///

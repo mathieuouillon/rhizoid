@@ -38,8 +38,16 @@ end. After the header write it still is: `fEND` is larger, `fSeekInfo` points at
 the root directory record is the commit. Afterwards it reads as updated.
 
 A tree or an `RNTuple` that goes on from an old one lists the old one's baskets or pages
-with its own. Removing another cycle of the name in the same update frees what is left
-when those are taken away, so it must know which old key each new one continues.
+with its own, so the update keeps which old key each new one continues.
+
+What is removed names baskets and pages that other keys may name too. Before the commit,
+an update that removed some lists every byte that the keys left in the file refer to, in
+every directory: keys, key lists, baskets and pages, with those of the old keys that new
+ones continue. Only a record with none of these bytes is freed. The list is sorted, so
+this takes time close to proportional to what the file holds, and is skipped when no tree and no
+`RNTuple` was removed. A tree, an `RNTuple` or a directory that cannot be read may refer
+to anything: then no basket and no page is freed. A tree inside another object (a `TList`
+written with one key) is not looked for.
 
 The last header write lists replaced records (old key lists, old directory records,
 replaced tree cycles) as free space. It can be lost: the space leaks, and nothing else

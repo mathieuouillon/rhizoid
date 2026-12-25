@@ -1062,6 +1062,96 @@ impl File {
             .context(Context::Key(path.to_owned()))
     }
 
+    /// The record and the keys of the directory under `key` (`path` is its
+    /// path, for errors).
+    pub(crate) fn directory_at(
+        &self,
+        key: &KeyHeader,
+        path: &str,
+    ) -> Result<(DirectoryRecord, Vec<KeyHeader>)> {
+        let data = self.read_object(key, path)?;
+        let record = DirectoryRecord::decode(
+            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
+        )
+        .context(Context::Key(path.to_owned()))?;
+        // ROOT writes no key list for an empty directory.
+        if record.seek_keys.get() == 0 {
+            return Ok((record, Vec::new()));
+        }
+        let keys = read_keys(
+            &*self.source,
+            &record,
+            self.inner.len,
+            self.inner.header.end,
+            self.max_object_bytes(),
+        )
+        .context(Context::Key(path.to_owned()))?;
+        Ok((record, keys))
+    }
+
+    /// What the key `key` holds, `full` its path; see [`Directory::value`].
+    fn object_at(
+        &self,
+        key: &KeyHeader,
+        full: String,
+        decoders: bool,
+    ) -> Result<(Value, Option<Kept>)> {
+        let data = self.read_object(key, &full)?;
+        let set = self.streamer_set()?;
+        let registered = self.decoders();
+        let mut decoder = Decoder::new(&set, streamer::builtin(), self.on_mismatch())
+            .deep(self.deep())
+            .decoders(&registered)
+            .using_decoders(decoders)
+            .within(self.read_budget())
+            .pid_offset(key.pid_offset);
+        let mut r = RBuffer::new(&data, u32::from(key.key_len));
+        if !key.is_compressed()
+            && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
+        {
+            r = r.at(at);
+        }
+        let mut value = match decoder.key(&mut r, &key.class_name) {
+            Ok(value) => value,
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let error = e.with_context(Context::Key(full));
+                let mut diagnostics = decoder.into_diagnostics();
+                diagnostics.push(Diagnostic::new(
+                    DiagnosticKind::Irregular,
+                    format!(
+                        "kept an object of class {} undecoded: {error}",
+                        key.class_name
+                    ),
+                    Some(key.seek_key),
+                ));
+                let value = Value::Opaque {
+                    class: key.class_name.clone(),
+                    bytes: data,
+                };
+                return Ok((value, Some(Kept { error, diagnostics })));
+            }
+            Err(e) => return Err(e).context(Context::Key(full)),
+        };
+        self.add_diagnostics(decoder.into_diagnostics());
+        if let Value::Object(object) = &mut value {
+            object.set_source(set);
+        }
+        Ok((value, None))
+    }
+
+    /// The tree under `key`. Found by its key, not by a path, one is read
+    /// whatever its name is, and whichever of the cycles of a directory it
+    /// is in.
+    pub(crate) fn tree_at(&self, key: &KeyHeader) -> Result<Tree> {
+        match self.object_at(key, key.name.clone(), true)? {
+            (Value::Object(object), _) => Tree::from_dyn(self.clone(), key.name.clone(), &object),
+            _ => Err(Error::unsupported(format!(
+                "`{}` is a {} that is not decoded",
+                key.name, key.class_name
+            ))),
+        }
+    }
+
     /// Walks every record in the file and checks it: key headers, gap
     /// markers, and decompression of every record's data.
     ///
@@ -1322,13 +1412,7 @@ impl Directory {
         };
         let key = parent.key(name, None).filter(KeyInfo::is_directory);
         let key = key.ok_or_else(|| Error::not_found(format!("no directory `{path}`")))?;
-        let key = key.0.clone();
-        let data = parent.file.read_object(&key, path)?;
-        let record = DirectoryRecord::decode(
-            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
-        )?;
-        let keys = self.subdir(path)?.keys.to_vec();
-        Ok((record, keys))
+        parent.file.directory_at(key.0, path)
     }
 
     /// The keys of this directory, every cycle, in the order of the key list (a name's
@@ -1376,7 +1460,7 @@ impl Directory {
             let keys = if let Some(keys) = cached {
                 keys
             } else {
-                let keys = Arc::new(KeyList::new(dir.read_subdir_keys(&key, &full)?));
+                let keys = Arc::new(KeyList::new(dir.file.directory_at(&key, &full)?.1));
                 let mut dirs = dir
                     .file
                     .inner
@@ -1435,27 +1519,6 @@ impl Directory {
         Walk {
             pending: vec![Ok((self.clone(), Vec::new()))],
         }
-    }
-
-    /// Reads the keys of the subdirectory under `key` (`full` is its path).
-    fn read_subdir_keys(&self, key: &KeyHeader, full: &str) -> Result<Vec<KeyHeader>> {
-        let data = self.file.read_object(key, full)?;
-        let record = DirectoryRecord::decode(
-            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
-        )
-        .context(Context::Key(full.to_owned()))?;
-        // ROOT writes no key list for an empty directory.
-        if record.seek_keys.get() == 0 {
-            return Ok(Vec::new());
-        }
-        read_keys(
-            &*self.file.source,
-            &record,
-            self.file.inner.len,
-            self.file.inner.header.end,
-            self.file.max_object_bytes(),
-        )
-        .context(Context::Key(full.to_owned()))
     }
 
     /// Reads an object by path relative to this directory, into its typed
@@ -1552,48 +1615,7 @@ impl Directory {
                 "`{full}` is a directory: `file.root().subdir(…)` opens it"
             )));
         }
-        let file = &self.file;
-        let data = file.read_object(key, &full)?;
-        let set = file.streamer_set()?;
-        let registered = file.decoders();
-        let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
-            .deep(file.deep())
-            .decoders(&registered)
-            .using_decoders(decoders)
-            .within(file.read_budget())
-            .pid_offset(key.pid_offset);
-        let mut r = RBuffer::new(&data, u32::from(key.key_len));
-        if !key.is_compressed()
-            && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
-        {
-            r = r.at(at);
-        }
-        let mut value = match decoder.key(&mut r, &key.class_name) {
-            Ok(value) => value,
-            Err(e) if e.kind() == ErrorKind::Unsupported => {
-                let error = e.with_context(Context::Key(full));
-                let mut diagnostics = decoder.into_diagnostics();
-                diagnostics.push(Diagnostic::new(
-                    DiagnosticKind::Irregular,
-                    format!(
-                        "kept an object of class {} undecoded: {error}",
-                        key.class_name
-                    ),
-                    Some(key.seek_key),
-                ));
-                let value = Value::Opaque {
-                    class: key.class_name.clone(),
-                    bytes: data,
-                };
-                return Ok((value, Some(Kept { error, diagnostics })));
-            }
-            Err(e) => return Err(e).context(Context::Key(full)),
-        };
-        file.add_diagnostics(decoder.into_diagnostics());
-        if let Value::Object(object) = &mut value {
-            object.set_source(set);
-        }
-        Ok((value, None))
+        self.file.object_at(key, full, decoders)
     }
 
     /// Opens an `RNTuple` by path relative to this directory; see

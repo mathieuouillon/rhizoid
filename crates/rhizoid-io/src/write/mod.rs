@@ -42,6 +42,7 @@ use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::names;
 use crate::core::time::{Datime, Uuid};
 use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
+use crate::tree::Tree;
 use crate::tree::write::BASKET_SIZE;
 
 /// The basket header after the key: version, `fBufferSize`,
@@ -1024,16 +1025,11 @@ impl WritableFile {
             };
             return Err(Error::not_found(message));
         }
-        // What the removed keys refer to, less what the cycles that stay
-        // share with them (ROOT keeps a tree's last cycle as a backup, on
-        // the same baskets).
-        let mut freed = Vec::new();
+        // What the removed keys refer to. What a key that stays shares with
+        // them is taken out when the update is committed.
+        let mut refers = update::Refers::default();
         for key in &doomed {
-            freed.extend(update::records_of(self, dir, key)?);
-        }
-        for key in &kept {
-            let shared = update::records_of(self, dir, key)?;
-            freed.retain(|r| !shared.contains(r));
+            refers.add(update::records_of(self, dir, key)?);
         }
         for key in &doomed {
             self.drop_key(dir, key);
@@ -1047,7 +1043,8 @@ impl WritableFile {
             }
         }
         if let Some(u) = self.update.as_mut() {
-            u.freed.extend(freed);
+            u.freed.extend(refers.keys);
+            u.unshared.extend(refers.data);
         }
         Ok(())
     }
@@ -1678,6 +1675,24 @@ impl WritableFile {
         let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
         self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
+        Ok(())
+    }
+
+    /// Writes an object of the caller's: [`put_dyn`](Self::put_dyn), but a
+    /// tree read from the file being updated comes without its baskets, and
+    /// the update notes which it goes on using.
+    pub(crate) fn put_object(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.put_dyn(dir, name, object)?;
+        let at = self.find_key(dir, name).map(|k| k.seek_key);
+        if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
+            if object.class() == "TTree" || object.base("TTree").is_some() {
+                let tree = Tree::from_dyn(u.reader.clone(), name.to_owned(), object);
+                let baskets = tree.ok().map(|t| t.basket_records());
+                u.put_as_objects.push((at, baskets));
+            } else if object.class() == "ROOT::RNTuple" {
+                u.put_as_objects.push((at, None));
+            }
+        }
         Ok(())
     }
 

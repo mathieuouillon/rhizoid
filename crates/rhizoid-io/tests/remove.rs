@@ -207,3 +207,218 @@ fn removals_are_refused_or_undone() {
     assert!(!file.contains("x") && file.contains("y"));
     assert!(file.check().expect("check").is_ok());
 }
+
+/// Trees ROOT wrote: `t`, `backup` and `d/t` are on the same baskets, and
+/// those of `elsewhere` are in another file, at the places of `kept`'s in
+/// this one (`tests/cross/root_shared_baskets.C`).
+const SHARED: &[u8] = include_bytes!("data/root_shared_baskets.root");
+
+/// Updates the file at `path`, then writes over all its free space.
+fn update_and_fill(path: &Path, change: impl FnOnce(&FileWriter) -> rhizoid_io::Result<()>) {
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+    change(&f).expect("change");
+    f.finish().expect("update");
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("fill");
+    for i in 0..200 {
+        f.put(&format!("fill/{i}"), &Named::new("fill", "in the gaps"))
+            .expect("fill");
+    }
+    f.finish().expect("fill");
+}
+
+/// The bytes of the file's gaps.
+fn gap_bytes(path: &Path) -> u64 {
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+    report.gap_bytes
+}
+
+/// How long the baskets are that `t`, `backup` and `d/t` are on.
+fn shared_bytes() -> u64 {
+    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
+    file.tree("t").expect("t").branches()[0].compressed_bytes()
+}
+
+/// The trees that stay read as ROOT wrote them.
+fn trees_are_whole(path: &Path, names: &[&str]) {
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    for name in names {
+        let (branch, step) = if *name == "kept" { ("y", 3) } else { ("x", 7) };
+        let tree = file.tree(name).expect(name);
+        let column = tree.column::<i32>(branch).expect(name);
+        let values = column.read(..1000).expect(name);
+        assert!(
+            values.iter().copied().eq((0..1000).map(|e| step * e)),
+            "{name}"
+        );
+    }
+    assert!(file.check().expect("check").is_ok());
+}
+
+/// Removing a tree frees no basket that another key's tree is on, whatever
+/// its name and its directory, and none at the places of the baskets it has
+/// in another file.
+#[test]
+fn a_removed_tree_leaves_the_baskets_of_others() {
+    let dir = Dir::new("shared");
+    let path = dir.0.join("f.root");
+    let all = ["kept", "t", "backup", "d/t"];
+    for gone in [
+        &["elsewhere"][..],
+        &["t"],
+        &["backup"],
+        &["d/t"],
+        &["d"],
+        &["t", "backup"],
+    ] {
+        std::fs::write(&path, SHARED).expect("write");
+        update_and_fill(&path, |f| gone.iter().try_for_each(|name| f.remove(name)));
+        let stays = |name: &&str| !gone.iter().any(|g| name.starts_with(g));
+        let left: Vec<&str> = all.iter().copied().filter(stays).collect();
+        trees_are_whole(&path, &left);
+    }
+}
+
+/// The places a branch gives for baskets in another file say nothing of
+/// this one: `elsewhere` keeps none of `kept`'s baskets from being freed.
+#[test]
+fn baskets_in_another_file_use_nothing_of_this_one() {
+    let dir = Dir::new("elsewhere");
+    let path = dir.0.join("f.root");
+    std::fs::write(&path, SHARED).expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("kept").expect("remove");
+    f.finish().expect("update");
+    assert!(gap_bytes(&path) > baskets);
+    trees_are_whole(&path, &["t", "backup", "d/t"]);
+}
+
+/// A tree written again in the update that removes it leaves its old
+/// baskets free.
+#[test]
+fn a_tree_written_again_frees_its_old_baskets() {
+    let dir = Dir::new("again");
+    let path = dir.0.join("f.root");
+    std::fs::write(&path, SHARED).expect("write");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("kept").expect("remove");
+    let y: Vec<i32> = (0..1000).map(|e| 3 * e).collect();
+    f.put_tree("kept", [("y", y.into())], TreeOptions::new())
+        .expect("write");
+    f.finish().expect("update");
+    assert!(gap_bytes(&path) > baskets);
+    trees_are_whole(&path, &["kept", "t", "backup", "d/t"]);
+}
+
+/// The baskets are freed with the last tree on them, in the same update or
+/// a later one.
+#[test]
+fn shared_baskets_are_freed_with_their_last_tree() {
+    let dir = Dir::new("last");
+    let path = dir.0.join("f.root");
+    let baskets = shared_bytes();
+    for at_once in [true, false] {
+        std::fs::write(&path, SHARED).expect("write");
+        for names in if at_once {
+            vec![vec!["backup", "d", "t"]]
+        } else {
+            vec![vec!["backup"], vec!["d"], vec!["t"]]
+        } {
+            assert!(gap_bytes(&path) < baskets, "not yet");
+            let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+            for name in names {
+                f.remove(name).expect("remove");
+            }
+            f.finish().expect("update");
+        }
+        assert!(gap_bytes(&path) > baskets, "{}", gap_bytes(&path));
+        trees_are_whole(&path, &["kept"]);
+    }
+}
+
+/// What the update itself wrote counts too: a tree extended by it, one put
+/// under another name, and a directory it wrote into.
+#[test]
+fn a_removed_tree_leaves_the_baskets_of_what_the_update_wrote() {
+    #[derive(Root)]
+    struct Row {
+        x: i32,
+    }
+    let dir = Dir::new("session");
+    let path = dir.0.join("f.root");
+    std::fs::write(&path, SHARED).expect("write");
+    update_and_fill(&path, |f| {
+        let how = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+        let mut t = f.tree::<Row>("d/t", how)?;
+        t.fill(&Row { x: 1 })?;
+        t.finish()?;
+        f.remove("t")?;
+        f.remove("backup")
+    });
+    trees_are_whole(&path, &["kept", "d/t"]);
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    assert_eq!(file.tree("d/t").expect("d/t").len(), 1001);
+
+    std::fs::write(&path, SHARED).expect("write");
+    let t = File::open(&path, ReadOptions::new()).and_then(|f| f.get_dyn("t"));
+    let t = t.expect("t");
+    update_and_fill(&path, |f| {
+        f.put("renamed", &t)?;
+        f.remove("t")?;
+        f.remove("backup")?;
+        f.remove("d")
+    });
+    trees_are_whole(&path, &["kept", "renamed"]);
+
+    std::fs::write(&path, SHARED).expect("write");
+    update_and_fill(&path, |f| {
+        f.put("d/n", &Named::new("n", "makes `d` move"))?;
+        f.remove("t")?;
+        f.remove("backup")
+    });
+    trees_are_whole(&path, &["kept", "d/t"]);
+}
+
+/// While a tree or a directory that stays cannot be read, no basket is
+/// freed: it may be on any. What only the removed keys had still is.
+#[test]
+fn nothing_is_freed_that_an_unreadable_tree_may_use() {
+    let dir = Dir::new("unreadable");
+    let path = dir.0.join("f.root");
+    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
+    let baskets = shared_bytes();
+    let spoiled = |name: &str| {
+        let at = file.root().key(name, None).expect(name).offset();
+        let at = usize::try_from(at.get()).expect("small");
+        let mut bytes = SHARED.to_vec();
+        // The key says its length; the data is after it, and its first bytes
+        // are the header of the compression, or the version of a directory.
+        let key_len = usize::from(u16::from_be_bytes([bytes[at + 14], bytes[at + 15]]));
+        bytes[at + key_len..at + key_len + 60].fill(0xff);
+        std::fs::write(&path, bytes).expect("write");
+    };
+    // `backup` is damaged: what `t` and `d/t` were on stays.
+    spoiled("backup");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("t").expect("remove");
+    f.remove("d").expect("remove");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    assert!(!file.contains("t") && !file.contains("d") && file.contains("backup"));
+    let free = file.check().expect("check").gap_bytes;
+    assert!(free > 0 && free < baskets, "{free}");
+    // So is `d`: what `t` and `backup` were on stays.
+    spoiled("d");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("t").expect("remove");
+    f.remove("backup").expect("remove");
+    f.finish().expect("update");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let free = file.check().expect("check").gap_bytes;
+    assert!(free > 0 && free < baskets, "{free}");
+}

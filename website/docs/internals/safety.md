@@ -242,6 +242,7 @@ Not of hostile files, but as bad, data lost without an error:
 | review | a null array counted by a member that is not 0, read as empty | 1.7.0 |
 | review | the tags of a tree entry that ROOT moved, counted from where it is, not from where it was written | 1.7.0 |
 | review | files rhizoid wrote listed a name's oldest cycle first, which ROOT then read | 1.7.0 |
+| review | removing a tree freed the baskets it shared with a tree of another name or directory, and, for a branch with baskets in another file, bytes of this file at their places | Unreleased |
 | the ROOT I/O reference (`docs/`) | an update kept only the first key of an `RNTuple` blob in several, and could write over the others; extending an `RNTuple` dropped its attribute sets | 1.7.0 |
 
 Fuzzers find faults in single structures, and seldom build a *chain* of consistent

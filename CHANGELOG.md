@@ -40,6 +40,19 @@ All notable changes, per release.
 
 ### Fixed
 
+- `remove` in an update frees no byte that something left in the file uses.
+  Later updates wrote over these, and data was lost without an error:
+  - the baskets of a tree that another key's tree is on too
+    (`t.Write(); t.Write("backup")` in ROOT, in one directory or two, or a
+    tree read with `get_dyn` and `put` under another name). Only cycles of
+    one name were compared.
+  - for a branch with its baskets in another file (`TBranch::SetFile`), the
+    bytes of this file at the places they have in that one.
+
+  To know what is used, finishing an update that removed a tree or an
+  `RNTuple` reads the description of every tree and `RNTuple` left in the
+  file. If one cannot be read, no basket and no page is freed. The time it
+  takes no longer grows with the square of the number of baskets.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

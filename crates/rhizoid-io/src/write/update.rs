@@ -23,10 +23,12 @@
 //! as before; a file updated many times stays near the size of what it
 //! holds.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rhizoid_source::{FileOffset, WriteAt};
 
+use super::compact::is_tree;
 use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
@@ -117,6 +119,9 @@ impl UpdateOptions {
     }
 }
 
+/// Where records are, and how long each is.
+type Records = Vec<(FileOffset, u32)>;
+
 /// What an update knows of the file as it was.
 pub(crate) struct UpdateState {
     /// The file as it was: every read of old content goes through it.
@@ -130,13 +135,24 @@ pub(crate) struct UpdateState {
     pub(crate) free: Vec<FreeSegment>,
     /// The old free list record.
     pub(crate) free_record: (FileOffset, u32),
-    /// Records this session makes garbage, freed once committed.
-    pub(crate) freed: Vec<(FileOffset, u32)>,
+    /// Records this session makes garbage, freed once committed: those one
+    /// key, directory or header refers to, and no longer does.
+    pub(crate) freed: Records,
+    /// The baskets and pages of what this session removes. Others may refer
+    /// to them too (`t.Write(); t.Write("backup")` in ROOT makes two trees
+    /// on the same baskets): the commit frees those that nothing left in
+    /// the file does ([`free_unshared`]).
+    pub(crate) unshared: Records,
     /// The class descriptions the file has, by name and version.
     pub(crate) old_infos: Vec<(String, i32)>,
     /// The keys of this session that go on from an old one, by where they
     /// are: what they list is also the old one's.
     pub(crate) continued: Vec<(FileOffset, KeyHeader)>,
+    /// The keys of the trees and `RNTuple`s this session wrote as objects
+    /// ([`put`](crate::DirWriter::put)), by where they are, and the baskets
+    /// they list: those of the tree they were read from, in this file or
+    /// another. None, when that is not known.
+    pub(crate) put_as_objects: Vec<(FileOffset, Option<Records>)>,
     /// Where this session wrote into space the old file listed as free:
     /// before the old end, yet not the old file's.
     pub(crate) reused: Vec<FileOffset>,
@@ -609,8 +625,10 @@ pub(crate) fn open_sink(
             header,
             free,
             freed: Vec::new(),
+            unshared: Vec::new(),
             old_infos,
             continued: Vec::new(),
+            put_as_objects: Vec::new(),
             reused: Vec::new(),
             rename: None,
             undo: None,
@@ -648,17 +666,30 @@ pub(super) fn load_dir(file: &WritableFile, parent: usize, key: &KeyHeader) -> R
     })
 }
 
-/// The records of the old file that only a key refers to, besides its own:
-/// a tree's baskets, an `RNTuple`'s blobs, and everything in and under a
+/// The records of the old file that a key refers to, besides its own.
+#[derive(Default)]
+pub(super) struct Refers {
+    /// The keys and key lists in and under a directory.
+    pub(super) keys: Records,
+    /// Baskets and blobs, which other keys may refer to as well.
+    pub(super) data: Records,
+}
+
+impl Refers {
+    pub(super) fn add(&mut self, more: Self) {
+        self.keys.extend(more.keys);
+        self.data.extend(more.data);
+    }
+}
+
+/// The records of the old file that a key refers to, besides its own: a
+/// tree's baskets, an `RNTuple`'s blobs, and everything in and under a
 /// directory. Of a key written by this session, those of the key it goes on
 /// from, if any.
-pub(super) fn records_of(
-    file: &WritableFile,
-    dir: usize,
-    key: &KeyHeader,
-) -> Result<Vec<(FileOffset, u32)>> {
+pub(super) fn records_of(file: &WritableFile, dir: usize, key: &KeyHeader) -> Result<Refers> {
+    let mut out = Refers::default();
     let Some(u) = file.update.as_ref() else {
-        return Ok(Vec::new());
+        return Ok(out);
     };
     let key = if file.is_old(key.seek_key) {
         key
@@ -666,11 +697,10 @@ pub(super) fn records_of(
         let continued = u.continued.iter().find(|(at, _)| *at == key.seek_key);
         match continued {
             Some((_, old)) => old,
-            None => return Ok(Vec::new()),
+            None => return Ok(out),
         }
     };
     let here = u.reader.root().subdir(&file.dir_path(dir))?;
-    let mut out = Vec::new();
     if key.is_directory() {
         let path = file.path(dir, &key.name);
         if (0..file.dirs.len()).any(|d| {
@@ -688,28 +718,26 @@ pub(super) fn records_of(
             let sub = sub?;
             let relative = sub.path().strip_prefix(here.path()).unwrap_or(sub.path());
             let (record, keys) = here.dir_raw(relative.trim_start_matches('/'))?;
-            out.push((record.seek_keys, record.nbytes_keys));
+            out.keys.push((record.seek_keys, record.nbytes_keys));
             for k in &keys {
-                out.push((k.seek_key, k.nbytes));
+                out.keys.push((k.seek_key, k.nbytes));
                 if !k.is_directory() {
-                    out.extend(payload(&u.reader, &sub, k)?);
+                    out.data.extend(payload(&u.reader, &sub, k)?);
                 }
             }
         }
     } else {
-        out = payload(&u.reader, &here, key)?;
+        out.data = payload(&u.reader, &here, key)?;
     }
-    out.retain(|&(at, n)| at.get() != 0 && n > 0);
+    for records in [&mut out.keys, &mut out.data] {
+        records.retain(|&(at, n)| at.get() != 0 && n > 0);
+    }
     Ok(out)
 }
 
 /// The baskets of a tree, or the blobs of an `RNTuple`, under `key` in
 /// `dir` of the file as it was.
-fn payload(
-    reader: &crate::File,
-    dir: &crate::Directory,
-    key: &KeyHeader,
-) -> Result<Vec<(FileOffset, u32)>> {
+fn payload(reader: &crate::File, dir: &crate::Directory, key: &KeyHeader) -> Result<Records> {
     let name = format!("{};{}", key.name, key.cycle.unsigned_abs());
     match key.class_name.as_str() {
         "TTree" | "TNtuple" | "TNtupleD" => Ok(dir.tree(&name)?.basket_records()),
@@ -733,15 +761,126 @@ fn payload(
                 let i = blobs.partition_point(|&(seek, _)| seek <= at);
                 if let Some(&(seek, nbytes)) = i.checked_sub(1).and_then(|i| blobs.get(i))
                     && at < seek.saturating_add(u64::from(nbytes))
-                    && !out.contains(&(FileOffset::new(seek), nbytes))
                 {
                     out.push((FileOffset::new(seek), nbytes));
                 }
             }
+            // A record holds many pages.
+            out.sort_unstable();
+            out.dedup();
             Ok(out)
         }
         _ => Ok(Vec::new()),
     }
+}
+
+/// Frees the baskets and pages of what this session removed, but for those
+/// that something in the file still uses, whichever key refers to them. If
+/// that cannot be told, because a tree, an `RNTuple` or a directory that
+/// stays cannot be read, none is freed: their space is lost, and no data is.
+///
+/// Every tree of the file is read for it, so only when there are any.
+/// `places` are the records the new header names.
+fn free_unshared(file: &mut WritableFile, places: &[(FileOffset, u32)]) -> Result<()> {
+    let Some(u) = file.update.as_mut().filter(|u| !u.unshared.is_empty()) else {
+        return Ok(());
+    };
+    let unshared = core::mem::take(&mut u.unshared);
+    let Some(u) = file.update.as_ref() else {
+        return Ok(());
+    };
+    let mut used: Vec<FreeSegment> = places.iter().map(|&(at, n)| segment(at, n)).collect();
+    // The header and the root directory record, and all this session
+    // appended: a damaged tree may name a basket there.
+    let root = file.dirs[0].record_at()?.get();
+    used.push(FreeSegment {
+        first: FileOffset::new(0),
+        last: FileOffset::new(root.saturating_add(DirectoryRecord::LEN as u64 - 1)),
+    });
+    used.push(FreeSegment {
+        first: u.old_end,
+        last: FileOffset::new(u64::MAX),
+    });
+    let Ok(more) = in_use(file, u) else {
+        return Ok(());
+    };
+    used.extend(more);
+    let used = merge(used);
+    if let Some(u) = file.update.as_mut() {
+        u.freed.extend(unshared);
+        u.freed.retain(|&(at, n)| !overlaps(&used, &segment(at, n)));
+    }
+    Ok(())
+}
+
+/// Whether a segment has a byte in one of `used`, sorted and apart.
+fn overlaps(used: &[FreeSegment], s: &FreeSegment) -> bool {
+    used.partition_point(|u| u.first <= s.last)
+        .checked_sub(1)
+        .and_then(|i| used.get(i))
+        .is_some_and(|u| u.last >= s.first)
+}
+
+/// The bytes of the old file, and of its free space this session wrote
+/// into, that the keys left in the file refer to: keys, key lists, baskets,
+/// and the first byte of each blob of an `RNTuple`, which tells its record.
+///
+/// # Errors
+///
+/// Those of reading a tree, an `RNTuple` or a directory that stays.
+fn in_use(file: &WritableFile, u: &UpdateState) -> Result<Vec<FreeSegment>> {
+    let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
+    let continued: HashMap<FileOffset, &KeyHeader> =
+        u.continued.iter().map(|(at, old)| (*at, old)).collect();
+    let put: HashMap<FileOffset, _> = (u.put_as_objects.iter())
+        .map(|(at, baskets)| (*at, baskets))
+        .collect();
+    let mut out = Vec::new();
+    // The directories entered, by where their keys are: those this session
+    // loaded are as it leaves them, the others as they were.
+    let mut entered = HashSet::new();
+    let mut left: Vec<KeyHeader> = Vec::new();
+    for dir in file.dirs.iter().filter(|d| !d.gone) {
+        entered.extend(dir.key.as_ref().map(|k| k.seek_key));
+        out.push((dir.record.seek_keys, dir.record.nbytes_keys));
+        left.extend(dir.keys.iter().cloned());
+    }
+    while let Some(key) = left.pop() {
+        out.push((key.seek_key, key.nbytes));
+        if key.is_directory() {
+            if entered.insert(key.seek_key) {
+                let (record, keys) = u.reader.directory_at(&key, &key.name)?;
+                out.push((record.seek_keys, record.nbytes_keys));
+                left.extend(keys);
+            }
+            continue;
+        }
+        if let Some(baskets) = put.get(&key.seek_key) {
+            let unknown = || Error::unsupported("a tree put as an object, not read");
+            out.extend(baskets.as_ref().ok_or_else(unknown)?);
+            continue;
+        }
+        // The rest of what this session wrote is past the old end, but for
+        // what a tree or an `RNTuple` has of the old one it goes on from.
+        let old = key.seek_key < u.old_end && !reused.contains(&key.seek_key);
+        let key = match continued.get(&key.seek_key) {
+            Some(&from) => from,
+            None if old => &key,
+            None => continue,
+        };
+        if matches!(
+            key.class_name.as_str(),
+            "ROOT::RNTuple" | "ROOT::Experimental::RNTuple"
+        ) {
+            let anchor = u.reader.read_object(key, &key.name)?;
+            let blobs = crate::ntuple::metadata(&u.reader, &anchor)?.blob_offsets(&u.reader)?;
+            out.extend(blobs.into_iter().map(|at| (FileOffset::new(at), 1)));
+        } else if is_tree(&u.reader, &key.class_name) {
+            out.extend(u.reader.tree_at(key)?.basket_records());
+        }
+    }
+    out.retain(|&(_, n)| n > 0);
+    Ok(out.into_iter().map(|(at, n)| segment(at, n)).collect())
 }
 
 /// How far a commit went: what the error of one that fails says of the
@@ -943,6 +1082,7 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     let (seek_free, nbytes_free, nfree) = file.write_free_list(&free)?;
     freed(file, old_free.0, old_free.1);
     let commit_list = (seek_free, nbytes_free);
+    free_unshared(file, &[(seek_info, nbytes_info), commit_list])?;
 
     // PREPARE 6: every byte above is durable.
     sync(file)?;
@@ -1106,6 +1246,15 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
     Ok((key.seek_key, key.nbytes))
 }
 
+/// The bytes of a record, at least one.
+fn segment(at: FileOffset, nbytes: u32) -> FreeSegment {
+    let more = u64::from(nbytes).saturating_sub(1);
+    FreeSegment {
+        first: at,
+        last: FileOffset::new(at.get().saturating_add(more)),
+    }
+}
+
 /// Free segments sorted, those that overlap or touch merged.
 fn merge(mut segments: Vec<FreeSegment>) -> Vec<FreeSegment> {
     segments.sort_by_key(|s| s.first);
@@ -1147,10 +1296,6 @@ fn release(
 ) -> Result<()> {
     let Some(u) = file.update.as_ref() else {
         return Ok(());
-    };
-    let segment = |at: FileOffset, n: u32| FreeSegment {
-        first: at,
-        last: FileOffset::new(at.get() + u64::from(n).max(1) - 1),
     };
     let mut segments: Vec<FreeSegment> = free.to_vec();
     segments.extend(u.freed.iter().map(|&(at, n)| segment(at, n)));
@@ -1880,5 +2025,157 @@ mod tests {
             !free.iter().any(|s| s.first <= seek && seek <= s.last),
             "the basket of no size at {seek} is listed as free: {free:?}"
         );
+    }
+
+    /// A segment is in use if a byte of it is.
+    #[test]
+    fn segments_overlap_by_a_byte() {
+        let used = [seg(10, 19), seg(30, 30)];
+        for inside in [
+            seg(19, 25),
+            seg(5, 10),
+            seg(12, 13),
+            seg(0, 99),
+            seg(30, 30),
+        ] {
+            assert!(overlaps(&used, &inside), "{inside:?}");
+        }
+        for outside in [seg(0, 9), seg(20, 29), seg(31, 99)] {
+            assert!(!overlaps(&used, &outside), "{outside:?}");
+        }
+        assert!(!overlaps(&[], &seg(0, 99)));
+        // The bytes of a record, one at least, and never past the last.
+        assert_eq!(segment(FileOffset::new(10), 10), seg(10, 19));
+        assert_eq!(segment(FileOffset::new(10), 0), seg(10, 10));
+        assert_eq!(
+            segment(FileOffset::new(u64::MAX), 9),
+            seg(u64::MAX, u64::MAX)
+        );
+    }
+
+    /// A tree `t`, the first record of the file, an object `d/n`, a tree
+    /// `d/kept` and an `RNTuple` `nt`; those three of a column `x`.
+    fn with_trees() -> Vec<u8> {
+        let column = || {
+            let x = (0..500).collect::<Vec<i32>>();
+            [("x", crate::prelude::Column::from(x))]
+        };
+        let sink = Shared::default();
+        let options = WriteOptions::new();
+        let w = FileWriter::create_in(sink.clone(), "trees.root", options).expect("create");
+        w.put_tree("t", column(), crate::TreeOptions::new())
+            .expect("t");
+        w.put("d/n", &Named::new("n", "in d")).expect("d/n");
+        w.put_tree("d/kept", column(), crate::TreeOptions::new())
+            .expect("d/kept");
+        w.put_rntuple("nt", column(), crate::ntuple::RNTupleOptions::new())
+            .expect("nt");
+        w.finish().expect("close");
+        // The lists of keys this update replaces are free space.
+        update(&sink.bytes(), UpdateOptions::default(), |w| {
+            w.put("d/more", &Named::new("more", "in d"))
+        })
+        .expect("update")
+    }
+
+    /// Whatever a damaged tree says its baskets are, none is freed that is a
+    /// record in use: a key, a list of keys, a basket or a page, of the file
+    /// as it was or written since, nor the start of the file.
+    #[test]
+    fn records_in_use_are_never_freed() {
+        let bytes = with_trees();
+        let file = open(bytes.clone());
+        let baskets = file.tree("t").expect("t").basket_records();
+        let (root, old_end) = (file.header().begin(), file.header().end);
+        let mut records = Vec::new();
+        walk(file.source(), root, old_end, &[], &mut |s| {
+            if let Step::Record(k) = s {
+                records.push((k.seek_key, k.nbytes));
+            }
+        });
+        assert!(records.len() > 10, "{records:?}");
+        assert_eq!(records[1], baskets[0], "right after the root directory");
+        // The start, up to that basket, and what was appended.
+        records.extend([
+            (FileOffset::new(0), 4),
+            (FileOffset::new(baskets[0].0.get() - 1), 1),
+            (FileOffset::new(old_end.get() + 9), 4),
+        ]);
+        let sink = Box::new(Shared::with(&bytes));
+        let reader = reader(bytes.clone(), false).expect("reader");
+        let mut w = open_sink(reader, sink, UpdateOptions::default(), false).expect("open");
+        let key = w.find_key(0, "t").expect("t").clone();
+        w.drop_key(0, &key);
+        // A small object goes into free space, before the old end.
+        w.put_dyn(0, "o", &streamer::ToDyn::to_dyn(&Named::new("o", "")))
+            .expect("put");
+        let u = w.update.as_ref().expect("an update");
+        assert_eq!(u.reused.len(), 1, "it is in free space");
+        records.push((u.reused[0], 4));
+        let header = &u.header;
+        let places = [
+            (header.seek_info, header.nbytes_info),
+            (header.seek_free, header.nbytes_free),
+        ];
+        for record in records {
+            let u = w.update.as_mut().expect("an update");
+            u.freed.clear();
+            u.unshared = vec![record];
+            free_unshared(&mut w, &places).expect("free");
+            let u = w.update.as_ref().expect("an update");
+            assert_eq!(u.unshared.len(), 0);
+            let expected = baskets.contains(&record) || record.0 == key.seek_key;
+            assert_eq!(!u.freed.is_empty(), expected, "{record:?}");
+        }
+    }
+
+    /// Two anchors on the same pages: the pages stay while one does.
+    #[test]
+    fn pages_are_freed_with_the_last_anchor_on_them() {
+        let bytes = with_trees();
+        let anchor = open(bytes.clone()).root().read_raw("nt").expect("anchor");
+        let sink = Shared::with(&bytes);
+        let source = reader(bytes, false).expect("reader");
+        let mut w = open_sink(
+            source,
+            Box::new(sink.clone()),
+            UpdateOptions::default(),
+            false,
+        )
+        .expect("open");
+        w.put_anchor(0, "twin", &anchor).expect("anchor");
+        commit(w).expect("commit");
+        let gaps = |bytes: &[u8]| open(bytes.to_vec()).check().expect("check").gap_bytes;
+        let two = sink.bytes();
+        let one = update(&two, UpdateOptions::default(), |w| w.remove("nt")).expect("remove");
+        let filled = update(&one, UpdateOptions::default(), |w| {
+            (0..50).try_for_each(|i| w.put(&format!("f{i}"), &Named::new("f", "")))
+        })
+        .expect("fill");
+        let twin = open(filled).rntuple("twin").expect("twin");
+        let x = twin.column::<i32>("x").expect("x").read(..).expect("read");
+        assert!(x.iter().copied().eq(0..500));
+        let none = update(&one, UpdateOptions::default(), |w| w.remove("twin")).expect("remove");
+        assert!(
+            gaps(&none) > gaps(&one) + 500,
+            "{} {}",
+            gaps(&none),
+            gaps(&one)
+        );
+        // An anchor written as an object says nothing of its pages: they are
+        // not freed.
+        let object = streamer::DynObject::new("ROOT::RNTuple");
+        let mut w = open_sink(
+            reader(one.clone(), false).expect("reader"),
+            Box::new(Shared::with(&one)),
+            UpdateOptions::default(),
+            false,
+        )
+        .expect("open");
+        w.put_object(0, "object", &object).expect("put");
+        w.remove(0, "twin").expect("remove");
+        free_unshared(&mut w, &[]).expect("free");
+        let freed = &w.update.as_ref().expect("an update").freed;
+        assert_eq!(freed.len(), 1, "the key of `twin`, and no page: {freed:?}");
     }
 }

@@ -1502,14 +1502,17 @@ impl Tree {
     }
 
     /// Where the baskets of every branch are that have a record of their
-    /// own, and how long each record is.
+    /// own in the tree's file, and how long each record is. The places of
+    /// those a branch keeps in another file are places in that file.
     pub(crate) fn basket_records(&self) -> Vec<(FileOffset, u32)> {
         fn gather(branches: &[Branch], out: &mut Vec<(FileOffset, u32)>) {
             for b in branches {
-                out.extend(b.baskets.iter().filter_map(|k| match k.loc {
-                    Loc::Disk { seek, bytes } => Some((seek, bytes)),
-                    Loc::Embedded(_) => None,
-                }));
+                if b.file_name.is_none() {
+                    out.extend(b.baskets.iter().filter_map(|k| match k.loc {
+                        Loc::Disk { seek, bytes } => Some((seek, bytes)),
+                        Loc::Embedded(_) => None,
+                    }));
+                }
                 gather(&b.branches, out);
             }
         }

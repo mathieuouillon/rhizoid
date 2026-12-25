@@ -342,10 +342,15 @@ assert!(file.contains("runs") && !file.contains("runs/r1"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Like the rest of an update, nothing is removed until it is committed. A cycle of a
-tree that shares its baskets with one that stays (ROOT keeps the last as a backup)
-frees only what is its own, also if the one that stays was extended, or given branches,
-by the same update. A directory this update has written to cannot be removed by it. One
+Like the rest of an update, nothing is removed until it is committed. A tree that shares
+its baskets with one that stays frees only what is its own: a cycle ROOT kept as a
+backup, or a copy under another name or in another directory
+(`t.Write(); t.Write("backup")`), also if the one that stays was extended, or given
+branches, by the same update. The baskets a branch keeps in another file are left alone.
+To know what is shared, finishing an update that removed a tree or an `RNTuple` reads the
+description of every tree and `RNTuple` left in the file, not their data. If one of them,
+or a directory, cannot be read, no basket and no page is freed: they stay in the file,
+unused. A directory this update has written to cannot be removed by it. One
 that it removed is made again by a path into it; a `DirWriter` of it from before is
 refused.
 
