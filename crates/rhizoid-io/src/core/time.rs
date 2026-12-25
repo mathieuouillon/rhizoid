@@ -63,8 +63,44 @@ impl Datime {
     }
 
     /// The current time, in UTC.
+    ///
+    /// On `wasm32-unknown-unknown`, it is JavaScript's (`Date.now()`) with
+    /// the `async` feature. Without it, there is no clock there, and this is
+    /// [`REPRODUCIBLE`](Self::REPRODUCIBLE).
     pub fn now() -> Self {
-        Self::from(SystemTime::now())
+        system_time().map_or(Self::REPRODUCIBLE, Self::from)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm::system_time;
+
+/// The system's clock.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "`wasm32-unknown-unknown` can have no clock"
+)]
+fn system_time() -> Option<SystemTime> {
+    Some(SystemTime::now())
+}
+
+/// The clock of `wasm32-unknown-unknown`, where `SystemTime::now` panics.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod wasm {
+    use std::time::SystemTime;
+
+    /// JavaScript's.
+    #[cfg(feature = "async")]
+    pub(super) fn system_time() -> Option<SystemTime> {
+        let since_1970 = std::time::Duration::try_from_secs_f64(js_sys::Date::now() / 1000.0);
+        SystemTime::UNIX_EPOCH.checked_add(since_1970.ok()?)
+    }
+
+    /// None: only the `async` feature makes the module depend on JavaScript.
+    #[cfg(not(feature = "async"))]
+    pub(super) fn system_time() -> Option<SystemTime> {
+        None
     }
 }
 
@@ -129,16 +165,22 @@ impl Uuid {
     };
 
     /// A new random UUID (version 4 layout). Not cryptographic.
+    ///
+    /// On `wasm32-unknown-unknown`, it is made from JavaScript's clock and
+    /// `Math.random()` with the `async` feature. Without it, there is
+    /// nothing random there, and this is [`NIL`](Self::NIL).
     pub fn new_random() -> Self {
+        let Some(now) = system_time() else {
+            return Self::NIL;
+        };
         let mut bytes = [0u8; 16];
         for (i, chunk) in bytes.chunks_mut(8).enumerate() {
             let mut h = RandomState::new().build_hasher();
             h.write_usize(i);
-            h.write_u128(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_nanos()),
-            );
+            h.write_u128(now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            // `RandomState` is not random there.
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "async"))]
+            h.write_u64(js_sys::Math::random().to_bits());
             chunk.copy_from_slice(&h.finish().to_le_bytes());
         }
         if let Some(b) = bytes.get_mut(6) {

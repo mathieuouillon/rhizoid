@@ -1,5 +1,6 @@
 //! WASM (`wasm32-unknown-unknown`): the fixtures decode to exactly what they
-//! decode to natively, through the sync API and through `LocalAsyncFile`.
+//! decode to natively, through the sync API and through `LocalAsyncFile`
+//! (feature `async`); and files are written there, with the default options.
 //!
 //! Natively, this file checks the digests recorded in
 //! `tests/data/fingerprints.txt` (`RHIZOID_BLESS=1` rewrites them). On
@@ -7,9 +8,12 @@
 //! digests; with the `http` feature, also of a fixture read over HTTP
 //! through `fetch`.
 
-#![cfg(feature = "async")]
-
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::io::MemorySink;
+use rhizoid_io::objects::{Axis, Hist1};
+use rhizoid_io::{
+    Datime, File, FileWriter, RNTupleOptions, ReadOptions, TreeOptions, UpdateOptions, Uuid,
+    WriteOptions,
+};
 
 const FIXTURES: [(&str, &[u8]); 4] = [
     (
@@ -66,6 +70,62 @@ fn lists_nest_as_deep_as_the_target_reads() {
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::LimitExceeded, "{e}");
     } else {
         assert_eq!(lists_deep(&deeper.expect("65 deep")), 65);
+    }
+}
+
+/// A file with a histogram, a tree in a directory and an `RNTuple`, written
+/// with the default options, and an update of it, read back. Their dates and
+/// UUIDs are true ones, except on `wasm32-unknown-unknown` without `async`,
+/// which has no clock: there they are those of `reproducible`.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn files_are_written_with_the_default_options() {
+    let write = || {
+        let sink = MemorySink::new();
+        let f = FileWriter::create_in(sink.clone(), "w.root", WriteOptions::new()).expect("create");
+        let axis = Axis::uniform(2, 0.0, 2.0).expect("axis");
+        let hist = Hist1::<f64>::new("h", "", axis)
+            .with_values_flow(vec![0.0, 1.0, 2.0, 0.0])
+            .expect("cells");
+        f.put("h", &hist).expect("histogram");
+        let x = || [("x", vec![1.5_f32, 2.5].into())];
+        f.put_tree("dir/t", x(), TreeOptions::new()).expect("tree");
+        f.put_rntuple("nt", x(), RNTupleOptions::new())
+            .expect("rntuple");
+        f.finish().expect("finish");
+        let f = FileWriter::update_in(sink.to_vec(), sink.clone(), UpdateOptions::new())
+            .expect("update");
+        f.put("later", &hist).expect("histogram");
+        f.finish().expect("finish the update");
+        File::from_source(sink.take(), ReadOptions::new()).expect("open")
+    };
+    let file = write();
+    for name in ["h", "later"] {
+        let hist = file.get::<Hist1<f64>>(name).expect("histogram");
+        assert_eq!(hist.values(), [1.0, 2.0], "{name}");
+    }
+    let tree = file.tree("dir/t").expect("tree");
+    let x = tree.column::<f32>("x").expect("branch").read(..);
+    assert_eq!(x.expect("read"), [1.5, 2.5]);
+    let nt = file.rntuple("nt").expect("rntuple");
+    let x = nt.column::<f32>("x").expect("field").read(..);
+    assert_eq!(x.expect("read"), [1.5, 2.5]);
+
+    let clock = cfg!(any(not(target_arch = "wasm32"), feature = "async"));
+    assert_eq!(file.keys().count(), 4);
+    for key in file.keys() {
+        if clock {
+            assert!(key.datime().to_parts().0 >= 2026, "{key}: {}", key.datime());
+        } else {
+            assert_eq!(key.datime(), Datime::REPRODUCIBLE, "{key}");
+        }
+    }
+    let uuid = *file.header().uuid();
+    if clock {
+        assert_ne!(uuid, Uuid::NIL);
+        assert_ne!(uuid, *write().header().uuid(), "each file has its own");
+    } else {
+        assert_eq!(uuid, Uuid::NIL);
     }
 }
 
@@ -157,12 +217,14 @@ fn native_digests_match_the_record() {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
+    #[cfg(feature = "async")]
     use rhizoid_io::LocalAsyncFile;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
 
     /// The same, through a `LocalAsyncFile`.
+    #[cfg(feature = "async")]
     async fn fingerprint_async(file: &LocalAsyncFile) -> Vec<String> {
         let mut out = Vec::new();
         for k in file.keys() {
@@ -213,6 +275,7 @@ mod wasm {
         }
     }
 
+    #[cfg(feature = "async")]
     #[wasm_bindgen_test]
     async fn async_reads_decode_as_natively() {
         for (name, bytes) in FIXTURES {
@@ -230,7 +293,7 @@ mod wasm {
     /// `AsyncHttpSource` through the runtime's `fetch`: a fixture served by
     /// `tools/range-server.mjs`, at the address `RHIZOID_WASM_HTTP` names
     /// when the test is built (CI's `wasm` job), decodes as natively.
-    #[cfg(feature = "http")]
+    #[cfg(all(feature = "async", feature = "http"))]
     #[wasm_bindgen_test]
     #[expect(
         clippy::option_env_unwrap,
@@ -268,6 +331,7 @@ mod wasm {
         );
     }
 
+    #[cfg(feature = "async")]
     #[wasm_bindgen_test]
     async fn batches_stream_on_wasm() {
         let (_, bytes) = FIXTURES[0];

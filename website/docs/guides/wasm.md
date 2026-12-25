@@ -6,7 +6,7 @@ sidebar_position: 15
 
 `rhizoid-io` builds for `wasm32-unknown-unknown`, codecs included: none of them is
 C. CI decodes the fixtures on WASM and compares every value with what the native
-build decodes.
+build decodes, and writes files there and reads them back.
 
 ```toml
 [dependencies]
@@ -36,6 +36,19 @@ For a file the user picked, read it into bytes and open those:
 `File::from_source(bytes, options)` is synchronous and needs no
 feature at all.
 
+## Writing
+
+`FileWriter::create_in` writes a new file into an `io::MemorySink`, which gives the
+bytes back, for the page to upload or offer as a download; `FileWriter::update_in`
+updates a file in memory. [Writing from async code](async.md#writing) has an example.
+
+`std` has neither a clock nor random numbers on `wasm32-unknown-unknown`. With the
+`async` feature, the dates of the keys and the UUIDs of the files come from JavaScript.
+Without it, the module does not depend on JavaScript for them, and every file has the
+fixed date and the zero UUIDs of
+[`WriteOptions::reproducible(true)`](files-and-keys.md#reproducible-output), whatever
+the options say.
+
 ## What the server must allow
 
 The page's origin needs CORS permission for the file, including the `Range`
@@ -46,6 +59,5 @@ and the source reports that it cannot check the answers.
 ## What is missing
 
 There are no threads (no `rayon`) and no raw sockets (no `xrootd`, no `dcap`) in a browser.
-`FileWriter::update` needs a filesystem; `FileWriter::create_in` writes a new file into
-an `io::MemorySink`, which gives the bytes back, and `FileWriter::update_in` updates one
-in memory.
+`FileWriter::create` and `FileWriter::update` need a filesystem: write
+[in memory](#writing) instead.
