@@ -86,6 +86,34 @@ fn opening_a_url_no_feature_reads_says_what_does() {
              `File::from_source`)"
         );
     }
+    let dcap = "`gsidcap://`, `dcap://`, `root://` or `https://`";
+    for (scheme, over) in [
+        ("krbdcap", dcap),
+        ("ssldcap", dcap),
+        ("telnetdcap", dcap),
+        ("dcaps", dcap),
+        ("dcache", "`dcap://`"),
+        ("rootd", "`root://`"),
+        ("rootk", "`root://`"),
+        ("rootug", "`root://`"),
+        ("rootup", "`root://`"),
+    ] {
+        let url = format!("{scheme}://host.example/run.root");
+        assert_eq!(
+            hint(File::open(&url, ReadOptions::new()), "cannot open"),
+            format!(
+                "rhizoid does not read `{scheme}://`: open the file over {over} with \
+                 `File::open_url`, or copy it here"
+            )
+        );
+        assert_eq!(
+            hint(Chain::open([&url], "t", ReadOptions::new()), "cannot open"),
+            format!(
+                "rhizoid does not read `{scheme}://`: chain the files over {over} with \
+                 `from_fn`, which opens each with `File::open_url`, or copy them here"
+            )
+        );
+    }
     let ftp = "rhizoid does not read `svn+ssh://`: copy the file here, and open the copy";
     let url = "svn+ssh://host.example/run.root";
     assert_eq!(
@@ -99,16 +127,17 @@ fn opening_a_url_no_feature_reads_says_what_does() {
 /// A `file:` URL names a path, which any call takes.
 #[test]
 fn a_file_url_is_told_the_path_it_names() {
-    let url = "file:///no/my%20run.root";
     let path = "give the path it names, `/no/my run.root`";
-    assert_eq!(
-        hint(File::open(url, ReadOptions::new()), "cannot open"),
-        path
-    );
-    let created = FileWriter::create(url, WriteOptions::new());
-    assert_eq!(hint(created, "cannot create"), path);
-    let updated = FileWriter::update(url, UpdateOptions::new());
-    assert_eq!(hint(updated, "cannot update"), path);
+    for url in ["file:///no/my%20run.root", "FILE:///no/my%20run.root"] {
+        assert_eq!(
+            hint(File::open(url, ReadOptions::new()), "cannot open"),
+            path
+        );
+        let created = FileWriter::create(url, WriteOptions::new());
+        assert_eq!(hint(created, "cannot create"), path);
+        let updated = FileWriter::update(url, UpdateOptions::new());
+        assert_eq!(hint(updated, "cannot update"), path);
+    }
     assert_eq!(
         hint(
             File::open("file://host.example/run.root", ReadOptions::new()),
@@ -143,6 +172,16 @@ fn writing_to_a_url_names_what_writes_there() {
             "https",
             "write it with `FileWriter::create_in` and an `io::HttpSink` (rhizoid-io's `http` \
              feature)",
+        ),
+        (
+            "dav",
+            "write it with `FileWriter::create_in` and an `io::HttpSink` (rhizoid-io's `http` \
+             feature), given the URL with `http://` in place of `dav://`",
+        ),
+        (
+            "davs",
+            "write it with `FileWriter::create_in` and an `io::HttpSink` (rhizoid-io's `http` \
+             feature), given the URL with `https://` in place of `davs://`",
         ),
         (
             "root",

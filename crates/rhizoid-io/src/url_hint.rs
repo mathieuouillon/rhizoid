@@ -56,7 +56,7 @@ fn url_scheme(path: &Path) -> Option<(&str, String)> {
 
 /// What does with `url` what the call does with a path.
 fn instead(url: &str, scheme: &str, given_for: PathUse) -> String {
-    if let Some(rest) = url.strip_prefix("file:") {
+    if let ("file", Some((_, rest))) = (scheme, url.split_once(':')) {
         return match file_url_path(url, rest) {
             Ok(path) => format!("give the path it names, `{path}`"),
             Err(_) => "it names a file of another host: copy it here first".to_owned(),
@@ -74,6 +74,16 @@ fn instead(url: &str, scheme: &str, given_for: PathUse) -> String {
         scheme,
         "s3" | "s3a" | "gs" | "az" | "adl" | "azure" | "abfs" | "abfss"
     );
+    // For a scheme that `File::open_url` refuses but knows, the ones it names
+    // instead: the same file may be served over them.
+    let other_ways = match scheme {
+        "krbdcap" | "ssldcap" | "telnetdcap" | "dcaps" => {
+            "`gsidcap://`, `dcap://`, `root://` or `https://`"
+        }
+        "dcache" => "`dcap://`",
+        "rootd" | "rootk" | "rootug" | "rootup" => "`root://`",
+        _ => "",
+    };
     match given_for {
         PathUse::Open if object_store => {
             "it is read by the `rhizoid-object-store` crate (`ObjectStoreSource::from_url`, then \
@@ -93,6 +103,14 @@ fn instead(url: &str, scheme: &str, given_for: PathUse) -> String {
             "chain remote files with `from_fn`, which opens each with `File::open_url` \
              (rhizoid-io's `{feature}` feature)"
         ),
+        PathUse::Open if !other_ways.is_empty() => format!(
+            "rhizoid does not read `{scheme}://`: open the file over {other_ways} with \
+             `File::open_url`, or copy it here"
+        ),
+        PathUse::Chain if !other_ways.is_empty() => format!(
+            "rhizoid does not read `{scheme}://`: chain the files over {other_ways} with \
+             `from_fn`, which opens each with `File::open_url`, or copy them here"
+        ),
         PathUse::Open | PathUse::Chain => {
             format!("rhizoid does not read `{scheme}://`: copy the file here, and open the copy")
         }
@@ -101,6 +119,13 @@ fn instead(url: &str, scheme: &str, given_for: PathUse) -> String {
              `rhizoid-object-store` crate"
                 .to_owned()
         }
+        // `File::open_url` reads WebDAV's schemes as HTTP; the sink takes
+        // HTTP's alone.
+        PathUse::Create if matches!(scheme, "dav" | "davs") => format!(
+            "write it with `FileWriter::create_in` and an `io::HttpSink` (rhizoid-io's `http` \
+             feature), given the URL with `{}://` in place of `{scheme}://`",
+            if scheme == "davs" { "https" } else { "http" }
+        ),
         PathUse::Create if feature == "http" => {
             "write it with `FileWriter::create_in` and an `io::HttpSink` (rhizoid-io's `http` \
              feature)"
