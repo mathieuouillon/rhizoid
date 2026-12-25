@@ -112,7 +112,8 @@ impl CompactOptions {
 /// (`TProcessID`s); `Malformed` for a
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
-/// error `to` is as it was.
+/// error `to` is as it was, unless the error says that the new file is in
+/// place (its directory could not be synced).
 pub fn compact(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,

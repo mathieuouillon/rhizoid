@@ -9,6 +9,7 @@
 mod columns;
 mod compact;
 mod merge;
+mod replace;
 mod scope;
 mod update;
 
@@ -27,6 +28,7 @@ pub use compact::{CompactOptions, compact};
 #[cfg(feature = "_fuzz")]
 pub(crate) use merge::twice;
 pub use merge::{MergeOptions, Repeated, merge};
+use replace::{Replacement, replace};
 pub use scope::{DirWriter, FileWriter};
 pub use update::UpdateOptions;
 
@@ -183,6 +185,7 @@ pub struct WriteOptions {
     reproducible: bool,
     title: String,
     deep: streamer::Deep,
+    replace_on_finish: bool,
 }
 
 impl Default for WriteOptions {
@@ -192,6 +195,7 @@ impl Default for WriteOptions {
             reproducible: false,
             title: String::new(),
             deep: streamer::Deep::write(false),
+            replace_on_finish: false,
         }
     }
 }
@@ -224,6 +228,60 @@ impl WriteOptions {
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Whether [`FileWriter::create`] leaves the file already at its path as
+    /// it is until [`finish`](FileWriter::finish), which puts the new one in
+    /// its place. For a job that is run again: if it fails, the output of
+    /// the run before is still there. The default is `false`: `create`
+    /// empties the file at once.
+    ///
+    /// The new file is written beside the file `NAME`, as
+    /// `.NAME.rhizoid-new`, and `finish` syncs it and renames it over
+    /// `NAME`: whoever opens `NAME` finds the old file or the new one, whole.
+    /// It needs room for both. If `finish` fails, or on
+    /// [`abort`](FileWriter::abort), the new file is removed. A writer
+    /// dropped without either, or ended by a panic or a kill, leaves it
+    /// there, not closed: the next run with this option writes over it, or
+    /// you can remove it.
+    ///
+    /// - If there is no file at the path, there is none until `finish`.
+    /// - The new file has the permissions of the one it replaces.
+    /// - Both files are locked meanwhile: a second writer of the same path
+    ///   is refused (`Io`), whether it has this option or not, if there is a
+    ///   file there; if there is none, only one with this option is. On
+    ///   Windows, the lock keeps readers of the old file out too.
+    /// - A symbolic link stays, and the file it names is replaced. A link
+    ///   to a file that is not there, and what is not a regular file (a
+    ///   directory, `/dev/null`, a pipe), are refused (`InvalidInput`).
+    /// - [`FileWriter::create_in`] refuses this option (`Unsupported`): a
+    ///   sink has no other file to write.
+    ///
+    /// ```
+    /// use rhizoid_io::objects::Named;
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-replace-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("out.root");
+    /// let options = WriteOptions::new().replace_on_finish(true);
+    /// let first = FileWriter::create(&path, options.clone())?;
+    /// first.put("run", &Named::new("run", "first"))?;
+    /// first.finish()?;
+    ///
+    /// // The job runs again, and fails.
+    /// let second = FileWriter::create(&path, options)?;
+    /// second.put("run", &Named::new("run", "second"))?;
+    /// second.abort()?;
+    ///
+    /// let run: Named = File::open(&path, ReadOptions::new())?.get("run")?;
+    /// assert_eq!(run.title(), "first");
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    #[must_use]
+    pub fn replace_on_finish(mut self, yes: bool) -> Self {
+        self.replace_on_finish = yes;
         self
     }
 
@@ -367,6 +425,8 @@ pub(crate) struct WritableFile {
     update: Option<Box<update::UpdateState>>,
     /// The file created at a path, locked until it is closed.
     lock: Option<update::LockGuard>,
+    /// With `replace_on_finish`: the new file and the one it replaces.
+    replacement: Option<Replacement>,
     /// Whether the sink was closed (`WriteAt::close`): it is closed once.
     sink_closed: bool,
 }
@@ -429,68 +489,32 @@ fn file_name(path: &Path) -> String {
 /// it. It is locked until it is closed, where files can be.
 fn create_locked(path: &Path) -> Result<std::fs::File> {
     let created = |e| at_path("create", path, e);
-    let f = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(created)?;
-    if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
-        return Err(update::locked(path));
-    }
+    let f = open_locked(path, path, created)?;
     if f.metadata().map_err(created)?.len() > 0 {
         f.set_len(0).map_err(created)?;
     }
     Ok(f)
 }
 
-/// Writes a file that takes the place of `to` once it is whole: `write` is
-/// given what makes it. On an error `to` is as it was. Returns its length.
-fn replace(
-    to: &Path,
-    write: impl FnOnce(&mut dyn FnMut(WriteOptions) -> Result<WritableFile>) -> Result<()>,
-) -> Result<u64> {
-    let there = to.canonicalize().ok();
-    let to = there.as_deref().unwrap_or(to);
-    // What is there is kept from other writers meanwhile.
-    let lock = match &there {
-        Some(path) => Some(update::lock(path)?),
-        None => None,
-    };
-    let name = file_name(to);
-    let copy = to.with_file_name(format!(".{name}.rhizoid-new"));
-    let written = (|| {
-        let copied = update::LockGuard(create_locked(&copy)?);
-        let f = &copied.0;
-        if let Some(lock) = &lock {
-            // It is as private, or as shared.
-            f.set_permissions(lock.0.metadata()?.permissions())?;
-        }
-        let sink = f.try_clone()?;
-        let mut sink = Some(sink);
-        write(&mut |options| {
-            let sink = sink
-                .take()
-                .ok_or_else(|| Error::malformed("a file made twice"))?;
-            let mut file = WritableFile::to_sink(Box::new(sink), name.clone(), options)?;
-            file.file = Some(Context::file(to));
-            Ok(file)
-        })?;
-        f.sync_all()?;
-        Ok(f.metadata()?.len())
-    })();
-    // Windows refuses to replace a file that is locked.
-    #[cfg(windows)]
-    drop(lock);
-    let written = written.and_then(|len| {
-        std::fs::rename(&copy, to)?;
-        Ok(len)
-    });
-    if written.is_err() {
-        let _ = std::fs::remove_file(&copy);
+/// Opens the file at `path`, made if it is not there, and locks it, where
+/// files can be. If another writer has it, the error names `file`, the one
+/// the caller asked for.
+fn open_locked(
+    path: &Path,
+    file: &Path,
+    cannot: impl FnOnce(std::io::Error) -> Error,
+) -> Result<std::fs::File> {
+    let f = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(cannot)?;
+    if matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+        return Err(update::locked(file));
     }
-    written
+    Ok(f)
 }
 
 impl WritableFile {
@@ -500,8 +524,23 @@ impl WritableFile {
         self.options.deep
     }
 
-    /// Creates (or truncates) a file.
+    /// Creates (or truncates) a file, or, with `replace_on_finish`, the one
+    /// that takes its place.
     pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
+        if options.replace_on_finish {
+            let new = Replacement::new(path)?;
+            let made = new
+                .sink()
+                .and_then(|sink| Self::to_sink(Box::new(sink), file_name(path), options));
+            return match made {
+                Ok(mut file) => {
+                    file.file = Some(Context::file(path));
+                    file.replacement = Some(new);
+                    Ok(file)
+                }
+                Err(e) => Err(new.aborted(e)),
+            };
+        }
         let lock = update::LockGuard(create_locked(path)?);
         let sink = lock.0.try_clone()?;
         let mut file = Self::to_sink(Box::new(sink), file_name(path), options)?;
@@ -606,6 +645,7 @@ impl WritableFile {
             open: Vec::new(),
             update: None,
             lock: None,
+            replacement: None,
             sink_closed: false,
         };
         let mut w = WBuffer::new();
@@ -1875,6 +1915,8 @@ impl WritableFile {
         };
         let outcome = if self.update.is_some() {
             "the update was not committed"
+        } else if self.replacement.is_some() {
+            "the new file was not finished"
         } else {
             "the file was left not closed (`File::open` recovers what was finished)"
         };
@@ -1891,6 +1933,10 @@ impl WritableFile {
     /// The error `e` that ends the writing, after aborting it: with the
     /// error of aborting it, if that fails too.
     pub(crate) fn aborted(&mut self, e: Error) -> Error {
+        let e = match &self.replacement {
+            Some(new) => e.hinting(new.kept()),
+            None => e,
+        };
         match self.abort() {
             Ok(()) => e,
             Err(undo) => e.and(&undo),
@@ -1899,17 +1945,20 @@ impl WritableFile {
 
     /// Ends the writing without completing the file: an update is undone
     /// (its copy removed, or the file given its size back); a new file
-    /// is left as it is, "not closed". Then the sink is closed, if it was
-    /// not: a sink that holds the file open on a server lets it go.
+    /// is left as it is, "not closed", or removed with `replace_on_finish`.
+    /// Then the sink is closed, if it was not: a sink that holds the file
+    /// open on a server lets it go.
     ///
     /// # Errors
     ///
-    /// `Io` if an update cannot be undone, or the sink cannot be closed;
+    /// `Io` if an update cannot be undone, the new file of
+    /// `replace_on_finish` cannot be removed, or the sink cannot be closed;
     /// both, the undoing first, if neither can.
     pub(crate) fn abort(&mut self) -> Result<()> {
-        let undone = match self.update.as_mut() {
-            Some(u) => u.abort(self.sink.as_mut()),
-            None => Ok(()),
+        let undone = match (self.update.as_mut(), self.replacement.take()) {
+            (Some(u), _) => u.abort(self.sink.as_mut()),
+            (None, Some(new)) => new.abort(),
+            (None, None) => Ok(()),
         };
         // Both errors are of this file: it is named once, after both.
         let closed = self.close_unnamed().map_err(Error::from);
@@ -1952,8 +2001,8 @@ impl WritableFile {
     /// # Errors
     ///
     /// I/O errors of the sink. On error the writing is aborted: a new
-    /// file stays marked "not closed", an update is undone, and the sink
-    /// is closed.
+    /// file stays marked "not closed" (or is removed, with
+    /// `replace_on_finish`), an update is undone, and the sink is closed.
     ///
     /// `InvalidInput` if a writer was dropped before `finish`: the file is
     /// then neither completed nor synced (a new file stays "not closed",
@@ -1965,7 +2014,9 @@ impl WritableFile {
         if self.update.is_some() {
             return update::commit(self);
         }
-        let completed = self.complete();
+        let completed = self
+            .complete()
+            .and_then(|()| self.replacement.take().map_or(Ok(()), Replacement::commit));
         completed.map_err(|e| self.aborted(e))
     }
 

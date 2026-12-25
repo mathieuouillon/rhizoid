@@ -232,23 +232,31 @@ pub(super) fn locked(path: &Path) -> Error {
     .naming(Context::file(path))
 }
 
-/// Whether `file`, just locked, is still the file at `path`: a
-/// `copy_on_write` update that ended meanwhile renamed another one there,
-/// and an update of this one would be lost with it.
+/// Whether `file`, just locked, is still the one a path names, `named`: a
+/// writer that ended meanwhile may have renamed another one there, and what
+/// is written into this one would be lost with it.
 #[cfg(unix)]
-fn still_there(file: &std::fs::File, path: &Path) -> std::io::Result<bool> {
+pub(super) fn is_same(file: &std::fs::File, named: &std::fs::Metadata) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
-    let (held, named) = (file.metadata()?, std::fs::metadata(path)?);
+    let held = file.metadata()?;
     Ok(held.dev() == named.dev() && held.ino() == named.ino())
 }
 
-/// Opens the file at `path` and locks it.
-fn lock_once(path: &Path) -> Result<LockGuard> {
+/// The same, elsewhere than on Unix, where nothing tells: it is taken to be.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Unix")]
+pub(super) fn is_same(_: &std::fs::File, _: &std::fs::Metadata) -> std::io::Result<bool> {
+    Ok(true)
+}
+
+/// Opens the file at `path`, to `what` it ("update", "replace"), and locks
+/// it.
+fn lock_once(path: &Path, what: &str) -> Result<LockGuard> {
     let original = std::fs::File::options()
         .read(true)
         .write(true)
         .open(path)
-        .map_err(|e| at_path("update", path, e))?;
+        .map_err(|e| at_path(what, path, e))?;
     match original.try_lock() {
         Ok(()) => Ok(LockGuard(original)),
         Err(std::fs::TryLockError::WouldBlock) => Err(locked(path)),
@@ -256,25 +264,25 @@ fn lock_once(path: &Path) -> Result<LockGuard> {
     }
 }
 
-/// Opens and locks the file at `path`.
+/// Opens and locks the file at `path`, to `what` it.
 #[cfg(unix)]
-pub(super) fn lock(path: &Path) -> Result<LockGuard> {
+pub(super) fn lock(path: &Path, what: &str) -> Result<LockGuard> {
     // A file replaced between its opening and its locking is opened again;
     // writers that keep replacing it are, to this one, a lock.
     for _ in 0..8 {
-        let original = lock_once(path)?;
-        if still_there(&original.0, path)? {
+        let original = lock_once(path, what)?;
+        if is_same(&original.0, &std::fs::metadata(path)?)? {
             return Ok(original);
         }
     }
     Err(locked(path))
 }
 
-/// Opens and locks the file at `path`: elsewhere than on Unix, a file open
-/// here cannot be replaced by a rename.
+/// Opens and locks the file at `path`, to `what` it: elsewhere than on
+/// Unix, a file open here cannot be replaced by a rename.
 #[cfg(not(unix))]
-pub(super) fn lock(path: &Path) -> Result<LockGuard> {
-    lock_once(path)
+pub(super) fn lock(path: &Path, what: &str) -> Result<LockGuard> {
+    lock_once(path, what)
 }
 
 /// Creates the copy a `copy_on_write` update works on, readable by no one
@@ -387,7 +395,7 @@ pub(super) fn open_xrootd(
 pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> {
     // The original is locked for the whole session, whichever file is
     // written.
-    let original = lock(path).map_err(|e| not_a_url(path, e))?;
+    let original = lock(path, "update").map_err(|e| not_a_url(path, e))?;
     let in_file = |e: Error| e.with_context(Context::file(path));
     if options.copy_on_write {
         let name = path
@@ -573,6 +581,7 @@ pub(crate) fn open_sink(
         reproducible: options.reproducible,
         title: reader.title().to_owned(),
         deep: Deep::update_write(options.deep_threads),
+        replace_on_finish: false,
     };
     let root = DirState {
         name: reader.name().to_owned(),
@@ -603,6 +612,7 @@ pub(crate) fn open_sink(
         dropped: Vec::new(),
         open: Vec::new(),
         lock: None,
+        replacement: None,
         update: Some(Box::new(UpdateState {
             free_record: (header.seek_free, header.nbytes_free),
             old_end: header.end,
@@ -1199,15 +1209,26 @@ fn finish_rename(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
         u.rename = None;
     }
     *stage = Stage::Renamed;
-    #[cfg(unix)]
-    std::fs::File::open(folder(&original))?.sync_all()?;
+    Ok(sync_folder(&original)?)
+}
+
+/// Makes a rename to `path` last through a power cut: syncs its directory,
+/// where that can be done (on Unix).
+#[cfg(unix)]
+pub(super) fn sync_folder(path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(folder(path))?.sync_all()
+}
+
+/// The same, elsewhere: a directory is not synced.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Unix")]
+pub(super) fn sync_folder(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
 /// The directory a file is in: the parent of a bare name is empty, which
 /// names no directory.
-#[cfg(unix)]
-fn folder(path: &Path) -> &Path {
+pub(super) fn folder(path: &Path) -> &Path {
     match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         Some(_) => Path::new("."),
@@ -1310,11 +1331,11 @@ mod tests {
         std::fs::write(&path, b"one").expect("write");
         std::fs::write(&other, b"two").expect("write");
         let held = std::fs::File::open(&path).expect("open");
-        assert!(still_there(&held, &path).expect("stat"));
+        assert!(is_same(&held, &std::fs::metadata(&path).expect("named")).expect("stat"));
         // On the same device, with another inode.
         std::fs::rename(&other, &path).expect("rename");
-        assert!(!still_there(&held, &path).expect("stat"));
-        assert!(lock(&path).is_ok());
+        assert!(!is_same(&held, &std::fs::metadata(&path).expect("named")).expect("stat"));
+        assert!(lock(&path, "update").is_ok());
         std::fs::remove_dir_all(&dir).ok();
     }
 
