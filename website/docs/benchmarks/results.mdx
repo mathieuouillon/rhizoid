@@ -90,9 +90,10 @@ library's at every level; rhizoid's own match finder, used before, made it 14 to
 larger.
 
 After 2.0.0, structured-zstd reads Zstandard too, in place of ruzstd. On 2757 baskets of
-a CMS file, compressed again with Zstandard (60 MB uncompressed, one thread, 25 December
-2026), it decodes about 1500 MB/s, against 370 MB/s for ruzstd and 1540 MB/s for the C
-library.
+a CMS file, compressed again with Zstandard (60 MB uncompressed), it decodes about
+1550 MB/s, against 345 MB/s for ruzstd and 1800 MB/s for the C library (1.6.0). That is
+the decoder alone, without reading the file: medians of 31 rounds in one program, one
+thread of an AMD Ryzen 7 9700X that was also running other work, 25 December 2026.
 
 ## Memory
 

@@ -34,7 +34,7 @@ A file's bytes go to structured-zstd, whose decoder has hundreds of `unsafe` blo
 copies whose bounds it checks by hand. A mistake there could corrupt memory, which no
 lint of rhizoid's can prevent. It was chosen for its speed: on baskets of a CMS file it
 decodes about four times as fast as ruzstd, the decoder used before, which has a few
-dozen such blocks, and as fast as the C library ([numbers](../benchmarks/results.mdx)).
+dozen such blocks, and at about 0.85 times the C library's speed ([numbers](../benchmarks/results.mdx)).
 What stands against a mistake:
 
 - its version is pinned, and its SIMD kernels are not built;

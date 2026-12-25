@@ -9,8 +9,8 @@ fuzz_target!(|data: &[u8]| {
     let Some((frame, ours)) = rhizoid_io::__fuzz::zstd_frames(data) else {
         return;
     };
-    // ruzstd refuses some frames of ours: windows past 128 MiB, which it
-    // would allocate.
+    // ruzstd refuses some frames of ours: windows past 128 MiB, Huffman
+    // codes of 12 bits.
     let mut theirs = Vec::new();
     if let Ok(decoder) = ruzstd::decoding::StreamingDecoder::new(&frame[..])
         && decoder
