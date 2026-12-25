@@ -17,6 +17,11 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
+- `with_entries` on histograms and profiles gives the number of fills as
+  they are built. Without it ROOT says a histogram built from cells has 0
+  entries, mean 0 and standard deviation 0, as it did of the README's; with
+  it, ROOT computes the mean and the standard deviation from the bins
+  (checked with ROOT 6.42 in 1D, 2D and 3D). The examples of the docs use it.
 
 ### Changed
 

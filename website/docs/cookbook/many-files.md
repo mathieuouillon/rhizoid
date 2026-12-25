@@ -116,8 +116,9 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1, HistStats, Histogram};
 
 # for name in ["a.root", "b.root"] {
-#     let mut h = Hist1::<f64>::new("h", "", Axis::uniform(2, 0.0, 2.0)?).with_values_flow(vec![0.0, 1.0, 2.0, 3.0])?;
-#     h.stats_mut().entries = 6.0;
+#     let h = Hist1::<f64>::new("h", "", Axis::uniform(2, 0.0, 2.0)?)
+#         .with_values_flow(vec![0.0, 1.0, 2.0, 3.0])?
+#         .with_entries(6.0);
 #     let f = FileWriter::create(name, WriteOptions::new())?;
 #     f.put("h", &h)?;
 #     f.finish()?;

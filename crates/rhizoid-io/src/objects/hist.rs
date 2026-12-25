@@ -451,6 +451,11 @@ macro_rules! common {
 
         /// Replaces every cell (with under- and overflow, `x` fastest).
         ///
+        /// The statistics ([`stats`](Self::stats)) are left as they are, not
+        /// computed from the cells: zero in a new histogram, which ROOT says
+        /// has 0 entries. Give the count with
+        /// [`with_entries`](Self::with_entries).
+        ///
         /// # Errors
         ///
         /// `InvalidInput` unless there is one value per cell.
@@ -458,7 +463,9 @@ macro_rules! common {
             self.0.set_values(values)
         }
 
-        /// [`set_values_flow`](Self::set_values_flow), by value.
+        /// [`set_values_flow`](Self::set_values_flow), by value: the
+        /// statistics of a new histogram stay zero until given, with
+        /// [`with_entries`](Self::with_entries).
         ///
         /// # Errors
         ///
@@ -498,7 +505,9 @@ macro_rules! common {
             &self.0.stats
         }
 
-        /// The stored fill statistics, to set them.
+        /// The stored fill statistics, to set the sums, or to change those
+        /// of a histogram read. [`with_entries`](Self::with_entries) gives
+        /// the count of one being built.
         pub fn stats_mut(&mut self) -> &mut HistStats {
             &mut self.0.stats
         }
@@ -506,6 +515,19 @@ macro_rules! common {
         /// The stored number of fills (`fEntries`).
         pub fn entries(&self) -> f64 {
             self.0.stats.entries
+        }
+
+        /// Sets the number of fills (`fEntries`), by value.
+        ///
+        /// It is enough for ROOT: while the sums of [`stats`](Self::stats)
+        /// are zero, ROOT computes the mean and the standard deviation from
+        /// the bins in range, each fill taken at the centre of its bin. With
+        /// neither count nor sums, a histogram's `GetEntries()`, `GetMean()`
+        /// and `GetStdDev()` are all 0, whatever its cells hold.
+        #[must_use]
+        pub fn with_entries(mut self, entries: f64) -> Self {
+            self.0.stats.entries = entries;
+            self
         }
 
         /// The functions stored with the histogram (fits, `fFunctions`)
@@ -528,9 +550,9 @@ pub(crate) use common;
 /// ```
 /// use rhizoid_io::objects::{Axis, Hist1};
 ///
-/// let mut h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
-///     .with_values_flow(vec![0.0, 5.0, 7.0, 2.0, 1.0])?;  // under, 3 bins, over
-/// h.stats_mut().entries = 15.0;
+/// let h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
+///     .with_values_flow(vec![0.0, 5.0, 7.0, 2.0, 1.0])?  // under, 3 bins, over
+///     .with_entries(15.0);
 /// assert_eq!(h.values(), [5.0, 7.0, 2.0]);
 /// assert_eq!(h.edges(), [0.0, 10.0, 20.0, 30.0]);
 /// # Ok::<(), rhizoid_io::Error>(())

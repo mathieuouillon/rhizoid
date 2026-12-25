@@ -24,7 +24,8 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 
 // Under- and overflow, then 3 bins.
 let h = Hist1::<f64>::new("pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
-    .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?;
+    .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?
+    .with_entries(15.0);
 let f = FileWriter::create(&path, WriteOptions::new())?;
 f.put("pt", &h)?;
 f.finish()?;

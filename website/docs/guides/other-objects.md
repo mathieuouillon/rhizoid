@@ -22,7 +22,8 @@ use rhizoid_io::objects::{Axis, ErrorMode, Profile1};
 // Σw·y and the entries of each cell, under- and overflow included.
 let mut p = Profile1::new("p", "response", Axis::uniform(2, 0.0, 2.0)?)
     .with_values_flow(vec![0.0, 10.0, 24.0, 0.0])?
-    .with_sumw2(vec![0.0, 52.0, 200.0, 0.0])?;
+    .with_sumw2(vec![0.0, 52.0, 200.0, 0.0])?
+    .with_entries(5.0);
 p.set_bin_entries(vec![0.0, 2.0, 3.0, 0.0])?;
 p.set_error_mode(ErrorMode::Spread);
 

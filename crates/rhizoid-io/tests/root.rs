@@ -702,6 +702,115 @@ fn root_reads_our_objects() {
     );
 }
 
+/// Built from cells and a number of entries alone, histograms and profiles
+/// have in ROOT that number, and the mean and spread of their bins in range;
+/// merged with themselves, twice the number and the same mean and spread.
+#[test]
+fn root_computes_the_statistics_of_histograms_with_entries() {
+    // The first and last bins of each axis, hence the mean and the spread;
+    // the underflow of every axis counts in the entries alone.
+    let cells = |n: usize, bins: [usize; 2], underflow: f64| {
+        let mut v = vec![0.0; n];
+        v[0] = underflow;
+        for bin in bins {
+            v[bin] = 2.0;
+        }
+        v
+    };
+    let (x, y, z) = (
+        || axis(2, 0.0, 2.0, "x"),
+        || axis(2, 0.0, 20.0, "y"),
+        || axis(2, 0.0, 200.0, "z"),
+    );
+    let dir = TempDir::new("entries");
+    let path = dir.0.join("entries.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    macro_rules! put {
+        ($key:literal, $h:expr, $n:literal, $bins:expr) => {{
+            let h = $h.with_values_flow(cells($n, $bins, 3.0)).expect("cells");
+            let h = h.with_entries(7.0);
+            assert_eq!(h.stats().entries.to_bits(), 7.0_f64.to_bits());
+            f.put($key, &h).expect("put");
+        }};
+        ($key:literal, $p:expr, $n:literal, $bins:expr, profile) => {{
+            let mut p = $p;
+            p.set_bin_entries(cells($n, $bins, 3.0)).expect("entries");
+            p.set_sumw2(cells($n, $bins, 3.0)).expect("sumw2");
+            put!($key, p, $n, $bins);
+        }};
+    }
+    put!("h1", Hist1::<f64>::new("h1", "", x()), 4, [1, 2]);
+    put!("h2", Hist2::<f64>::new("h2", "", x(), y()), 16, [5, 10]);
+    put!(
+        "h3",
+        Hist3::<f64>::new("h3", "", x(), y(), z()),
+        64,
+        [21, 42]
+    );
+    put!("p1", Profile1::new("p1", "", x()), 4, [1, 2], profile);
+    put!(
+        "p2",
+        Profile2::new("p2", "", x(), y()),
+        16,
+        [5, 10],
+        profile
+    );
+    put!(
+        "p3",
+        Profile3::new("p3", "", x(), y(), z()),
+        64,
+        [21, 42],
+        profile
+    );
+    f.finish().expect("finish");
+
+    if let Some(root) = root() {
+        let script = r#"{ TFile f("PATH");
+            for (auto key : {"h1", "h2", "h3", "p1", "p2", "p3"}) {
+                auto h = f.Get<TH1>(key);
+                auto sum = (TH1 *)h->Clone();
+                TList others;
+                others.Add(h);
+                sum->Merge(&others);
+                for (auto one : {h, sum}) {
+                    printf("STATS %s %g", key, one->GetEntries());
+                    for (int a = 1; a <= h->GetDimension(); a++)
+                        printf(" %g %g", one->GetMean(a), one->GetStdDev(a));
+                    printf("\n");
+                }
+            } }"#;
+        let out = std::process::Command::new(root)
+            .args(["-b", "-q", "-l", "-e"])
+            .arg(script.replace("PATH", &path.display().to_string()))
+            .output()
+            .expect("run root");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let found: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("STATS "))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "h1 7 1 0.5",
+                "h1 14 1 0.5",
+                "h2 7 1 0.5 10 5",
+                "h2 14 1 0.5 10 5",
+                "h3 7 1 0.5 10 5 100 50",
+                "h3 14 1 0.5 10 5 100 50",
+                "p1 7 1 0.5",
+                "p1 14 1 0.5",
+                "p2 7 1 0.5 10 5",
+                "p2 14 1 0.5 10 5",
+                "p3 7 1 0.5 10 5 100 50",
+                "p3 14 1 0.5 10 5 100 50",
+            ],
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 /// Our objects read back as we wrote them, without ROOT.
 #[test]
 fn our_objects_read_back() {
