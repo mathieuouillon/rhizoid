@@ -34,7 +34,7 @@ exclude_re = [
     "replace is_compressed -> bool with (true|false)",
     "(replace (!= with ==|\\+ with (-|\\*))|delete match arm \\(Some\\(nbytes\\), Some\\(obj_len\\), Some\\(key_len\\)\\)) in is_compressed",
     "replace declared_len -> u64 with (0|1)",
-    "(replace (< with <=|<= with >)|delete match arm Stored::Record\\(Some\\(record\\)\\)) in Tree::decode_window",
+    "replace (< with <=|<= with >) in Tree::decode_window",
     # Whether the bytes of a basket not kept are copied: the memory.
     "replace && with \\|\\| in Tree::whole_basket",
     # What is worth reading on several threads: the speed.

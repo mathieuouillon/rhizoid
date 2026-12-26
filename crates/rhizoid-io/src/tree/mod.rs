@@ -2555,9 +2555,11 @@ impl Tree {
             jobs.push(next);
         }
         let room = self.file.room(held)?;
-        let compressed = |stored: &Stored| match stored {
-            Stored::Record(Some(record)) => basket::is_compressed(record),
-            _ => false,
+        let compressed = |stored: &Stored| {
+            let Stored::Record(Some(record)) = stored else {
+                return false;
+            };
+            basket::is_compressed(record)
         };
         let decode = |(b, stored): &(&BasketRef, Stored)| match stored {
             Stored::Kept(basket) => Ok(DecodedBasket::Kept(Arc::clone(basket))),
