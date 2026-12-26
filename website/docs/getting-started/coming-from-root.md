@@ -21,7 +21,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | Tree | `f.Get<TTree>("t")` | `f["t"]` | `f.tree("t")?` |
 | One branch | `SetBranchAddress` and a loop | `t["x"].array()` | `t.column::<f32>("x")?.read(..)?` |
 | Some entries | a loop from `a` to `b` | `entry_start=a, entry_stop=b` | `.read(a..b)?` |
-| Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.column::<Jagged<f32>>("x")?` |
+| Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.column::<Vec<f32>>("x")?` |
 | Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...]).build()?` |
 | Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
 | Several files | `TChain` | `uproot.iterate("*.root:t")` | `Chain::glob("*.root", "t", ReadOptions::new())?` |
@@ -61,7 +61,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | `Float_t`, `Float16_t` | `/F`, `/f` | `f32` |
 | `Double_t`, `Double32_t` | `/D`, `/d` | `f64` |
 | `Float_t x[3]` | `x[3]/F` | `[f32; 3]` |
-| `Float_t x[n]`, `std::vector<float>` | `x[n]/F` | `Jagged<f32>` (in rows, `Vec<f32>`) |
+| `Float_t x[n]`, `std::vector<float>` | `x[n]/F` | `Vec<f32>` |
 | `char*`, `TString`, `std::string` | `/C` | `String` |
 | a class, nested vectors, maps | – | `Value` (in rows, your type that derives `Root`, or `Vec`, `BTreeMap`, …) |
 

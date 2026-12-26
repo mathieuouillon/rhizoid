@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::IfExists;
 use rhizoid_io::columnar::Scalars;
-use rhizoid_io::columnar::{Column, FieldType, Jagged, JaggedVec, Scalar};
+use rhizoid_io::columnar::{Column, FieldType, JaggedVec, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::{TreeOptions, TreeWriter};
@@ -156,7 +156,7 @@ fn trees_and_rntuples_are_written_of_columns() {
         tree.column::<f32>("x").expect("x").read(..).expect("read"),
         x
     );
-    let read = tree.column::<Jagged<f64>>("pt").expect("pt").read(..);
+    let read = tree.column::<Vec<f64>>("pt").expect("pt").read(..);
     assert_eq!(read.expect("read").values(), [1.0, 2.0, 3.0]);
     let rows: Vec<Row> = tree
         .rows()
