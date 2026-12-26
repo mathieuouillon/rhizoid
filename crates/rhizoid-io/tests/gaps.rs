@@ -808,6 +808,119 @@ fn files_with_damaged_keys_are_copied() {
     );
 }
 
+/// A segment as the free list stores it: its version, its first byte, its
+/// last.
+fn segment(first: u64, last: u64) -> [u8; 10] {
+    let mut out = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+    out[2..6].copy_from_slice(&u32::try_from(first).expect("small").to_be_bytes());
+    out[6..].copy_from_slice(&u32::try_from(last).expect("small").to_be_bytes());
+    out
+}
+
+/// What the free list the header names has: where in the file each segment
+/// is, its first byte and its last.
+fn free_list(bytes: &[u8]) -> Vec<(usize, u64, u64)> {
+    let number = |at: usize| {
+        let four = bytes[at..at + 4].try_into().expect("four");
+        u32::from_be_bytes(four)
+    };
+    let small = |at: usize| usize::try_from(number(at)).expect("small");
+    let (list, len) = (small(16), small(20));
+    let key = usize::from(u16::from_be_bytes([bytes[list + 14], bytes[list + 15]]));
+    (list + key..list + len)
+        .step_by(10)
+        .map(|at| (at, number(at + 2).into(), number(at + 6).into()))
+        .collect()
+}
+
+/// Where the free list of a file names a segment.
+fn listed_at(bytes: &[u8], first: u64, last: u64) -> usize {
+    let list = free_list(bytes);
+    let found = list.iter().find(|s| (s.1, s.2) == (first, last));
+    found.expect("the free list names the space").0
+}
+
+/// A file of long objects, those of `gone` removed by an update; and where
+/// each object is or was, in the order of `names`.
+fn with_removed(path: &Path, names: &[&str], gone: &[&str]) -> Vec<u64> {
+    let f = FileWriter::create(path, WriteOptions::new()).expect("create");
+    for name in names {
+        let text = "0123456789".repeat(20);
+        f.put(name, &Named::new(*name, text)).expect("put");
+    }
+    f.finish().expect("finish");
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let root = file.root();
+    let at = |name: &&str| root.key(name, None).expect("key").offset().get();
+    let places = names.iter().map(at).collect();
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+    for name in gone {
+        f.remove(name).expect("remove");
+    }
+    f.finish().expect("finish");
+    places
+}
+
+/// A free list that names the same space twice gives it out once: two
+/// objects were written there, one over the other.
+#[test]
+fn space_listed_twice_is_given_once() {
+    let dir = Dir::new("twice");
+    let path = dir.0.join("f.root");
+    let at = with_removed(&path, &["a", "x", "b", "y", "c"], &["x", "y"]);
+    let mut bytes = std::fs::read(&path).expect("read");
+    let second = listed_at(&bytes, at[3], at[4] - 1);
+    bytes[second..second + 10].copy_from_slice(&segment(at[1], at[2] - 1));
+    std::fs::write(&path, bytes).expect("write");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    // As long as what was there: the space holds one of them.
+    let (one, two) = ("9876543210".repeat(20), "1357924680".repeat(20));
+    f.put("p", &Named::new("p", &one)).expect("put");
+    f.put("q", &Named::new("q", &two)).expect("put");
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    for (name, title) in [("p", one), ("q", two)] {
+        let read = file.get::<Named>(name).expect(name);
+        assert_eq!(read, Named::new(name, title));
+    }
+    let place = file.root().key("p", None).expect("key").offset().get();
+    assert_eq!(place, at[1], "the space is used");
+}
+
+/// Of a free segment that starts with a marker and goes on past where the
+/// records can be followed, what the marker covers is used.
+#[test]
+fn a_segment_is_free_up_to_where_the_records_stop() {
+    let dir = Dir::new("part");
+    let path = dir.0.join("f.root");
+    let at = with_removed(&path, &["a", "x", "y", "b"], &["x", "y"]);
+    let mut bytes = std::fs::read(&path).expect("read");
+    listed_at(&bytes, at[1], at[3] - 1);
+    let small = |n: u64| usize::try_from(n).expect("small");
+    let marker = -i32::try_from(at[2] - at[1]).expect("small");
+    bytes[small(at[1])..][..4].copy_from_slice(&marker.to_be_bytes());
+    bytes[small(at[2])..][..4].fill(0);
+    std::fs::write(&path, &bytes).expect("write");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "")).expect("put");
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let place = file.root().key("n", None).expect("key").offset().get();
+    assert_eq!(place, at[1], "the space is used");
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+    let after = std::fs::read(&path).expect("read");
+    let list = free_list(&after);
+    assert!(
+        !list.iter().any(|s| s.1 <= place && place <= s.2),
+        "the list names an object: {list:?}"
+    );
+    let rest = small(at[2])..small(at[3]);
+    assert_eq!(after[rest.clone()], bytes[rest], "written to");
+}
+
 /// A free list that is damaged and names objects in use does not get them
 /// written over, wherever it says the free space ends: in space with no
 /// marker, nothing but the records says what is free.
@@ -836,26 +949,17 @@ fn a_free_list_that_lies_frees_no_object() {
     let mut bytes = std::fs::read(&path).expect("read");
     let small = |n: u64| usize::try_from(n).expect("small");
     bytes[small(hole)..small(hole) + 4].fill(0);
-    // The segment in the free list: its version, its first byte, its last.
-    let says = |last: u64| {
-        let mut segment = 1u16.to_be_bytes().to_vec();
-        for n in [hole, last] {
-            segment.extend(u32::try_from(n).expect("small").to_be_bytes());
-        }
-        segment
-    };
-    let listed = says(b - 1);
-    let found: Vec<usize> = (0..bytes.len() - listed.len())
-        .filter(|&i| bytes[i..].starts_with(&listed))
-        .collect();
-    assert_eq!(found.len(), 1, "the free list names the space");
+    let listed = listed_at(&bytes, hole, b - 1);
     for last in [b, b + 100, b + 101, b + 700, c - 1, c + 300] {
-        bytes[found[0]..found[0] + listed.len()].copy_from_slice(&says(last));
+        bytes[listed..listed + 10].copy_from_slice(&segment(hole, last));
         std::fs::write(&path, &bytes).expect("write");
         let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
         // Longer than the space there is.
         f.put("n", &Named::new("n", "n".repeat(1100))).expect("put");
         f.finish().expect("finish");
+        let after = std::fs::read(&path).expect("read");
+        let named = small(hole)..small(last) + 1;
+        assert_eq!(after[named.clone()], bytes[named], "written to: {last}");
         let file = File::open(&path, ReadOptions::new()).expect("open");
         for name in ["a", "b", "c"] {
             let read = file.get::<Named>(name).expect(name);
@@ -889,12 +993,13 @@ fn free_space_without_a_marker_stays_free() {
     f.remove("second").expect("remove");
     f.finish().expect("finish");
     let mut bytes = std::fs::read(&path).expect("read");
-    for at in gaps {
+    let gaps = gaps.map(|at| {
         let marker = i32::from_be_bytes(bytes[at..at + 4].try_into().expect("four"));
         assert!(marker < -50, "a gap: {marker}");
         bytes[at..at + 4].fill(0);
-    }
-    std::fs::write(&path, bytes).expect("write");
+        at..at + usize::try_from(-marker).expect("small")
+    });
+    std::fs::write(&path, &bytes).expect("write");
     let report = || {
         let file = File::open(&path, ReadOptions::new()).expect("open");
         file.check().expect("check")
@@ -915,6 +1020,10 @@ fn free_space_without_a_marker_stays_free() {
     f.put("m", &Named::new("m", "")).expect("put");
     f.finish().expect("finish");
     assert!(report().is_ok());
+    let written = std::fs::read(&path).expect("read");
+    for gap in gaps {
+        assert_eq!(written[gap.clone()], bytes[gap], "written to");
+    }
     assert_eq!(keys(&path), ["a", "b", "c", "n", "m"]);
     let file = File::open(&path, ReadOptions::new()).expect("open");
     for name in ["a", "b", "c"] {

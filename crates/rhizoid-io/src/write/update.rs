@@ -577,14 +577,19 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
     // kept only where the walk finds a gap (ROOT marks freed space).
     let old_free = reader.free_list()?;
     let (begin, end) = (reader.header().begin(), reader.header().end);
-    let mut gaps = Vec::new();
+    // Each from its start to past its end; gaps that touch are one.
+    let mut gaps: Vec<(u64, u64)> = Vec::new();
     let mut blobs = Vec::new();
     let mut at = begin.get();
     let stopped = walk(reader.source(), begin, end, &[], &mut |s| {
         match s {
             Step::Gap { len } => {
-                gaps.push((at, at.saturating_add(len)));
-                at = at.saturating_add(len);
+                let past = at.saturating_add(len);
+                match gaps.last_mut() {
+                    Some(g) if g.1 == at => g.1 = past,
+                    _ => gaps.push((at, past)),
+                }
+                at = past;
             }
             Step::Record(k) => {
                 at = at.saturating_add(u64::from(k.nbytes));
@@ -596,11 +601,16 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
         }
         Ok(())
     })?;
+    // Of a segment that goes past where the walk stopped, what comes before.
+    let before = |s: &FreeSegment| FreeSegment {
+        first: s.first,
+        last: s.last.min(FileOffset::new(at.saturating_sub(1))),
+    };
     let free = old_free
         .iter()
         .filter(|s| s.last < end)
+        .map(before)
         .filter(|s| borne_out(&gaps, s))
-        .copied()
         .collect();
     // Free space without a marker (uproot's, some of ATLAS's) stops the walk.
     // The rest of the list is not checked then, so nothing is written there;
@@ -614,7 +624,8 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
         }));
     }
     Ok(Walked {
-        free,
+        // A list may name the same space twice: it is given out once.
+        free: merge(free),
         unproven: merge(unproven),
         blobs,
     })

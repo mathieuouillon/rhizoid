@@ -101,11 +101,14 @@ key list or the class descriptions takes the first free segment that holds it, a
 is left of the segment is marked as a gap again. Only segments that the records bear
 out are used: the free list names them and a walk of the file finds a gap there. The old
 file refers to none of that space, so the first rule holds, and a file updated many
-times stays near the size of what it holds. The walk stops at free space without a marker,
-which uproot leaves, and some of ATLAS's files have. Whether the space listed past there is
-free cannot be told from its bytes, which may be those of an old record: it stays in the
-list, and the update neither writes to it nor marks it. Baskets, `RNTuple` pages and the free list
+times stays near the size of what it holds. Baskets, `RNTuple` pages and the free list
 itself always go to the end.
+
+The walk stops at free space without a marker, which uproot can leave, and some of
+ATLAS's files have. Whether the space listed past there is free cannot be told from its
+bytes, which may be those of an old record: it stays in the list, and the update neither
+writes to it nor marks it. Listed space that still holds a whole old record, which uproot
+leaves too, is a record for the walk: it is dropped from the list.
 
 ## An update that fails
 
