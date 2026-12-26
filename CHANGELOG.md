@@ -356,7 +356,9 @@ All notable changes, per release.
 - A tree that an update extends (`IfExists::Extend`) keeps its title, weight,
   aliases, friends, user information, table of references and settings, such
   as its colours. They were lost without a word: the title was empty and the
-  weight 1. `TreeOptions::title` gives it another title. Its index
+  weight 1. `TreeOptions::title` gives it another title. The entries of a
+  cluster (`fAutoFlush`) and the compression of its branches become those of
+  the new entries. Given no entries, the tree is left as it is. Its index
   (`TTree::BuildIndex`) is still dropped, which the documentation now says:
   it does not have the new entries. The table of references has a row for each
   new entry, which names no branch.

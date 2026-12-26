@@ -178,9 +178,14 @@ pub enum IfExists {
     /// information) cannot be extended (`Unsupported`).
     ///
     /// A tree keeps its title, unless [`TreeOptions::title`] gives another,
-    /// and its weight, aliases, friends, user information and settings. Its
-    /// index (`TTree::BuildIndex`) is dropped, as it does not have the new
-    /// entries: build it again with ROOT. Its table of references
+    /// and its weight, aliases, friends, user information and settings, but
+    /// two: the entries of a cluster (`fAutoFlush`) and the compression of
+    /// its branches (`fCompress`) become those of the new entries, which
+    /// ROOT follows if it fills the tree further. Given no entries, the tree
+    /// is left as it is, its title and index too.
+    ///
+    /// Its index (`TTree::BuildIndex`) is dropped, as it does not have the
+    /// new entries: build it again with ROOT. Its table of references
     /// (`TTree::BranchRef`) is kept, and says of the new entries that their
     /// references name no branch.
     ///
