@@ -127,10 +127,12 @@ fn read_shared<H: SyncReadable>(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::{Condvar, Mutex};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
     use bytes::Bytes;
+    use rayon::iter::ParallelIterator;
     use rhizoid_source::ReadAt;
 
     use super::*;
@@ -257,9 +259,17 @@ mod tests {
 
     /// The bytes of a file that `write` writes a tree to, uncompressed.
     fn written(name: &str, write: impl FnOnce(&FileWriter) -> Result<()>) -> Vec<u8> {
+        compressed(crate::Compression::NONE, name, write)
+    }
+
+    fn compressed(
+        compression: crate::Compression,
+        name: &str,
+        write: impl FnOnce(&FileWriter) -> Result<()>,
+    ) -> Vec<u8> {
         let name = format!("rhizoid-{name}-{}.root", std::process::id());
         let path = std::env::temp_dir().join(name);
-        let options = WriteOptions::new().compression(crate::Compression::NONE);
+        let options = WriteOptions::new().compression(compression);
         let f = FileWriter::create(&path, options).expect("create");
         write(&f).expect("write");
         f.finish().expect("write");
@@ -442,6 +452,67 @@ mod tests {
             });
         }
         assert_eq!(failed, 1);
+    }
+
+    /// Bytes fetched once for each batch, when a thread begins it.
+    struct Begun(Vec<u8>, Arc<Batches>);
+
+    /// How many batches each thread of a pool is reading.
+    #[derive(Default)]
+    struct Batches([AtomicUsize; 4]);
+
+    impl Batches {
+        fn mine(&self) -> Option<&AtomicUsize> {
+            self.0.get(rayon::current_thread_index()?)
+        }
+    }
+
+    impl ReadAt for Begun {
+        fn len(&self) -> std::io::Result<u64> {
+            ReadAt::len(&self.0)
+        }
+        fn read_at(&self, range: Range<FileOffset>) -> std::io::Result<Bytes> {
+            self.0.read_at(range)
+        }
+        fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> std::io::Result<Vec<Bytes>> {
+            if let Some(mine) = self.1.mine() {
+                let others = mine.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(others, 0, "a batch was begun inside another");
+            }
+            self.0.read_ranges(ranges)
+        }
+    }
+
+    /// Of more batches than threads read in parallel, no thread begins one
+    /// inside another.
+    #[test]
+    fn a_thread_holds_one_batch() {
+        const ENTRIES: u64 = 4096;
+        type Eight = (u64, u64, u64, u64, u64, u64, u64, u64);
+        let options = TreeOptions::new().column_names(["a", "b", "c", "d", "e", "f", "g", "h"]);
+        let options = options.cluster_entries(ENTRIES);
+        // Slow to unpack, that threads wait for one another.
+        let lzma = crate::Compression::lzma::<1>();
+        let bytes = compressed(lzma, "batches", |f| {
+            let mut t = f.tree::<Eight>("t", options)?;
+            let i = (0..16 * ENTRIES).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            t.extend(i.map(|i| (i, i, i, i, i, i, i, i)))?;
+            t.finish()
+        });
+        let reading = Arc::new(Batches::default());
+        let source = Begun(bytes, Arc::clone(&reading));
+        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let tree = file.tree("t").expect("tree");
+        pool(4).install(|| {
+            for batches in 4..=16 {
+                let reader = tree.reader().limit(batches * ENTRIES);
+                reader.par_batches().expect("batches").for_each(|batch| {
+                    batch.expect("read");
+                    let mine = reading.mine().expect("of the pool");
+                    assert_eq!(mine.fetch_sub(1, Ordering::Relaxed), 1);
+                });
+            }
+        });
     }
 
     fn ones(costs: &[(u64, usize)], threads: usize) -> Option<Vec<bool>> {

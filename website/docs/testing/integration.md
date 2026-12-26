@@ -112,6 +112,8 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 - `kept_baskets.rs`: batches that end inside baskets, of every small tree of the test
   data: each is what its entries are, each basket is fetched and unpacked once, and what
   is kept stays within the limits.
+- `peak_memory.rs`: the most memory a batch takes, on one thread and on eight, against
+  the limit (Linux).
 - `switched_off.rs`, `unread.rs`: branches that hold none of their tree's entries;
   branches ROOT writes that rhizoid once could not read.
 - `chain.rs`, `reading.rs`, `tolerant.rs`, `bounds.rs`: chains of files; patterns,
