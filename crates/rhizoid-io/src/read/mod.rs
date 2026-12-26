@@ -1158,6 +1158,12 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// the others is read again, alone. The batches, and the error of one
     /// that fails, are the same.
     ///
+    /// A thread that waits for the columns of a batch may begin other work of
+    /// the pool. If you read several files or trees in parallel on it
+    /// yourself, a thread may so begin another file and hold both: the
+    /// `par_batches` of a [`Chain`](crate::Chain) does not, with as many
+    /// batches as threads or more.
+    ///
     /// # Errors
     ///
     /// The error of the first step that failed: `NotFound` or

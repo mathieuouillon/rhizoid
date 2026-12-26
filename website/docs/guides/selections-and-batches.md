@@ -222,5 +222,10 @@ unpacked pages. The unpacked baskets take no more than an object may, all thread
 together: a column whose basket does not fit beside the others is read again, alone.
 `par_batches` holds whole batches, about one for each thread.
 
+If you read several files in parallel yourself, with a `par_iter` over their names, a
+thread that waits for the columns of one may begin another, and hold both, and in that
+one another. The `par_batches` of a [chain](reading-trees.md#chains) of the files does
+not, with as many batches as threads or more: it reads the columns of each in turn.
+
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.
