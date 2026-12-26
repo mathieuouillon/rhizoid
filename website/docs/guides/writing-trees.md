@@ -52,7 +52,8 @@ assert_eq!(names, ["run", "good", "p", "nhit", "hit_e", "hit_id", "label"]);
 ```
 
 A counter is written just before the first field that uses it. Without
-`#[root(count = …)]`, the counter of a field `hits` is `n_hits`.
+`#[root(count = …)]`, the counter of a field `hits` is `n_hits`. Columns name theirs
+[in the options](#lists-that-share-a-counter).
 
 ## Several trees at once
 
@@ -174,6 +175,42 @@ bitsets and owned values (`columnar::Owned`). The type
 of a column is `FieldType::try_from(&column)`. A batch whose
 column has another type than it was declared with is refused whole.
 
+## Lists that share a counter
+
+A column of lists has a counter of its own, `n_pt` for `pt`, unless
+`TreeOptions::counters` names another, by the column's name or a pattern (`*` is any
+letters, `?` one). This holds for `put_tree` and `tree_columns`:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+
+let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
+let charge = vec![vec![1, -1], vec![1]];
+let options = TreeOptions::new().counters([("Muon_*", "nMuon")]);
+
+let f = FileWriter::create("muons.root", WriteOptions::new())?;
+f.put_tree("Events", [("Muon_pt", pt.clone().into()), ("Muon_charge", charge.into())], options.clone())?;
+let uneven = vec![vec![1], vec![1]];
+let wrong = f.put_tree("Uneven", [("Muon_pt", pt.into()), ("Muon_charge", uneven.into())], options).unwrap_err();
+assert_eq!(wrong.kind(), ErrorKind::InvalidInput);   // entry 0 has 2 values, and 1
+f.finish()?;
+
+let tree = File::open("muons.root", ReadOptions::new())?.tree("Events")?;
+let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
+assert_eq!(names, ["nMuon", "Muon_pt", "Muon_charge"]);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The counter may be a column too, of integers: it keeps its type, and a batch where it is
+not the number of values is refused. `Tree::counters` gives the counters of a tree you
+read, so that [a skim](../cookbook/skim.md#every-branch-without-a-struct) keeps them. An
+`RNTuple` has no counters: each of its lists says its own length.
+
 ## Clusters and baskets
 
 | Option | Default | Meaning |
@@ -184,6 +221,7 @@ column has another type than it was declared with is refused whole.
 | `basket_bytes` | 128,000 | largest uncompressed basket, what reading one entry costs |
 | `compression` | the file's | how the baskets are compressed |
 | `branch_compression` | the tree's | the same, of one branch |
+| `counters` | `n_` and the column's name | which branch counts [each column of lists](#lists-that-share-a-counter) |
 | `if_exists` | `Refuse` | what to do about [a tree that is there](updating-files.md#extending-a-tree) |
 
 - Memory while writing is about one cluster per open tree.

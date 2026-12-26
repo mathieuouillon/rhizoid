@@ -1711,6 +1711,50 @@ impl Tree {
         found
     }
 
+    /// The branch that counts each of these columns, of those that are lists
+    /// of numbers behind a counter (`Muon_pt[nMuon]/F`): pairs of the column
+    /// and its counter, what [`TreeOptions::counters`] takes to write them
+    /// as they are here.
+    ///
+    /// ```
+    /// use rhizoid_io::{File, ReadOptions};
+    /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+    /// let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// let counters = tree.counters(["f32", "jet_pt"])?;
+    /// assert_eq!(counters, [("jet_pt".to_owned(), "njet_pt".to_owned())]);
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// A counter that shares its branch with other leaves (`n/I:x/F`) goes
+    /// by its leaf's name. The lists of a `std::vector` branch have none.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a column the tree does not have.
+    pub fn counters<N: AsRef<str>>(
+        &self,
+        columns: impl IntoIterator<Item = N>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for name in columns {
+            let name = name.as_ref();
+            let branch = self.branch_or_err(name)?;
+            let Some(leaf) = branch.leaves.first().and_then(Leaf::count_leaf) else {
+                continue;
+            };
+            // What is not a list of numbers is not written behind a counter.
+            if !branch.field_type().is_ok_and(|ty| write::is_counted(&ty)) {
+                continue;
+            }
+            let counter = match self.counter(branch, leaf) {
+                Some(b) if b.leaves.len() == 1 => b.unique_name(),
+                _ => leaf,
+            };
+            out.push((name.to_owned(), counter.to_owned()));
+        }
+        Ok(out)
+    }
+
     /// The entry ranges of the clusters: reading whole clusters reads whole
     /// baskets.
     pub fn clusters(&self) -> &[Range<u64>] {

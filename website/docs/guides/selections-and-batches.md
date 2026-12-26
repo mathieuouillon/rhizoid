@@ -88,6 +88,9 @@ assert_eq!(jets.len(), passing.len());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+To write what passes to a file, every branch of it and with the same counters, see
+[the skim](../cookbook/skim.md#every-branch-without-a-struct).
+
 ## Several columns: the reader
 
 `tree.reader()` reads several branches together, one batch at a time. A batch is

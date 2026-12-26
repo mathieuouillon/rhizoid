@@ -123,6 +123,19 @@ impl<S: AsyncSource> AsyncTree<S> {
         self.tree.find_branch(name)
     }
 
+    /// The branch that counts each of these columns, of those that have one
+    /// (see [`Tree::counters`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::counters`].
+    pub fn counters<N: AsRef<str>>(
+        &self,
+        columns: impl IntoIterator<Item = N>,
+    ) -> Result<Vec<(String, String)>> {
+        self.tree.counters(columns)
+    }
+
     /// The entry ranges of the clusters.
     pub fn clusters(&self) -> &[Range<u64>] {
         self.tree.clusters()

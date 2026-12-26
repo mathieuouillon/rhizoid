@@ -37,6 +37,13 @@ All notable changes, per release.
   The docs of profiles now say to give their sums of squares (`with_sumw2`),
   without which ROOT 6.42 crashes, and the recipe that merges histograms
   refuses a pair of which only one has its sums, where its mean was wrong.
+- **Columns that share a counter.** `TreeOptions::counters([("Muon_*",
+  "nMuon")])` names the branch that counts columns of lists, in `put_tree`
+  and `tree_columns`, where each had one of its own (`n_Muon_pt`). The
+  counter may be a column too, whose values are checked, or is made from
+  the lists. `Tree::counters` gives those of a tree that is read, so a skim
+  keeps its layout: one of a NanoAOD file has its 1,504 branches, where it
+  had 1,967. The skim recipe shows it.
 
 ### Changed
 

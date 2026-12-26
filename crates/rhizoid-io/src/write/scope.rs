@@ -319,8 +319,8 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a column of a type a tree has no branch for; as
-    /// [`tree`](Self::tree).
+    /// `Unsupported` for a column of a type a tree has no branch for; those
+    /// of [`TreeOptions::counters`]; as [`tree`](Self::tree).
     pub fn tree_columns(
         &self,
         name: &str,
@@ -353,9 +353,9 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for columns of different lengths, or two of one name;
-    /// `Unsupported` for one of a type a tree has no branch for; as
-    /// [`tree`](Self::tree).
+    /// `InvalidInput` for columns of different lengths, two of one name, or
+    /// lists that disagree with their counter; as
+    /// [`tree_columns`](Self::tree_columns).
     /// Whatever the error, nothing of the tree is in the file, and its
     /// name is free again.
     pub fn put_tree<S: Into<String>>(
