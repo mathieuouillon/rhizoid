@@ -4,7 +4,8 @@ use core::fmt;
 use core::ops::Range;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rhizoid_source::{FileOffset, ReadAt};
 
@@ -70,7 +71,10 @@ impl ReadLimits {
 
     /// Sets the largest decompressed object accepted. The default is 1 GiB.
     /// One read (of an object, a branch, a field) decodes to at most 8 times
-    /// this, plus 64 bytes for each byte of the file.
+    /// this, plus 64 bytes for each byte of the file. The baskets of a tree
+    /// that a batch holds unpacked at once take no more than this together,
+    /// however many threads read it; a batch of an `RNTuple` holds no more
+    /// unpacked than the pages of its columns.
     #[must_use]
     pub const fn max_object_bytes(mut self, bytes: u64) -> Self {
         self.max_object_bytes = bytes;
@@ -493,13 +497,39 @@ pub struct File {
 /// How one of several columns is read, so that all are what they are when
 /// read one after the other.
 struct Apart {
-    /// Whether others are read at the same time, each on a thread: it then
-    /// stays on its own. One that waited there for others to unpack its
-    /// baskets might be given a whole column to read meanwhile, and in that
-    /// one another, with no bound but the stack's end.
-    one_thread: bool,
+    /// With others read at the same time, each on a thread: it then stays on
+    /// its own. One that waited there for others to unpack its baskets might
+    /// be given a whole column to read meanwhile, and in that one another,
+    /// with no bound but the stack's end.
+    beside: Option<Beside>,
+    /// Whether it was given up, for want of room beside the others.
+    crowded: AtomicBool,
     /// What was tolerated in it, to be recorded in the columns' order.
     diagnostics: Mutex<Vec<Diagnostic>>,
+}
+
+/// What the columns read at the same time have in common: the bytes of the
+/// baskets they hold unpacked, all together.
+#[derive(Clone, Debug, Default)]
+pub struct Beside(Arc<Mutex<u64>>);
+
+/// The bytes of the baskets a column holds unpacked beside others, until
+/// this is dropped.
+pub(crate) struct Room {
+    beside: Beside,
+    bytes: u64,
+}
+
+impl Beside {
+    fn held(&self) -> MutexGuard<'_, u64> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        *self.beside.held() -= self.bytes;
+    }
 }
 
 /// What a file's source is, for how a batch asks it for bytes.
@@ -967,13 +997,14 @@ impl File {
         }
     }
 
-    /// The same file, to read one of several columns with, on one thread or
-    /// not: what is tolerated in it is given by [`told`](Self::told), and
-    /// not recorded.
-    pub(crate) fn apart(&self, one_thread: bool) -> Self {
+    /// The same file, to read one of several columns with, on one thread
+    /// `beside` those read at the same time, or alone: what is tolerated in
+    /// it is given by [`told`](Self::told), and not recorded.
+    pub(crate) fn apart(&self, beside: Option<&Beside>) -> Self {
         Self {
             apart: Some(Arc::new(Apart {
-                one_thread,
+                beside: beside.cloned(),
+                crowded: AtomicBool::new(false),
                 diagnostics: Mutex::default(),
             })),
             ..self.clone()
@@ -990,6 +1021,40 @@ impl File {
                 .unwrap_or_else(PoisonError::into_inner);
             core::mem::take(&mut *told)
         })
+    }
+
+    /// Whether the column read through this handle of [`apart`](Self::apart)
+    /// was given up, and is to be read alone.
+    #[cfg(feature = "rayon")]
+    pub(crate) fn crowded(&self) -> bool {
+        let crowded = |apart: &Arc<Apart>| apart.crowded.load(Ordering::Relaxed);
+        self.apart.as_ref().is_some_and(crowded)
+    }
+
+    /// Room to unpack baskets of so many bytes, beside the columns read at
+    /// the same time, if there are: all together they hold no more than the
+    /// largest object. Past that this column is given up, and does not wait:
+    /// it may itself hold what others wait for.
+    pub(crate) fn room(&self, bytes: u64) -> Result<Option<Room>> {
+        let Some(apart) = &self.apart else {
+            return Ok(None);
+        };
+        let Some(beside) = &apart.beside else {
+            return Ok(None);
+        };
+        let mut held = beside.held();
+        let all = held.checked_add(bytes);
+        let Some(all) = all.filter(|&all| all <= self.max_object_bytes()) else {
+            apart.crowded.store(true, Ordering::Relaxed);
+            return Err(Error::limit_exceeded(
+                "the baskets of the columns read together are too large",
+            ));
+        };
+        *held = all;
+        Ok(Some(Room {
+            beside: beside.clone(),
+            bytes,
+        }))
     }
 
     /// `f` of each of `items`: as [`par_map`](crate::par_map), but on this
@@ -1016,7 +1081,9 @@ impl File {
     }
 
     fn one_thread(&self) -> bool {
-        self.apart.as_ref().is_some_and(|apart| apart.one_thread)
+        self.apart
+            .as_ref()
+            .is_some_and(|apart| apart.beside.is_some())
     }
 
     /// The same file, noted as opened from `location`.

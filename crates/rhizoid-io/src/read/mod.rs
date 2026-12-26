@@ -51,7 +51,7 @@ use crate::columnar::{Batch, Column, ColumnType, ColumnTypes, Interpretation};
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
-use crate::file::File;
+use crate::file::{Beside, File};
 use crate::ntuple::RNTuple;
 use crate::tree::{Branch, Tree};
 
@@ -712,7 +712,7 @@ pub trait SyncReadable: Readable + Sync {
     /// (see `File::apart`).
     #[doc(hidden)]
     #[must_use]
-    fn apart(&self, one_thread: bool) -> Self;
+    fn apart(&self, beside: Option<&Beside>) -> Self;
 }
 
 impl sealed::Sealed for Tree {}
@@ -814,8 +814,8 @@ impl SyncReadable for Tree {
     fn file_(&self) -> &File {
         self.file()
     }
-    fn apart(&self, one_thread: bool) -> Self {
-        Tree::apart(self, one_thread)
+    fn apart(&self, beside: Option<&Beside>) -> Self {
+        Tree::apart(self, beside)
     }
 }
 
@@ -1151,7 +1151,10 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// on the current pool, where that is quicker: each thread then holds
     /// the stored bytes of its column and one basket of it (or all its
     /// pages) unpacked, where one column at a time is held without it. The
-    /// batches, and the error of one that fails, are the same.
+    /// baskets unpacked at once take no more than `max_object_bytes`
+    /// together, as without it: a column whose basket does not fit beside
+    /// the others is read again, alone. The batches, and the error of one
+    /// that fails, are the same.
     ///
     /// # Errors
     ///

@@ -61,7 +61,9 @@ All notable changes, per release.
   branches of 32,000 events of a CMS file take 0.19 s instead of 0.69 s,
   and 26 of 1.2 million of an LHCb file 77 ms instead of 350 ms. Values and
   errors are the same. Each thread holds the stored bytes and an unpacked
-  basket of its column. `par_batches` does so when there are fewer batches than threads.
+  basket of its column, the baskets no more than
+  `ReadLimits::max_object_bytes` together. `par_batches` does so when there
+  are fewer batches than threads.
 - **Small batches of a tree read each basket once.** A reader of a tree
   (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
   the basket of each branch that a batch ends inside of for the next one,

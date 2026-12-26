@@ -41,7 +41,7 @@ use crate::columnar::{Column, FieldType, Interpretation, Record, Strings, extend
 use crate::compress;
 use crate::core::error::{Context, Error, Result};
 use crate::core::names::instead;
-use crate::file::{Allowance, File};
+use crate::file::{Allowance, Beside, File};
 use crate::read::{
     EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, inside, sealed, touching,
 };
@@ -770,9 +770,9 @@ impl SyncReadable for RNTuple {
     fn file_(&self) -> &File {
         &self.file
     }
-    fn apart(&self, one_thread: bool) -> Self {
+    fn apart(&self, beside: Option<&Beside>) -> Self {
         Self {
-            file: self.file.apart(one_thread),
+            file: self.file.apart(beside),
             ..self.clone()
         }
     }

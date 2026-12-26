@@ -52,7 +52,7 @@ use crate::core::error::{
     Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result, ResultExt,
 };
 use crate::core::names::instead;
-use crate::file::File;
+use crate::file::{Beside, File, Room};
 use crate::read::{EntrySelection, inside};
 use crate::streamer::{
     self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
@@ -1522,9 +1522,9 @@ impl Tree {
 
     /// The same tree, to read one of several branches with
     /// (see `File::apart`).
-    pub(crate) fn apart(&self, one_thread: bool) -> Self {
+    pub(crate) fn apart(&self, beside: Option<&Beside>) -> Self {
         Self {
-            file: self.file.apart(one_thread),
+            file: self.file.apart(beside),
             ..self.clone()
         }
     }
@@ -2128,7 +2128,8 @@ impl Tree {
             let end = runs.last().map_or(0, |r| r.end);
             let mut rest = baskets.into_iter().peekable();
             while rest.peek().is_some() {
-                for (b, decoded) in self.decode_window(&mut rest) {
+                let (window, _room) = self.decode_window(&mut rest)?;
+                for (b, decoded) in window {
                     // The next batch may need the rest of it.
                     let more = b.entries.end > end && self.kept.is_some();
                     let basket = self.whole_basket(branch, &interp, b, decoded?, more)?;
@@ -2374,6 +2375,8 @@ enum DecodedBasket {
     Kept(Arc<basket::Basket>),
 }
 
+type DecodedJob<'b> = (&'b BasketRef, Result<DecodedBasket>);
+
 impl Tree {
     /// The file a branch's baskets are in: the tree's, or another.
     fn file_of(&self, branch: &Branch) -> Result<File> {
@@ -2429,10 +2432,10 @@ impl Tree {
     }
 
     /// Fetches the records of the baskets of `branch` that are on disk, and
-    /// were not kept, in one vector read. They
-    /// are decoded a window at a time ([`decode_window`](Self::decode_window)),
-    /// so that no more decompressed bytes are alive at once than the
-    /// largest basket allowed.
+    /// were not kept, in one vector read. They are decoded a window at a time
+    /// ([`decode_window`](Self::decode_window)), so that no more decompressed
+    /// bytes are alive at once than the largest basket allowed, those of the
+    /// columns read at the same time included.
     fn fetch<'b>(
         &self,
         file: &File,
@@ -2480,11 +2483,12 @@ impl Tree {
     /// object together (but always one), so that no more is held
     /// decompressed than one basket could be. In parallel with the `rayon`
     /// feature, if any is compressed (those stored as they are only take a
-    /// copy, not worth waking threads for).
+    /// copy, not worth waking threads for). With the room they take beside
+    /// the columns read at the same time, to be held while they are.
     fn decode_window<'b>(
         &self,
         rest: &mut Peekable<impl Iterator<Item = (&'b BasketRef, Stored)>>,
-    ) -> Vec<(&'b BasketRef, Result<DecodedBasket>)> {
+    ) -> Result<(Vec<DecodedJob<'b>>, Option<Room>)> {
         let (most, limit) = (self.file.par_window(), self.file.max_object_bytes());
         let mut held = 0_u64;
         let mut jobs = Vec::new();
@@ -2501,6 +2505,7 @@ impl Tree {
             let Some(next) = next else { break };
             jobs.push(next);
         }
+        let room = self.file.room(held)?;
         let compressed = |stored: &Stored| match stored {
             Stored::Record(Some(record)) => basket::is_compressed(record),
             _ => false,
@@ -2517,7 +2522,8 @@ impl Tree {
         } else {
             jobs.iter().map(decode).collect()
         };
-        jobs.into_iter().map(|(b, _)| b).zip(decoded).collect()
+        let window = jobs.into_iter().map(|(b, _)| b).zip(decoded).collect();
+        Ok((window, room))
     }
 
     /// Decodes basket `b`, from `record` when it is on disk.

@@ -15,6 +15,7 @@ use super::prefetch::within;
 use super::{Request, SyncReadable};
 use crate::columnar::Column;
 use crate::core::error::Result;
+use crate::file::Beside;
 
 /// The fewest stored bytes worth waking threads for: less is read in tens
 /// of microseconds.
@@ -95,23 +96,30 @@ fn read_shared<H: SyncReadable>(
     runs: &[Range<u64>],
     on_one_thread: &[bool],
 ) -> Result<Vec<Column>> {
+    let beside = Beside::default();
     let read = |(column, one_thread): (&Request, bool)| {
-        let handle = handle.apart(one_thread);
+        let handle = handle.apart(one_thread.then_some(&beside));
         let read = handle.read_column(&column.name, column.wanted, runs);
-        (read, handle.file_().told())
+        let file = handle.file_();
+        (read, file.told(), file.crowded())
     };
     let columns: Vec<_> = columns.iter().zip(on_one_thread.iter().copied()).collect();
     let (ones, others): (Vec<_>, Vec<_>) = columns.iter().copied().partition(|(_, one)| *one);
     let mut others = others.into_iter().map(read).collect::<Vec<_>>().into_iter();
     let mut ones = crate::par_map(&ones, |&c| read(c)).into_iter();
-    let in_order = columns
-        .iter()
-        .filter_map(|(_, one)| if *one { ones.next() } else { others.next() });
+    let in_order = columns.iter().filter_map(|&(column, one)| {
+        let done = if one { ones.next() } else { others.next() };
+        done.map(|done| (column, done))
+    });
     // Up to the first that failed, as in turn.
     let mut out = Vec::with_capacity(columns.len());
-    for (read, told) in in_order {
+    for (column, (mut done, mut told, crowded)) in in_order {
+        if crowded {
+            // Its baskets did not fit beside those of the others.
+            (done, told, _) = read((column, false));
+        }
         handle.file_().add_diagnostics(told);
-        out.push(read?);
+        out.push(done?);
     }
     Ok(out)
 }
@@ -325,14 +333,29 @@ mod tests {
     fn a_column_beside_others_stays_on_its_thread() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
         let file = File::open(data, ReadOptions::new()).expect("open");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
+        let ntuples = File::open(data, ReadOptions::new()).expect("open");
+        let mut keys = ntuples.keys().map(|k| k.name().to_owned());
+        let ntuple = keys.find_map(|k| ntuples.rntuple(&k).ok());
+        let ntuple = ntuple.expect("an RNTuple");
+        let beside = Beside::default();
         pool(4).install(|| {
             let thread = || rayon::current_thread_index();
             let on = |file: &File| file.par_map(&[(); 200], |()| thread());
-            let one = file.apart(true);
+            let one = file.apart(Some(&beside));
             assert_eq!(on(&one), [thread(); 200]);
             assert_eq!(one.par_window(), 1);
-            assert_eq!(file.apart(false).par_window(), 8);
+            assert_eq!(file.apart(None).par_window(), 8);
             assert_eq!(file.par_window(), 8);
+            // So do those of a tree and of an `RNTuple`.
+            let tree = file.tree("events").expect("tree");
+            assert_eq!(
+                SyncReadable::apart(&tree, Some(&beside))
+                    .file_()
+                    .par_window(),
+                1
+            );
+            assert_eq!(ntuple.apart(Some(&beside)).file_().par_window(), 1);
             // Batches in parallel read their columns so only if fewer.
             assert!(threads_left(3));
             assert!(!threads_left(4));
@@ -345,12 +368,80 @@ mod tests {
     fn a_column_keeps_its_diagnostics() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
         let file = File::open(data, ReadOptions::new()).expect("open");
-        let one = file.apart(true);
+        let one = file.apart(Some(&Beside::default()));
         let d = Diagnostic::new(DiagnosticKind::Irregular, "odd", None);
         one.add_diagnostics(vec![d.clone()]);
         assert_eq!(file.diagnostics(), []);
         assert_eq!(one.told(), [d]);
         assert_eq!(one.told(), []);
+    }
+
+    /// Columns read at the same time hold no more unpacked, together, than
+    /// the largest object; one that finds no room is given up.
+    #[test]
+    fn columns_beside_others_share_their_room() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+        let limits = crate::ReadLimits::new().max_object_bytes(100);
+        let file = File::open(data, ReadOptions::new().limits(limits)).expect("open");
+        let beside = Beside::default();
+        let [a, b, c] = [(); 3].map(|()| file.apart(Some(&beside)));
+        let held = a.room(60).expect("room");
+        assert!(b.room(40).expect("room").is_some());
+        assert!(!b.crowded());
+        let e = b.room(41).err().expect("no room");
+        assert_eq!(e.kind(), crate::ErrorKind::LimitExceeded);
+        assert!(b.crowded() && !a.crowded() && !c.crowded());
+        assert!(c.room(u64::MAX).is_err());
+        drop(held);
+        assert!(a.room(100).is_ok());
+        // Read alone, a column takes what it did.
+        assert!(file.room(101).expect("alone").is_none());
+        assert!(file.apart(None).room(101).expect("alone").is_none());
+    }
+
+    /// What a column given up for want of room is, it is read alone for: its
+    /// values, or its own error.
+    #[test]
+    fn columns_without_room_are_read_again() {
+        let options = TreeOptions::new().column_names(["a", "b", "c"]);
+        let bytes = written("room", |f| {
+            let mut t = f.tree::<(u64, u8, u64)>("t", options)?;
+            t.extend((0..20_000).map(|i| (i, 1, i + 1)))?;
+            t.finish()
+        });
+        let open = |limit| {
+            let limits = crate::ReadLimits::new().max_object_bytes(limit);
+            let options = ReadOptions::new().limits(limits);
+            let file = File::from_source(bytes.clone(), options).expect("open");
+            file.tree("t").expect("tree")
+        };
+        let largest = |tree: &crate::tree::Tree| {
+            let before = tree.read_stats();
+            tree.read("a", 0..1).expect("a basket");
+            let after = tree.read_stats();
+            assert_eq!(after.baskets - before.baskets, 1);
+            after.bytes_decompressed - before.bytes_decompressed
+        };
+        let largest = largest(&open(1 << 30));
+        let mut failed = 0;
+        for limit in [largest, largest + 1000, largest / 2] {
+            let read = |shared: bool| {
+                read_all(open(limit).reader(), |handle, columns, runs| {
+                    if shared {
+                        return read_shared(handle, columns, runs, &[true; 3]);
+                    }
+                    read_in_turn(handle, columns, runs)
+                })
+            };
+            let wanted = read(false);
+            failed += usize::from(wanted[0].contains("limit"));
+            pool(8).install(|| {
+                for _ in 0..20 {
+                    assert_eq!(read(true), wanted, "{limit}");
+                }
+            });
+        }
+        assert_eq!(failed, 1);
     }
 
     fn ones(costs: &[(u64, usize)], threads: usize) -> Option<Vec<bool>> {

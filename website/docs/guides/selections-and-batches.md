@@ -218,7 +218,9 @@ first of them.
 Reading 200 branches of 32,000 events of a CMS file takes 0.19 s with `build` on 8
 threads, and 1.0 s on one (Ryzen 7 9700X, December 2026). More is in memory meanwhile:
 each thread holds the compressed bytes of its column and one unpacked basket, or its
-unpacked pages. `par_batches` holds whole batches, about one for each thread.
+unpacked pages. The unpacked baskets take no more than an object may, all threads
+together: a column whose basket does not fit beside the others is read again, alone.
+`par_batches` holds whole batches, about one for each thread.
 
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.
