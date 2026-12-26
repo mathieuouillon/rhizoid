@@ -104,12 +104,14 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `dcap-gsi`: dcap with GSI authentication (`gsidcap://`), with an X.509
   proxy, the door's certificate checked against the grid's authorities:
   TLS by rustls with graviola, as for `xrootd-tls`.
-- `async`: `File::open_async` and streams of batches; builds for WASM.
+- `async`: `File::open_async` and streams of batches; builds for WASM, where it
+  also gives written files their date and UUID.
 - `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 
 ## Untrusted input
 
-Decoding uses no `unsafe`, returns an error rather than panicking, and
+Decoding uses no `unsafe` of rhizoid's own (the codecs zlib-rs and
+structured-zstd have some), returns an error rather than panicking, and
 checks lengths read from a file against [`ReadLimits`] before allocating.
 A codec's panic is caught and returned as an error, unless the program is
 built with `panic = "abort"`. The decoders are fuzzed nightly.

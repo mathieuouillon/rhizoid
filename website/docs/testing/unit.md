@@ -14,7 +14,7 @@ provoke.
 | `streamer::custom` | 39 | decoders: order, versions, declining, short reads, kStreamer members, each built-in decoder's layouts |
 | `tree` | 33 | branches: names and paths, string headers, twins, counts by reference, baskets in the tree object, depth |
 | `streamer::info` | 24 | classification of elements, checksums, odd type names, two layouts of a class |
-| `compress` | 22 | each codec, block limits, damaged blocks, a codec's panic |
+| `compress` | 27 | each codec, block limits, damaged blocks, Zstandard against another decoder, a codec's panic |
 | `objects::function` | 23 | `TF1`s built from formulas and points, written as ROOT writes them; what ROOT would expand wrongly, crash on or rewrite into something else (brackets that do not match, operators without values, a power beside a comma or cut short, braces inside), refused |
 | `io::xrootd_gsi` | 18 | GSI: the wire layout, a recorded server's answer, chains, revocation lists, hosts, Diffie-Hellman, against OpenSSL |
 | `ntuple::format` | 16 | envelopes, frames, schema extensions, what is refused |

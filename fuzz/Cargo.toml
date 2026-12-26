@@ -11,6 +11,8 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = { version = "1", features = ["derive"] }
 libfuzzer-sys = "0.4"
+# The other decoder `zstd_frames` compares with.
+ruzstd = "0.9"
 rhizoid-io = { path = "../crates/rhizoid-io", features = ["_fuzz", "async", "xrootd", "xrootd-gsi", "dcap", "dcap-gsi"] }
 
 # Its own workspace: nightly-only, kept out of the main one.
@@ -135,6 +137,13 @@ bench = false
 [[bin]]
 name = "zstd_levels"
 path = "fuzz_targets/zstd_levels.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_frames"
+path = "fuzz_targets/zstd_frames.rs"
 test = false
 doc = false
 bench = false
