@@ -511,6 +511,21 @@ fn split_trees_are_extended() {
         .map(|c| c.end)
         .collect();
     assert_eq!(ends, [2, 4, 5], "a cluster per session");
+    // ROOT makes room for so many objects: the most of an entry, the last
+    // here, where the first session had one at most.
+    let tree = file.get_dyn("t").expect("tree");
+    let hits = (tree.get("fBranches").and_then(rhizoid_io::Value::as_object))
+        .and_then(|list| list.get("fObjects")?.as_list())
+        .into_iter()
+        .flatten()
+        .filter_map(rhizoid_io::Value::as_object)
+        .find(|b| b.str("fName").is_ok_and(|name| name == "hits"))
+        .expect("the branch of `hits`");
+    let most = all.iter().map(|r| r.hits.len()).max();
+    assert_eq!(
+        hits.get("fMaximum").and_then(rhizoid_io::Value::as_i64),
+        most.and_then(|n| n.try_into().ok())
+    );
     support::accounting::check_byte_totals(&path, "t");
 
     if let Ok(root) = std::env::var("RHIZOID_ROOT") {

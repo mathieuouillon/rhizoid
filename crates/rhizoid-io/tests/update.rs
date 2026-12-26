@@ -909,6 +909,85 @@ fn trees_that_cannot_be_written_again_are_refused_at_once() {
     assert!(file.keys().any(|k| k.name() == "n"));
 }
 
+/// A tree extended says how the baskets of the new entries are compressed
+/// and how many entries a cluster of them has, counts the bytes of its
+/// clusters written before the last, and keeps the room it made for entry
+/// offsets.
+#[test]
+fn extended_trees_say_how_the_new_entries_are_written() {
+    let path = out("extended_settings.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let mut t = f.tree::<Labelled>("t", TreeOptions::new()).expect("write");
+    t.extend(labelled(0..6, 5)).expect("write");
+    t.finish().expect("write");
+    f.finish().expect("write");
+    let tree = || -> DynObject {
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        file.get_dyn("t").expect("tree")
+    };
+    // More room than rhizoid makes, as in a tree of ROOT's.
+    let mut old = tree();
+    let mut list = member(&old, "fBranches")
+        .as_object()
+        .expect("a list")
+        .clone();
+    let branches = objects(&old, "fBranches").into_iter().map(|mut b| {
+        if member(&b, "fEntryOffsetLen").as_i64().expect("room") > 0 {
+            b.set("fEntryOffsetLen", 1000);
+        }
+        Value::Object(Box::new(b))
+    });
+    list.set("fObjects", Value::List(branches.collect()));
+    old.set("fBranches", list);
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("t", &old).expect("put");
+    f.finish().expect("update");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let options = TreeOptions::new()
+        .if_exists(rhizoid_io::IfExists::Extend)
+        .cluster_entries(4)
+        .compression(rhizoid_io::Compression::lzma::<5>());
+    let mut t = f.tree::<Labelled>("t", options).expect("extend");
+    t.extend(labelled(6..16, 5)).expect("extend");
+    t.finish().expect("extend");
+    f.finish().expect("update");
+
+    let new = tree();
+    assert_eq!(member(&new, "fAutoFlush").as_i64().expect("clusters"), 4);
+    let mut flushed = 0;
+    for b in objects(&new, "fBranches") {
+        let name = b.str("fName").expect("a name");
+        // ROOT's number of LZMA, level 5.
+        assert_eq!(
+            member(&b, "fCompress").as_i64().expect("setting"),
+            205,
+            "{name}"
+        );
+        let room = if name == "s" { 1000 } else { 0 };
+        assert_eq!(
+            member(&b, "fEntryOffsetLen").as_i64().expect("room"),
+            room,
+            "{name}"
+        );
+        // Clusters 0..6, 6..10, 10..14, 14..16: a basket of each.
+        let bytes = member(&b, "fBasketBytes");
+        let bytes = bytes.as_array().expect("sizes");
+        assert_eq!(
+            member(&b, "fWriteBasket").as_i64().expect("baskets"),
+            4,
+            "{name}"
+        );
+        flushed += (0..3)
+            .map(|i| bytes.get(i).and_then(|v| v.as_i64()).expect("a size"))
+            .sum::<i64>();
+    }
+    assert_eq!(
+        member(&new, "fFlushedBytes").as_i64().expect("bytes"),
+        flushed
+    );
+}
+
 /// The number of rows of a tree's table of references.
 fn table_rows(path: &Path) -> Option<i64> {
     let file = File::open(path, ReadOptions::new()).expect("open");
