@@ -34,7 +34,11 @@ exclude_re = [
     "replace is_compressed -> bool with (true|false)",
     "(replace (!= with ==|\\+ with (-|\\*))|delete match arm \\(Some\\(nbytes\\), Some\\(obj_len\\), Some\\(key_len\\)\\)) in is_compressed",
     "replace declared_len -> u64 with (0|1)",
-    "replace (\\+ with (-|\\*)|> with (==|<|>=)|>= with <|\\|\\| with &&) in Tree::decode_window",
+    "(replace (< with <=|<= with >)|delete match arm Stored::Record\\(Some\\(record\\)\\)) in Tree::decode_window",
+    # Whether the bytes of a basket not kept are copied: the memory.
+    "replace && with \\|\\| in Tree::whole_basket",
+    # What is worth reading on several threads: the speed.
+    "replace (\\|\\| with &&|- with \\+) in read_each",
     # Capacity hints: they change allocations, not results.
     "replace / with (%|\\*) in decode_key_list",
     "replace Le<'a>::remaining -> usize with (0|1)",
@@ -79,7 +83,7 @@ exclude_re = [
     # `checked` above.
     "replace - with \\+ in ReaderBuilder<H>::checked",
     # A batch of more than 4096 dependent requests: no file asks for one.
-    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+ with \\*) in <impl Stream for BatchStream<H>>::poll_next",
+    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+=? with \\*=?) in <impl Stream for BatchStream<H>>::poll_next",
     # Guards that cannot fail: a `<` is never at the index of a `>`, nor
     # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
