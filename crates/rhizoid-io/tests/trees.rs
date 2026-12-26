@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::{Column, FieldType, JaggedVec};
-use rhizoid_io::{ErrorKind, File, ReadOptions, Value};
+use rhizoid_io::{ErrorKind, File, Value};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root")
@@ -45,7 +45,7 @@ fn jet_pt() -> Vec<Vec<f32>> {
 
 #[test]
 fn reads_every_leaf_type() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     assert_eq!(
         (tree.name(), tree.title(), tree.len()),
@@ -126,7 +126,7 @@ fn reads_every_leaf_type() {
 
 #[test]
 fn reads_jagged_branches() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let jets = tree
         .column::<Vec<f32>>("jet_pt")
@@ -161,7 +161,7 @@ fn reads_jagged_branches() {
 /// `Vec<T>` is what an entry holds, of a column as of a row.
 #[test]
 fn a_column_of_lists_is_what_the_rows_hold() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let rows: Vec<Vec<f32>> = tree
         .rows_of::<(Vec<f32>,)>(["jet_pt"])
@@ -186,7 +186,7 @@ fn a_column_of_lists_is_what_the_rows_hold() {
 #[test]
 fn lists_of_more_than_numbers_say_what_reads_them() {
     let bytes = include_bytes!("data/root_odd_leaves.root").to_vec();
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let tree = file.tree("counted").expect("tree");
     let branch = tree.find_branch("fi").expect("fi[ni][3]/S");
     assert_eq!(branch.reads_as(), "Vec<i16> (×3)");
@@ -201,7 +201,7 @@ fn lists_of_more_than_numbers_say_what_reads_them() {
     assert_eq!(rows[2].0, [[200, 201, 202], [210, 211, 212]]);
 
     let bytes = include_bytes!("data/root_odd_objects.root").to_vec();
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let tree = file.tree("stl").expect("tree");
     let e = tree.column::<Vec<f32>>("vs").expect_err("vector<string>");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
@@ -211,7 +211,7 @@ fn lists_of_more_than_numbers_say_what_reads_them() {
 
 #[test]
 fn ranges_across_baskets_match_full_reads() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let all = tree.read("jet_pt", ..).expect("all");
     let full = tree
@@ -263,7 +263,7 @@ fn ranges_across_baskets_match_full_reads() {
 
 #[test]
 fn reads_fetch_only_the_baskets_they_need() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     tree.read("f64", 10..20).expect("read");
     let s = tree.read_stats();
@@ -275,7 +275,7 @@ fn reads_fetch_only_the_baskets_they_need() {
 
 #[test]
 fn wrong_types_names_and_ranges_are_errors() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let e = tree.column::<i32>("f32").expect_err("type");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
@@ -309,7 +309,7 @@ fn wrong_types_names_and_ranges_are_errors() {
 
 #[test]
 fn empty_trees_read_as_empty() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("empty").expect("tree");
     assert_eq!(tree.len(), 0);
     assert_eq!(tree.clusters(), []);
@@ -360,7 +360,7 @@ fn uproot_cross_check_trees() {
     let Ok(python) = std::env::var("RHIZOID_ORACLE_PYTHON") else {
         return;
     };
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let tree = file.tree("events").expect("tree");
     let theirs = uproot_tree(&python, &fixture(), "events");
     for b in tree.branches() {
@@ -485,7 +485,7 @@ mod reader {
 
     #[test]
     fn batches_follow_clusters_projection_and_selection() {
-        let file = File::open(fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
         let reader = tree.reader().projection(["f32", "jet_pt"]);
         assert_eq!(reader.columns(), ["f32", "jet_pt"]);
@@ -549,7 +549,7 @@ mod reader {
 
     #[test]
     fn sparse_selections_skip_baskets() {
-        let file = File::open(fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
         let picked = tree
             .column::<f64>("f64")
@@ -569,7 +569,7 @@ mod reader {
     #[test]
     fn parallel_batches_equal_sequential_ones() {
         use rayon::prelude::*;
-        let file = File::open(fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
         let seq: Vec<_> = tree
             .reader()
@@ -619,7 +619,7 @@ mod reader {
 
     #[test]
     fn columns_are_chosen_by_name_and_type() {
-        let file = File::open(fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(fixture()).expect("open");
         let tree = file.tree("events").expect("tree");
         let vectors = || {
             let reader = tree.reader().projection("jet_*");
@@ -655,7 +655,7 @@ mod reader {
 #[expect(clippy::cast_precision_loss, reason = "small counts")]
 fn whole_objects_per_entry() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unsplit.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let hs = match file.tree("t").expect("tree").read("h", ..).expect("read") {
         Column::Objects(v) => v,
         other => unreachable!("{other:?}"),
@@ -689,7 +689,7 @@ fn whole_objects_per_entry() {
 )]
 fn leaf_lists_read_as_root_reads_them() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_leaflist.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let t = file.tree("t").expect("tree");
     let objects = |name: &str| match t.read(name, ..).expect(name) {
         Column::Objects(v) => v,
@@ -736,7 +736,7 @@ fn leaf_lists_read_as_root_reads_them() {
 #[test]
 fn aliases_friends_and_the_index_are_read() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_extras.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree = file.tree("events").expect("tree");
 
     let aliases: Vec<(&str, &str)> = tree.aliases().collect();
@@ -795,7 +795,7 @@ fn aliases_friends_and_the_index_are_read() {
 #[test]
 fn leaf_lists_counted_by_another_branch_are_read() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_outside_count.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree = file.tree("t").expect("tree");
     let counts = tree.column::<i32>("n").expect("n").read(..).expect("read");
     assert_eq!(counts, [0, 1, 2, 3, 4, 0, 1, 2, 3]);
@@ -848,7 +848,7 @@ fn leaf_lists_counted_by_another_branch_are_read() {
 #[test]
 fn leaf_lists_counted_by_leaves_of_lists_are_read() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_outside_lists.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree = file.tree("t").expect("tree");
     let column = |name: &str| tree.column::<Value>(name).and_then(|c| c.read(..));
     let len_of = |v: &Value, name: &str| {

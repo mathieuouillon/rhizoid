@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 // The threads of the sync API. Start one per process, and share it
@@ -24,7 +24,7 @@ let store = LocalFileSystem::new_with_prefix("/data")?;
 let source = ObjectStoreSource::new(&rt, Arc::new(store), "events.root")?;
 // Coalesced ranges, and a cache of the head and metadata.
 let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 for key in file.keys() {
     println!("{} ({})", key.name(), key.class_name());
 }

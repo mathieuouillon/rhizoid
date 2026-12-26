@@ -9,7 +9,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, Root, WriteOptions};
 
 #[derive(Root, Arbitrary, Clone, Debug, Default, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -72,13 +72,14 @@ fuzz_target!(|input: Input| {
             .page_bytes(usize::from(input.page_bytes) + 16)
     };
     let sink = Shared::default();
-    let file = WriteOptions::default().reproducible(true).create_in(sink.clone(),
-        "fuzz.root")
-    .expect("create");
+    let file = WriteOptions::default()
+        .reproducible(true)
+        .create_in(sink.clone(), "fuzz.root")
+        .expect("create");
     write(&file, &rows, options());
     file.finish().expect("close");
 
-    let file = File::from_source(sink.bytes(), ReadOptions::new()).expect("open");
+    let file = File::from_source(sink.bytes()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nested").expect("rntuple");
     let back: Vec<Nested> = nt

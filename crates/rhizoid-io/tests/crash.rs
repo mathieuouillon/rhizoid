@@ -27,7 +27,6 @@ use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
     Directory, File, FileOffset, FileWriter, ReadOptions, Root, UpdateOptions, WriteAt,
-    WriteOptions,
 };
 
 #[derive(Clone, Debug)]
@@ -97,7 +96,7 @@ struct X {
 /// tree, a tree in a subdirectory.
 fn base() -> Vec<u8> {
     let path = std::env::temp_dir().join(format!("rhizoid-crash-base-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("base");
+    let f = FileWriter::create(&path).expect("base");
     f.put("n", &Named::new("n", "top")).expect("base");
     let a = f.mkdir("a").expect("base");
     a.put("n", &Named::new("n", "in a")).expect("base");
@@ -327,7 +326,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
         data: Arc::clone(&data),
         log: Arc::clone(&log),
     };
-    let mut f = FileWriter::update_in(base.clone(), sink, UpdateOptions::new()).expect("open");
+    let mut f = FileWriter::update_in(base.clone(), sink).expect("open");
     first_update(&mut f).expect("update");
     f.finish().expect("commit");
     let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -347,7 +346,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
     // The commit's order: data synced, the header alone, synced, the root
     // directory record alone, synced.
     let header = FileOffset::new(0);
-    let file = File::from_source(base.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(base.clone()).expect("open");
     let record_at = file.header().begin().get() + u64::from(file.header().nbytes_name());
     let epochs: Vec<&[Op]> = log.split(|op| matches!(op, Op::Sync)).collect();
     let alone = |at: u64| {

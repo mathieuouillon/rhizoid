@@ -1372,10 +1372,7 @@ mod tests {
     }
 
     fn tree_of(path: &Path) -> Tree {
-        File::open(path, ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("t")
+        File::open(path).expect("open").tree("t").expect("t")
     }
 
     /// The references of a tree with a table are followed, its friends'
@@ -1431,7 +1428,7 @@ mod tests {
             .position(|w| w == entry.as_slice())
             .expect("entry 0 of the table");
         bytes[at + 20..at + 24].copy_from_slice(&127_i32.to_be_bytes());
-        let tree = File::from_source(bytes, ReadOptions::new())
+        let tree = File::from_source(bytes)
             .expect("open")
             .tree("t")
             .expect("t");

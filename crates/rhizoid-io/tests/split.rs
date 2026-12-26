@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
 mod support;
 
@@ -144,7 +144,7 @@ fn write(path: &Path, rows: &[Rec]) {
 }
 
 fn write_with(path: &Path, rows: &[Rec], options: TreeOptions) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let mut t = f
         .tree::<Rec>("t", options.title("user classes"))
         .expect("write");
@@ -154,7 +154,7 @@ fn write_with(path: &Path, rows: &[Rec], options: TreeOptions) {
 }
 
 fn read(path: &Path) -> Vec<Rec> {
-    File::open(path, ReadOptions::new())
+    File::open(path)
         .expect("open")
         .tree("t")
         .expect("tree")
@@ -173,7 +173,7 @@ fn roots_split_tree_reads_into_the_classes() {
 fn our_split_tree_reads_back() {
     let path = out("ours.root");
     write(&path, &rows());
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     assert_eq!(read(&path), rows());
@@ -272,7 +272,7 @@ fn split_tree_object_matches_roots() {
     t.finish().expect("write");
     f.finish().expect("write");
     let dump = |p: &Path| -> Vec<String> {
-        let f = File::open(p, ReadOptions::new()).expect("open");
+        let f = File::open(p).expect("open");
         let t: rhizoid_io::DynObject = f.get("t").expect("tree object");
         let mut out = Vec::new();
         let skip = [
@@ -328,7 +328,7 @@ fn collections_larger_than_their_members_are_refused() {
     for at in found {
         bytes[at + 16..at + 20].copy_from_slice(&0x4000_0000_u32.to_be_bytes());
     }
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let tree = file.tree("t").expect("tree");
     let read: Result<Vec<Rec>, _> = tree.rows::<Rec>().expect("rows").collect();
     let e = read.expect_err("too many");
@@ -338,7 +338,7 @@ fn collections_larger_than_their_members_are_refused() {
 #[test]
 fn what_cannot_be_split_yet_is_refused() {
     let path = out("refused.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     // Strings and vectors inside a collection's elements can be.
     f.tree::<Events>("t", TreeOptions::new())
         .expect("write")
@@ -375,7 +375,7 @@ fn root_reads_our_split_tree_as_its_own() {
         let cut = out("root_cut.root");
         write_with(&cut, &rows(), TreeOptions::default().basket_bytes(limit));
         assert_eq!(
-            File::open(&cut, ReadOptions::new())
+            File::open(&cut)
                 .expect("open")
                 .tree("t")
                 .expect("tree")
@@ -461,7 +461,7 @@ fn split_branches_count_toward_the_byte_budget() {
     let path = out("budget.root");
     let rows: Vec<Rec> = (0..60).map(|i| rec(i % 7)).collect();
     write_with(&path, &rows, TreeOptions::default().cluster_bytes(4000));
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let clusters = file.tree("t").expect("tree").clusters().to_vec();
     assert!(clusters.len() > 2, "{clusters:?}");
     let first = clusters[0].end;
@@ -483,7 +483,7 @@ fn split_trees_are_extended() {
     let all = rows();
     write(&path, &all[..2]);
     for more in [&all[2..4], &all[4..]] {
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+        let f = FileWriter::update(&path).expect("extend");
         let mut t = f
             .tree::<Rec>(
                 "t",
@@ -495,7 +495,7 @@ fn split_trees_are_extended() {
         f.finish().expect("extend");
     }
     assert_eq!(read(&path), all);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let cycles: Vec<u16> = file
         .keys()
         .filter(|k| k.name() == "t")
@@ -538,7 +538,7 @@ fn split_trees_are_extended_only_by_their_rows() {
     }
     let path = out("extended_other.root");
     write(&path, &rows());
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let e = f
         .tree::<Other>(
             "t",
@@ -566,7 +566,7 @@ fn vectors_in_split_objects_are_read() {
     struct Event {
         clusters: Vec<Cluster>,
     }
-    let file = File::open(data("root_split_vectors.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("root_split_vectors.root")).expect("open");
     let rows: Vec<Event> = file
         .tree("t")
         .expect("tree")
@@ -628,7 +628,7 @@ fn classes_of_two_bases_round_trip() {
         })
         .collect();
     let path = out("two_bases.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
     t.extend(&events).expect("write");
     t.finish().expect("write");
@@ -639,7 +639,7 @@ fn classes_of_two_bases_round_trip() {
     nt.finish().expect("write");
     f.put("muon", &muon(7)).expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let collect = |rows: Vec<rhizoid_io::Result<Event>>| -> Vec<Event> {
         rows.into_iter().map(|r| r.expect("a row")).collect()
     };
@@ -702,14 +702,14 @@ fn split_bases_are_numbered_in_order() {
             },
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let mut t = f
         .tree::<TwoBasesRow>("t", TreeOptions::new())
         .expect("tree");
     t.extend(&rows).expect("write");
     t.finish().expect("finish");
     f.finish().expect("close");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     let top = tree.branches()[0].name().to_owned();
     let names: Vec<String> = match tree.read(&top, ..).expect("read") {

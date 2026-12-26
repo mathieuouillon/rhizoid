@@ -744,8 +744,8 @@ impl File {
     /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set. A
     /// read that fails is an error in either mode, never taken for damage.
     /// The error for a URL says what opens it.
-    pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
-        options.open(path)
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        ReadOptions::new().open(path)
     }
 
     /// [`File::open`], for a call that has another way to take a URL.
@@ -811,8 +811,8 @@ impl File {
         any(feature = "http", feature = "xrootd", feature = "dcap"),
         not(target_arch = "wasm32")
     ))]
-    pub fn open_url(url: &str, options: ReadOptions) -> Result<Self> {
-        options.open_url(url)
+    pub fn open_url(url: &str) -> Result<Self> {
+        ReadOptions::new().open_url(url)
     }
 
     /// Opens any [`ReadAt`] source (bytes in memory, a file, a source of
@@ -821,8 +821,8 @@ impl File {
     /// # Errors
     ///
     /// As [`File::open`].
-    pub fn from_source(source: impl ReadAt + 'static, options: ReadOptions) -> Result<Self> {
-        options.open_source(source)
+    pub fn from_source(source: impl ReadAt + 'static) -> Result<Self> {
+        ReadOptions::new().open_source(source)
     }
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
@@ -1766,9 +1766,9 @@ impl Directory {
     ///
     /// ```
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_dirs.root");
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     ///
-    /// let file = File::open(path, ReadOptions::new())?;
+    /// let file = File::open(path)?;
     /// for dir in file.root().walk() {
     ///     let dir = dir?;
     ///     for key in dir.keys().filter(|k| !k.is_directory()) {
@@ -2139,7 +2139,7 @@ mod tests {
         let bytes = std::fs::read(path).expect("read");
         let source = crate::io::Counted::new(bytes.clone());
         let stats = source.stats_handle();
-        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let file = File::from_source(source).expect("open");
         let at = |a: u64, n: u32| (FileOffset::new(a), n);
         let before = stats().calls;
         let past = at(bytes.len() as u64 - 1, 2);
@@ -2185,7 +2185,7 @@ mod tests {
     #[test]
     fn diagnostics_say_when_they_are_full() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         assert!(!file.diagnostics_full());
         let some = |n: usize| {
             (0..n)
@@ -2366,7 +2366,7 @@ mod tests {
     #[test]
     fn an_irregular_object_does_not_fail_a_check() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         file.add_diagnostics(vec![Diagnostic::new(
             DiagnosticKind::Irregular,
             "a byte count that disagrees",
@@ -2385,11 +2385,11 @@ mod tests {
             std::env::temp_dir().join(format!("rhizoid-free-segments-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("free.root");
-        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
+        let f = crate::FileWriter::create(&path).expect("create");
         f.finish().expect("finish");
         let bytes = std::fs::read(&path).expect("read");
         std::fs::remove_dir_all(&dir).ok();
-        let file = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+        let file = File::from_source(bytes.clone()).expect("open");
         assert!(!file.is_empty());
         let segments = match file.free_list() {
             Ok(segments) => segments,
@@ -2411,7 +2411,7 @@ mod tests {
         let with_first = |first: u64| {
             let mut patched = bytes.clone();
             patched[data + 2..data + 2 + width].copy_from_slice(&first.to_be_bytes()[8 - width..]);
-            File::from_source(patched, ReadOptions::new()).expect("open")
+            File::from_source(patched).expect("open")
         };
         let one = match with_first(last).free_list() {
             Ok(segments) => segments,
@@ -2442,7 +2442,7 @@ mod tests {
             .get_mut(i..i + 4)
             .expect("in the file")
             .copy_from_slice(&(-1i32).to_be_bytes());
-        let e = File::from_source(bytes, ReadOptions::new()).expect_err("negative fNbytesKeys");
+        let e = File::from_source(bytes).expect_err("negative fNbytesKeys");
         assert!(e.to_string().contains("negative fNbytesKeys"), "{e}");
         assert_eq!(e.offset(), Some(FileOffset::new(at)), "{e}");
     }

@@ -6,13 +6,11 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::{Column, Scalars};
-use rhizoid_io::{
-    Datime, DynObject, File, FileWriter, ReadOptions, UpdateOptions, Value, WriteOptions,
-};
+use rhizoid_io::{Datime, DynObject, File, FileWriter, ReadOptions, Value};
 
 fn open(name: &str) -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/data/{name}.root"));
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// A directory of files a test writes, removed when it is dropped, even
@@ -212,10 +210,10 @@ fn arrays_of_pointers_are_written_back() {
     let arrays = open("root_pointer_arrays")
         .get_dyn("arrays")
         .expect("arrays");
-    let f = FileWriter::update(&copy, UpdateOptions::new()).expect("put");
+    let f = FileWriter::update(&copy).expect("put");
     f.put("again", &arrays).expect("put");
     f.finish().expect("put");
-    let again = File::open(&copy, ReadOptions::new())
+    let again = File::open(&copy)
         .expect("reopen")
         .get_dyn("again")
         .expect("again");
@@ -542,10 +540,7 @@ fn references_of_a_tree_entry_report_what_is_wrong() {
     let patched = |int: usize, value: i32| {
         let mut out = bytes.clone();
         out[at + 4 * int..at + 4 * int + 4].copy_from_slice(&value.to_be_bytes());
-        File::from_source(out, ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("t")
+        File::from_source(out).expect("open").tree("t").expect("t")
     };
     let damaged = |int: usize, value: i32| {
         let e = patched(int, value).references(0).expect_err("damaged");
@@ -671,8 +666,7 @@ const FRIEND_LINES: [&str; 3] = [
 /// fixture's.
 #[test]
 fn references_of_a_tree_entry_name_objects_of_its_friends() {
-    let file =
-        File::open(friend_fixture("root_friend_references"), ReadOptions::new()).expect("open");
+    let file = File::open(friend_fixture("root_friend_references")).expect("open");
     let tree = file.tree("t").expect("t");
     let friends: Vec<(&str, &str, Option<&str>)> = tree
         .friends()
@@ -811,10 +805,7 @@ fn references_of_a_tree_entry_report_a_friend_that_cannot_be_opened() {
     let dir = TempDir::new("friend-missing");
     let alone = dir.path("root_friend_references.root");
     std::fs::copy(friend_fixture("root_friend_references"), &alone).expect("copy");
-    let tree = File::open(&alone, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("t");
+    let tree = File::open(&alone).expect("open").tree("t").expect("t");
     let missing = dir.path(&format!("{FRIEND}.root"));
     let os = std::fs::File::open(&missing).expect_err("not there");
     let hint = not_searched_hint(&format!("{FRIEND}.root"));
@@ -834,7 +825,7 @@ fn references_of_a_tree_entry_report_a_friend_that_cannot_be_opened() {
     );
 
     let bytes = std::fs::read(friend_fixture("root_friend_references")).expect("read");
-    let nowhere = File::from_source(bytes, ReadOptions::new())
+    let nowhere = File::from_source(bytes)
         .expect("open")
         .tree("t")
         .expect("t");
@@ -849,10 +840,7 @@ fn references_of_a_tree_entry_report_a_friend_that_cannot_be_opened() {
     // The friend's file without its tree: `hits` renamed `hats` in a copy.
     let other = std::fs::read(friend_fixture(FRIEND)).expect("read");
     std::fs::write(&missing, replaced(&other, b"hits", b"hats")).expect("write");
-    let tree = File::open(&alone, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("t");
+    let tree = File::open(&alone).expect("open").tree("t").expect("t");
     assert_eq!(
         without_h(&tree),
         format!("no key `hits` in the top directory; did you mean `hats`?; {hint}")
@@ -886,10 +874,7 @@ fn references_of_a_tree_entry_open_friends_where_allowed() {
     let friend = others.join("friend_references_friend.root");
     std::fs::copy(friend_fixture(FRIEND), &friend).expect("copy");
 
-    let refused = File::open(&at, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("t");
+    let refused = File::open(&at).expect("open").tree("t").expect("t");
     assert_eq!(
         without_h(&refused),
         format!(
@@ -946,7 +931,7 @@ fn a_streamer_info_record_of_no_bytes_is_not_read() {
     let at = if large { 53 } else { 41 };
     assert_ne!(bytes[at - 4..at], [0; 4], "fSeekInfo");
     bytes[at..at + 4].fill(0);
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     assert_eq!(file.schema_rules().expect("rules"), Vec::<String>::new());
     assert_eq!(file.streamer_infos().expect("infos").len(), 0);
 }
@@ -1005,12 +990,12 @@ fn references_are_of_the_last_cycle() {
     let file = open("root_references");
     let dir = TempDir::new("ref-cycles");
     let path = dir.path("cycles.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.copy_from(&file, "a").expect("write");
     f.put("a", &DynObject::new("TNamed").with("fName", "plain"))
         .expect("write");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     let cycles: Vec<u16> = back.keys().map(|k| k.cycle()).collect();
     let first = back.get::<Value>("a;1").expect("a;1");
     assert_eq!(rhizoid_io::References::from_values([&first]).len(), 1);
@@ -1057,7 +1042,7 @@ fn references_pass_over_unknown_classes_and_report_damage() {
     let dir = TempDir::new("ref-unknown");
     let path = dir.path("unknown.root");
     let named = DynObject::new("TNamed").with("fName", "a name to damage");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("u", &named).expect("write");
     f.finish().expect("write");
     let bytes = std::fs::read(&path).expect("read");
@@ -1071,10 +1056,7 @@ fn references_pass_over_unknown_classes_and_report_damage() {
             }
         }
         assert!(!found.is_empty(), "{from:?} not found");
-        (
-            File::from_source(out, ReadOptions::new()).expect("open"),
-            found[0],
-        )
+        (File::from_source(out).expect("open"), found[0])
     };
     // The key's class, in its header and in the list of keys.
     let (unknown, _) = patched(b"\x06TNamed\x01u", b"\x06TNamex\x01u");

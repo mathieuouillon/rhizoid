@@ -12,11 +12,11 @@
 //! # }
 //! # block_on(async {
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //!
 //! // Any `AsyncReadAt`: here the bytes in memory.
 //! let bytes: Vec<u8> = std::fs::read(path)?;
-//! let file = File::open_async(bytes, ReadOptions::new()).await?;
+//! let file = File::open_async(bytes).await?;
 //! let tree = file.tree("events").await?;
 //! let f32s: Vec<f32> = tree.column::<f32>("f32")?.read(0..10).await?;
 //! assert_eq!(f32s.len(), 10);
@@ -230,11 +230,8 @@ impl File {
     /// # Errors
     ///
     /// As [`File::open`], plus the source's errors.
-    pub async fn open_async(
-        source: impl AsyncReadAt + 'static,
-        options: ReadOptions,
-    ) -> Result<AsyncFile> {
-        options.open_async(source).await
+    pub async fn open_async(source: impl AsyncReadAt + 'static) -> Result<AsyncFile> {
+        ReadOptions::new().open_async(source).await
     }
 
     /// Opens a file from a source whose futures are not `Send` (the
@@ -245,9 +242,8 @@ impl File {
     /// As [`File::open_async`].
     pub async fn open_local_async(
         source: impl LocalAsyncReadAt + 'static,
-        options: ReadOptions,
     ) -> Result<LocalAsyncFile> {
-        options.open_local_async(source).await
+        ReadOptions::new().open_local_async(source).await
     }
 }
 

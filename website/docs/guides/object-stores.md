@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
@@ -31,7 +31,7 @@ let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 let source = ObjectStoreSource::new(&rt, store, "uproot_trees.root")?;
 // Coalesced and cached, as remote files are best read.
 let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 assert_eq!(file.tree("events")?.len(), 1001);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -42,13 +42,13 @@ the environment as `object_store::parse_url_opts` configures it
 `ALLOW_HTTP`, …):
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let rt = Runtime::start()?;
 let source = ObjectStoreSource::from_url(&rt, "s3://my-bucket/run/events.root")?;
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 # drop(file);
 # Ok(())
 # }
@@ -127,17 +127,17 @@ use std::sync::Arc;
 use object_store::memory::InMemory;
 use rhizoid_io::objects::Named;
 use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource, Runtime};
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 
 let rt = Runtime::start()?;
 let store = Arc::new(InMemory::new());
 let sink = ObjectStoreSink::new(&rt, store.clone(), "runs/out.root");
-let file = FileWriter::create_in(sink, "out.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "out.root")?;
 file.put("note", &Named::new("note", "written to a store"))?;
 file.finish()?;
 
 let source = ObjectStoreSource::new(&rt, store, "runs/out.root")?;
-assert!(File::from_source(source, ReadOptions::new())?.contains("note"));
+assert!(File::from_source(source)?.contains("note"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -156,13 +156,13 @@ place: read it, and write another.
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 use rhizoid_object_store::AsyncObjectStoreSource;
 use rhizoid_io::io::{Coalesce, CoalesceOptions};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
 let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);
 let source = AsyncObjectStoreSource::new(store, "uproot_trees.root").await?;
 let source = Coalesce::new(source, CoalesceOptions::new());
-let file = File::open_async(source, ReadOptions::new()).await?;
+let file = File::open_async(source).await?;
 # Ok(())
 # }
 ```
@@ -175,12 +175,12 @@ I/O does: from async code, write and finish the file in `spawn_blocking`.
 # use object_store::memory::InMemory;
 # use rhizoid_io::objects::Named;
 # use rhizoid_object_store::{ObjectStoreSink, Runtime};
-# use rhizoid_io::{FileWriter, WriteOptions};
+# use rhizoid_io::FileWriter;
 # async fn run(rt: Runtime) -> Result<(), Box<dyn std::error::Error>> {
 let store = Arc::new(InMemory::new());
 tokio::task::spawn_blocking(move || {
     let sink = ObjectStoreSink::new(&rt, store, "runs/out.root");
-    let file = FileWriter::create_in(sink, "out.root", WriteOptions::new())?;
+    let file = FileWriter::create_in(sink, "out.root")?;
     file.put("note", &Named::new("note", "from a task"))?;
     file.finish()
 })

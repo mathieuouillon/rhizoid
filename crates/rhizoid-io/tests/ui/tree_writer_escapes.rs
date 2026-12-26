@@ -1,4 +1,4 @@
-use rhizoid_io::{FileWriter, WriteOptions};
+use rhizoid_io::FileWriter;
 
 #[derive(rhizoid_io::Root)]
 struct Event {
@@ -6,7 +6,7 @@ struct Event {
 }
 
 fn main() -> rhizoid_io::Result<()> {
-    let f = FileWriter::create("o.root", WriteOptions::new())?;
+    let f = FileWriter::create("o.root")?;
     let w = f.tree::<Event>("t", rhizoid_io::tree::TreeOptions::new())?;
     // The writer borrows the file: it cannot outlive `finish`.
     f.finish()?;

@@ -11,10 +11,7 @@ use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    Error, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value, WriteOptions,
-    split_target,
-};
+use rhizoid_io::{Error, ErrorKind, File, FileWriter, Root, Value, split_target};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Cell")]
@@ -109,7 +106,7 @@ fn files(tag: &str) -> Files {
             name: format!("n{i}"),
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     // Several clusters: offsets start again in each.
     let options = RNTupleOptions::new().cluster_bytes(600);
     let mut nt = f.rntuple::<Nested>("nested", options).expect("write");
@@ -124,7 +121,7 @@ fn files(tag: &str) -> Files {
     nt.extend(&flat).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     Files { dir, file, rows }
 }
 
@@ -249,19 +246,16 @@ fn missing_names_are_told_with_those_there_are() {
         assert!(text.contains(wanted), "{text}");
     }
     let absent = f.dir.join("absent.root");
-    let (kind, text) = message(File::open(&absent, ReadOptions::new()));
+    let (kind, text) = message(File::open(&absent));
     assert_eq!(kind, ErrorKind::NotFound);
     assert!(text.contains("absent.root"), "{text}");
     let within = format!("{}:t", f.dir.join("f.root").display());
-    let (kind, text) = message(File::open(&within, ReadOptions::new()));
+    let (kind, text) = message(File::open(&within));
     assert_eq!(kind, ErrorKind::NotFound);
     assert!(text.contains("`t`"), "{text}");
-    let (_, text) = message(FileWriter::create(
-        f.dir.join("no/dir.root"),
-        WriteOptions::new(),
-    ));
+    let (_, text) = message(FileWriter::create(f.dir.join("no/dir.root")));
     assert!(text.contains("dir.root"), "{text}");
-    let (_, text) = message(FileWriter::update(&absent, UpdateOptions::new()));
+    let (_, text) = message(FileWriter::update(&absent));
     assert!(text.contains("absent.root"), "{text}");
 }
 
@@ -306,10 +300,7 @@ fn trees_and_rntuples_print_what_they_hold() {
     let run = nested.find_field("run").expect("run");
     assert_eq!(run.to_string(), "run: i32");
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root");
-    let split = File::open(data, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("tree");
+    let split = File::open(data).expect("open").tree("t").expect("tree");
     let event = split.find_branch("event.").expect("event.").to_string();
     assert_eq!(event, "event.: Value (UserEvent), or its 16 sub-branches");
     let base = split

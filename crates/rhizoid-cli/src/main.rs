@@ -787,7 +787,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../rhizoid-io/tests/data")
             .join(name);
-        File::open(path, ReadOptions::new()).expect("fixture")
+        File::open(path).expect("fixture")
     }
 
     /// Columns are as wide as their widest cell: the first two to the left,

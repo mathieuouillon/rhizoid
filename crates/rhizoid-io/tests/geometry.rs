@@ -538,7 +538,7 @@ fn typed_models_read_pointers_around_them_as_null() {
     let e = entries[0].expanded().expect_err("a cycle");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     let loops = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_loops.root");
-    let pie = File::open(loops, ReadOptions::new())
+    let pie = File::open(loops)
         .expect("open")
         .get::<Pie>("pie")
         .expect("a pie");
@@ -552,7 +552,7 @@ fn typed_models_read_pointers_around_them_as_null() {
 #[test]
 fn members_pointing_to_their_owner_read_null() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_holders.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree = file.tree("outers").expect("tree");
     let column = |name: &str| {
         let branch = tree

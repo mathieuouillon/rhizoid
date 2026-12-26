@@ -99,24 +99,24 @@ impl CompactOptions {
 ///
 /// ```
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{CompactOptions, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-compact-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
 ///
-/// let f = FileWriter::create("run.root", WriteOptions::new())?;
+/// let f = FileWriter::create("run.root")?;
 /// f.put("note", &Named::new("note", "first"))?;
 /// f.finish()?;
 /// for i in 0..20 {
-///     let f = FileWriter::update("run.root", UpdateOptions::new())?;
+///     let f = FileWriter::update("run.root")?;
 ///     f.put("note", &Named::new("note", format!("draft {i}")))?;
 ///     f.finish()?;
 /// }
 /// let before = std::fs::metadata("run.root")?.len();
-/// let after = rhizoid_io::compact("run.root", "small.root", CompactOptions::new())?;
+/// let after = rhizoid_io::compact("run.root", "small.root")?;
 /// assert!(after <= before);
 ///
-/// let note: Named = File::open("small.root", ReadOptions::new())?.get("note")?;
+/// let note: Named = File::open("small.root")?.get("note")?;
 /// assert_eq!(note.title(), "draft 19");
 /// # std::env::set_current_dir(std::env::temp_dir())?;
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -138,12 +138,8 @@ impl CompactOptions {
 /// error `to` is as it was, unless the error says that the new file is in
 /// place (its directory could not be synced). If only the last rename fails,
 /// the new file, whole, is kept beside it, and the error says where.
-pub fn compact(
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-    options: CompactOptions,
-) -> Result<u64> {
-    options.compact(from, to)
+pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
+    CompactOptions::new().compact(from, to)
 }
 
 /// Copies `file` into the file `create` makes with the options given to
@@ -1247,7 +1243,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_in_memory.root"
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         for key in file.keys() {
             let Ok(mut tree) = file.get_dyn(key.name()) else {
                 continue;
@@ -1403,7 +1399,7 @@ mod tests {
         let mut out = WritableFile::create(&path, WriteOptions::default()).expect("create");
         out.register_infos(&infos);
         out.close().expect("close");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let mover = Mover::new(&file).expect("mover");
         for tree in ["TTree", "TNtuple", "C0", "C1", "C8", "C39", "Second"] {
             assert!(mover.is_tree(tree), "{tree}");
@@ -1419,7 +1415,7 @@ mod tests {
     #[test]
     fn offsets_past_a_record_are_in_none() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         let (start, nbytes) = *mover.records.last().expect("a record");
         let end = start + u64::from(nbytes);
@@ -1511,7 +1507,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-no-bytes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let to = dir.join("empty_page.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -1539,7 +1535,7 @@ mod tests {
         bytes.extend_from_slice(&list);
         std::fs::write(&to, bytes).expect("write");
 
-        let file = File::open(&to, ReadOptions::new()).expect("open");
+        let file = File::open(&to).expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         mover.max_key = anchor.max_key_size;
         let link = format::EnvLink {

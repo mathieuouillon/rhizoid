@@ -1489,7 +1489,7 @@ mod tests {
     /// A file named `name`: an object at the top and one in `d`.
     fn base(name: &str) -> Vec<u8> {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), name, WriteOptions::new()).expect("create");
+        let w = FileWriter::create_in(sink.clone(), name).expect("create");
         w.put("n", &Named::new("n", "top")).expect("put");
         let d = w.mkdir("d").expect("mkdir");
         d.put("m", &Named::new("m", "in d")).expect("put");
@@ -1511,7 +1511,7 @@ mod tests {
     }
 
     fn open(bytes: Vec<u8>) -> File {
-        File::from_source(bytes, ReadOptions::new()).expect("open")
+        File::from_source(bytes).expect("open")
     }
 
     fn big() -> Hist1<f64> {
@@ -1542,11 +1542,7 @@ mod tests {
     fn a_damaged_file_is_not_updated() {
         // Never closed: its header does not describe it (it needs recovery).
         let sink = Shared::default();
-        drop(FileWriter::create_in(
-            sink.clone(),
-            "open.root",
-            WriteOptions::new(),
-        ));
+        drop(FileWriter::create_in(sink.clone(), "open.root"));
         let e = update(&sink.bytes(), UpdateOptions::default(), |_| Ok(())).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
@@ -1567,16 +1563,12 @@ mod tests {
         }
         let bytes = base("nosync.root");
         let sink = Shared::with(&bytes);
-        let e = FileWriter::update_in(
-            bytes.clone(),
-            Box::new(NoSync(sink.clone())),
-            UpdateOptions::new(),
-        )
-        .and_then(|w| {
-            w.put("k", &Named::new("k", "t"))?;
-            w.finish()
-        })
-        .expect_err("no durability barrier");
+        let e = FileWriter::update_in(bytes.clone(), Box::new(NoSync(sink.clone())))
+            .and_then(|w| {
+                w.put("k", &Named::new("k", "t"))?;
+                w.finish()
+            })
+            .expect_err("no durability barrier");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -1604,12 +1596,8 @@ mod tests {
         }
         let bytes = base("whole.root");
         let sink = Shared::with(&bytes);
-        let e = FileWriter::update_in(
-            bytes.clone(),
-            Box::new(Whole(sink.clone())),
-            UpdateOptions::new(),
-        )
-        .expect_err("refused");
+        let e = FileWriter::update_in(bytes.clone(), Box::new(Whole(sink.clone())))
+            .expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -2024,10 +2012,7 @@ mod tests {
             [("x", crate::prelude::Column::from(x))]
         };
         let sink = Shared::default();
-        let options = WriteOptions::new();
-        let w = options
-            .create_in(sink.clone(), "trees.root")
-            .expect("create");
+        let w = FileWriter::create_in(sink.clone(), "trees.root").expect("create");
         w.put_tree("t", column(), crate::TreeOptions::new())
             .expect("t");
         w.put("d/n", &Named::new("n", "in d")).expect("d/n");
@@ -2153,7 +2138,7 @@ mod tests {
     /// objects and a tree in each directory.
     fn with_directories() -> Vec<u8> {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), "dirs.root", WriteOptions::new());
+        let w = FileWriter::create_in(sink.clone(), "dirs.root");
         let w = w.expect("create");
         let x = || {
             let x = (0..500).collect::<Vec<i32>>();
@@ -2444,7 +2429,7 @@ mod tests {
     #[test]
     fn a_commit_reads_records_together() {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), "many.root", WriteOptions::new());
+        let w = FileWriter::create_in(sink.clone(), "many.root");
         let w = w.expect("create");
         let x = || {
             let x = (0..500).collect::<Vec<i32>>();
@@ -2460,10 +2445,7 @@ mod tests {
         let reads = |change: &dyn Fn(&FileWriter) -> Result<()>| {
             let source = crate::io::Counted::new(bytes.clone());
             let stats = source.stats_handle();
-            let options = UpdateOptions::default();
-            let w = options
-                .update_in(source, Shared::with(&bytes))
-                .expect("open");
+            let w = FileWriter::update_in(source, Shared::with(&bytes)).expect("open");
             let opened = stats().calls;
             change(&w).expect("change");
             let changed = stats().calls;
@@ -2519,7 +2501,7 @@ mod tests {
             let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let source = Fails(bytes.clone(), Arc::clone(&cut));
             let sink = Shared::with(&bytes);
-            let w = FileWriter::update_in(source, sink.clone(), UpdateOptions::default());
+            let w = FileWriter::update_in(source, sink.clone());
             let w = w.expect("open");
             w.put(name, &Named::new("n", "")).expect("put");
             if name == "other" {

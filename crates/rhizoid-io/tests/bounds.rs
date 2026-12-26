@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{
-    DiagnosticKind, ErrorKind, File, FileOffset, FileWriter, ReadAt, ReadOptions, WriteOptions,
-};
+use rhizoid_io::{DiagnosticKind, ErrorKind, File, FileOffset, FileWriter, ReadAt, ReadOptions};
 
 /// A file of one object, in memory.
 fn small() -> Vec<u8> {
@@ -24,7 +22,7 @@ fn small() -> Vec<u8> {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("small.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     f.put("n", &Named::new("n", "t")).expect("put");
     let d = f.mkdir("a/b").expect("mkdir");
     d.put("m", &Named::new("m", "deep")).expect("put");
@@ -86,7 +84,7 @@ fn a_tail_of_gap_markers_costs_a_few_reads() {
         bytes[12..16].copy_from_slice(&0x7FFF_FFF0_u32.to_be_bytes());
         let len = u64::try_from(bytes.len()).expect("len");
         let (source, reads, asked) = counting(bytes);
-        let file = File::from_source(source, ReadOptions::new()).expect("recovered");
+        let file = File::from_source(source).expect("recovered");
         assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
         assert!(file.keys().any(|k| k.name() == "n"), "{marker:?}");
         // The walker reads ahead 64 KiB at a time: no read for each marker.
@@ -112,7 +110,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
     bytes[at..at + 4].copy_from_slice(&0x7FFF_FFFF_u32.to_be_bytes());
     let len = u64::try_from(bytes.len()).expect("len");
     let (source, _, asked) = counting(bytes.clone());
-    let file = File::from_source(source, ReadOptions::new()).expect("recovered");
+    let file = File::from_source(source).expect("recovered");
     assert_eq!(file.diagnostics()[0].kind(), DiagnosticKind::Recovered);
     assert!(
         asked.load(Ordering::Relaxed) < 64 * len,
@@ -130,7 +128,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
 #[test]
 fn directories_are_read_once() {
     let (source, reads, _) = counting(small());
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     let first: Named = file.get("a/b/m").expect("first");
     let after_first = reads.load(Ordering::Relaxed);
     for _ in 0..10 {
@@ -150,7 +148,7 @@ fn keys_are_found_by_name_and_cycle() {
     let dir = std::env::temp_dir().join(format!("rhizoid-bounds-keys-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("cycles.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     for (name, title) in [
         ("b", "b1"),
         ("a", "a1"),
@@ -161,7 +159,7 @@ fn keys_are_found_by_name_and_cycle() {
         f.put(name, &Named::new(name, title)).expect("put");
     }
     f.finish().expect("close");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let title = |p: &str| file.get::<Named>(p).map(|n| n.title().to_owned());
     assert_eq!(title("b").expect("b"), "b3");
     assert_eq!(title("b;1").expect("b;1"), "b1");
@@ -193,7 +191,7 @@ fn check_counts_records_and_finds_damage() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let write = |name: &str, ntuple: bool| {
         let path = dir.join(name);
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         let axis = rhizoid_io::objects::Axis::uniform(2000, 0.0, 1.0).expect("axis");
         let big = rhizoid_io::objects::Hist1::<f64>::new("big", "zeros", axis);
         f.put("big", &big).expect("put");
@@ -210,7 +208,7 @@ fn check_counts_records_and_finds_damage() {
         std::fs::read(&path).expect("read")
     };
     let check = |bytes: Vec<u8>| {
-        File::from_source(bytes, ReadOptions::new())
+        File::from_source(bytes)
             .expect("open")
             .check()
             .expect("check")
@@ -229,7 +227,7 @@ fn check_counts_records_and_finds_damage() {
     assert!(with_ntuple.compressed >= 1, "{with_ntuple:?}");
 
     // A byte of the compressed histogram, changed.
-    let file = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes.clone()).expect("open");
     let key = file.keys().find(|k| k.name() == "big").expect("big");
     let last = usize::try_from(key.offset().get() + u64::from(key.stored_len())).expect("fits") - 4;
     let mut damaged = bytes;

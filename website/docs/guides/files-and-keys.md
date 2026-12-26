@@ -11,9 +11,9 @@ sidebar_position: 1
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("run.root", ReadOptions::new())?;
+let file = File::open("run.root")?;
 println!("{} bytes, {:?}", file.len(), file.name());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -44,10 +44,10 @@ temporary file:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 let bytes: Vec<u8> = std::fs::read("run.root")?;
-let file = File::from_source(bytes, ReadOptions::new())?;
+let file = File::from_source(bytes)?;
 assert!(file.keys().count() > 0);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -61,7 +61,7 @@ assert!(file.keys().count() > 0);
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
-use rhizoid_io::{Directory, File, ReadOptions};
+use rhizoid_io::{Directory, File};
 
 fn walk(dir: &Directory, depth: usize) -> rhizoid_io::Result<()> {
     for key in dir.keys() {
@@ -73,7 +73,7 @@ fn walk(dir: &Directory, depth: usize) -> rhizoid_io::Result<()> {
     Ok(())
 }
 
-let file = File::open("run.root", ReadOptions::new())?;
+let file = File::open("run.root")?;
 walk(&file.root(), 0)?;
 
 let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
@@ -111,14 +111,14 @@ Every method that takes a path accepts subdirectories and a cycle:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter};
 
-let f = FileWriter::create("cycles.root", WriteOptions::new())?;
+let f = FileWriter::create("cycles.root")?;
 f.put("note", &Named::new("note", "old"))?;
 f.put("note", &Named::new("note", "new"))?;
 f.finish()?;
 
-let file = File::open("cycles.root", ReadOptions::new())?;
+let file = File::open("cycles.root")?;
 assert_eq!(file.get::<Named>("note")?.title(), "new");
 assert_eq!(file.get::<Named>("note;1")?.title(), "old");
 assert_eq!(file.get::<Named>("note;7").unwrap_err().kind(), ErrorKind::NotFound);
@@ -138,7 +138,7 @@ cycle: `"h;2"` then reads the first in the key list, as ROOT does.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::{Compression, File, ReadOptions, WriteOptions};
+use rhizoid_io::{Compression, File, WriteOptions};
 
 let h = Hist1::<f32>::new("h", "", Axis::uniform(10, 0.0, 1.0)?);
 
@@ -154,7 +154,7 @@ ecal.put("comment", &Named::new("comment", "pedestals"))?;
 ecal.put("h", &h)?;
 f.finish()?;
 
-let file = File::open("calib.root", ReadOptions::new())?;
+let file = File::open("calib.root")?;
 assert_eq!(file.title(), "calibration, run 2");
 assert!(file.get::<Hist1<f32>>("run2/ecal/h").is_ok());
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -176,12 +176,12 @@ or `RNTuple` whose writer was dropped before `finish` is not in the file:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, TreeOptions};
 
 #[derive(rhizoid_io::Root)]
 struct Event { run: i32 }
 
-let f = FileWriter::create("half.root", WriteOptions::new())?;
+let f = FileWriter::create("half.root")?;
 f.put("ok", &Named::new("ok", "written"))?;
 let mut events = f.tree::<Event>("events", TreeOptions::new())?;
 events.fill(Event { run: 1 })?;
@@ -189,7 +189,7 @@ events.fill(Event { run: 1 })?;
 drop(events);
 f.abort()?;
 // Not closed, so recovered: what was put is there, the tree is not.
-let file = File::open("half.root", ReadOptions::new())?;
+let file = File::open("half.root")?;
 assert_eq!(file.diagnostics().len(), 1);
 assert!(file.contains("ok") && !file.contains("events"));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -208,7 +208,7 @@ file is written beside the old one, and `finish` renames it over it:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, ReadOptions, WriteOptions};
+use rhizoid_io::{File, WriteOptions};
 
 let options = WriteOptions::new().replace_on_finish(true);
 let f = options.clone().create("hists.root")?;
@@ -220,7 +220,7 @@ let f = options.create("hists.root")?;
 f.put("run", &Named::new("run", "second"))?;
 f.abort()?;
 
-let run: Named = File::open("hists.root", ReadOptions::new())?.get("run")?;
+let run: Named = File::open("hists.root")?.get("run")?;
 assert_eq!(run.title(), "first");
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -267,15 +267,15 @@ update.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 
-let out = FileWriter::create("plain.root", WriteOptions::new())?;
+let out = FileWriter::create("plain.root")?;
 out.put("a", &Named::new("a", "top"))?;
 let sub = out.mkdir("sub")?;
 sub.put("b", &Named::new("b", "below"))?;
 out.finish()?;
 
-let file = File::open("plain.root", ReadOptions::new())?;
+let file = File::open("plain.root")?;
 assert!(file.contains("sub/b") && !file.contains("sub/c"));
 
 // Every directory, parents first.
@@ -333,9 +333,9 @@ each, and verifies the free list, the way a filesystem check does:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "run.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let report = File::open("run.root", ReadOptions::new())?.check()?;
+let report = File::open("run.root")?.check()?;
 assert!(report.is_ok());
 println!("{} records, {} compressed, {} gaps", report.records, report.compressed, report.gaps);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -367,13 +367,13 @@ opening returns that error and recovers nothing.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DiagnosticKind, File, FileWriter, ReadOptions, Strictness, WriteOptions};
+use rhizoid_io::{DiagnosticKind, File, FileWriter, ReadOptions, Strictness};
 
-let out = FileWriter::create("killed.root", WriteOptions::new())?;
+let out = FileWriter::create("killed.root")?;
 out.put("n", &Named::new("n", "saved"))?;
 drop(out);                                   // not closed
 
-let file = File::open("killed.root", ReadOptions::new())?;
+let file = File::open("killed.root")?;
 assert_eq!(file.get::<Named>("n")?.title(), "saved");
 for d in file.diagnostics() {
     println!("{:?}: {}", d.kind(), d.message());

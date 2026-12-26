@@ -13,9 +13,7 @@ use rhizoid_io::columnar::{Column, FieldType, JaggedVec, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::{TreeOptions, TreeWriter};
-use rhizoid_io::{
-    Compression, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value, WriteOptions,
-};
+use rhizoid_io::{Compression, ErrorKind, File, FileWriter, Root, Value, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -142,7 +140,7 @@ fn trees_and_rntuples_are_written_of_columns() {
             ("hits", hits.clone().into()),
         ]
     };
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put_tree("t", columns(), TreeOptions::new())
         .expect("write");
     f.mkdir("d")
@@ -150,7 +148,7 @@ fn trees_and_rntuples_are_written_of_columns() {
         .put_rntuple("nt", columns(), RNTupleOptions::new())
         .expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(
         tree.column::<f32>("x").expect("x").read(..).expect("read"),
@@ -173,7 +171,7 @@ fn trees_and_rntuples_are_written_of_columns() {
     assert_eq!(rows[0].hits, hits[0]);
     assert_eq!(rows[2].names, "ccc");
     // Columns of different lengths, and of values.
-    let f = FileWriter::create(dir.path("bad.root"), WriteOptions::new()).expect("write");
+    let f = FileWriter::create(dir.path("bad.root")).expect("write");
     let uneven = [
         ("a", Column::from(vec![1])),
         ("b", Column::from(vec![1, 2])),
@@ -201,7 +199,7 @@ fn rows_are_filled_by_value_or_by_reference() {
     let dir = Dir::new("fill");
     let path = dir.path("f.root");
     let events: Vec<Event> = (0..6).map(event).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
     t.fill(&events[0]).expect("write");
     t.fill(event(1)).expect("write");
@@ -216,7 +214,7 @@ fn rows_are_filled_by_value_or_by_reference() {
     nt.extend(events[2..].to_vec()).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let read: Vec<Event> = file
         .tree("t")
         .expect("t")
@@ -239,7 +237,7 @@ fn rows_are_filled_by_value_or_by_reference() {
 fn paths_make_their_directories() {
     let dir = Dir::new("paths");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("a/b/n", &Named::new("n", "deep")).expect("write");
     f.put("/top", &Named::new("top", "top")).expect("write");
     let mut t = f.tree::<Event>("a/t", TreeOptions::new()).expect("write");
@@ -255,7 +253,7 @@ fn paths_make_their_directories() {
         assert!(f.put(bad, &Named::new("n", "")).is_err(), "{bad}");
     }
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     for (name, title) in [("a/b/n", "deep"), ("top", "top")] {
         assert_eq!(file.get::<Named>(name).expect(name).title(), title);
     }
@@ -267,7 +265,7 @@ fn paths_make_their_directories() {
 fn what_is_there_is_not_extended_unless_asked() {
     let dir = Dir::new("exists");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("write");
     t.fill(event(0)).expect("write");
     t.finish().expect("write");
@@ -287,7 +285,7 @@ fn what_is_there_is_not_extended_unless_asked() {
     f.put("n", &Named::new("n", "")).expect("write");
     f.finish().expect("write");
     let extend = || TreeOptions::new().if_exists(IfExists::Extend);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     let e = f.tree::<Event>("t", TreeOptions::new()).expect_err("there");
     assert_eq!(e.kind(), ErrorKind::AlreadyExists);
     assert!(e.to_string().contains("if_exists"), "{e}");
@@ -318,7 +316,7 @@ fn what_is_there_is_not_extended_unless_asked() {
     t.fill(event(2)).expect("update");
     t.finish().expect("update");
     f.finish().expect("update");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let len = |name: &str| file.tree(name).expect(name).len();
     assert_eq!((len("t"), len("new")), (2, 1));
     assert_eq!(file.rntuple("nt").expect("nt").len(), 2);
@@ -347,7 +345,7 @@ fn branches_are_added_to_trees() {
     let dir = Dir::new("add");
     let path = dir.path("f.root");
     let events: Vec<Event> = (0..50).map(event).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f
         .tree::<Event>("t", TreeOptions::new().cluster_entries(7).title("kept"))
         .expect("write");
@@ -360,13 +358,13 @@ fn branches_are_added_to_trees() {
             .cluster_entries(20)
     };
     let mores: Vec<More> = (0..50).map(more).collect();
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("add");
+    let f = FileWriter::update(&path).expect("add");
     let mut t = f.tree::<More>("t", add()).expect("add");
     t.extend(&mores).expect("add");
     t.finish().expect("add");
     f.finish().expect("add");
     let check = |path: &Path| {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         assert!(file.check().expect("check").is_ok());
         let tree = file.tree("t").expect("tree");
         assert_eq!((tree.len(), tree.title()), (50, "kept"));
@@ -387,7 +385,7 @@ fn branches_are_added_to_trees() {
     check(&path);
     // Refused: too few entries, a name that is there, no tree to add to.
     let before = std::fs::read(&path).expect("bytes");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let few = f
         .tree::<(i32,)>("t", add().column_names(["few"]))
         .and_then(|mut t| {
@@ -396,7 +394,7 @@ fn branches_are_added_to_trees() {
         });
     assert_eq!(kind(few), ErrorKind::InvalidInput);
     f.abort().expect("abort");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let twice = f.tree::<More>("t", add());
     assert_eq!(kind(twice), ErrorKind::AlreadyExists);
     f.abort().expect("abort");
@@ -412,7 +410,7 @@ fn branches_are_added_to_trees() {
     }
     // The tree is extended with neither's rows alone.
     let extend = TreeOptions::new().if_exists(IfExists::Extend);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let part = f.tree::<Event>("t", extend).and_then(TreeWriter::finish);
     assert_eq!(kind(part), ErrorKind::InvalidInput);
     f.abort().expect("abort");
@@ -429,20 +427,17 @@ fn branches_are_added_to_roots_trees() {
             .join(name);
         let path = dir.path(name);
         std::fs::copy(&data, &path).expect("copy");
-        let old = File::open(&data, ReadOptions::new())
-            .expect("open")
-            .tree(tree)
-            .expect("tree");
+        let old = File::open(&data).expect("open").tree(tree).expect("tree");
         let n = i32::try_from(old.len()).expect("small");
         let options = TreeOptions::new().if_exists(IfExists::AddBranches);
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("add");
+        let f = FileWriter::update(&path).expect("add");
         let mut t = f
             .tree::<(i32,)>(tree, options.column_names(["added"]))
             .expect("add");
         t.extend((0..n).map(|i| (i,))).expect("add");
         t.finish().expect("add");
         f.finish().expect("add");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         assert!(file.check().expect("check").is_ok(), "{name}");
         let new = file.tree(tree).expect("tree");
         let added = new.column::<i32>("added").expect("added").read(..);
@@ -484,7 +479,7 @@ fn branches_are_compressed_in_their_own_way() {
         nt.extend((0..2000).map(|_| (0.5,))).expect("write");
         nt.finish().expect("write");
         f.finish().expect("write");
-        File::open(&path, ReadOptions::new()).expect("open")
+        File::open(&path).expect("open")
     };
     let ratio = |file: &File, branch: &str| {
         let tree = file.tree("t").expect("t");
@@ -511,7 +506,7 @@ fn branches_are_compressed_in_their_own_way() {
         .branch_compression("n_v", Compression::NONE);
     let all = write("all.root", all, nt());
     assert!(ratio(&all, "x") > 4 && ratio(&all, "n_v") == 1);
-    let f = FileWriter::create(dir.path("bad.root"), WriteOptions::new()).expect("create");
+    let f = FileWriter::create(dir.path("bad.root")).expect("create");
     let unknown = f
         .tree::<Event>("t", tree().branch_compression("no", Compression::NONE))
         .and_then(TreeWriter::finish);
@@ -538,10 +533,10 @@ fn axes_have_labels() {
     assert!(Axis::categories(Vec::<String>::new()).is_err());
     let h = Hist1::<f64>::new("h", "", axis).with_values_flow(vec![0.0, 1.0, 2.0, 3.0, 0.0]);
     let h = h.expect("cells");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("h", &h).expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let mut read: Hist1<f64> = file.get("h").expect("h");
     let labels = [(1, "mu".to_owned()), (2, "electron".to_owned())];
     assert_eq!(read.x_axis().labels(), labels);
@@ -557,22 +552,16 @@ fn axes_have_labels() {
     }
     read.x_axis_mut().set_label(3, "tau").expect("label");
     let path = dir.path("g.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("h", &read).expect("write");
     f.finish().expect("write");
-    let again: Hist1<f64> = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .get("h")
-        .expect("h");
+    let again: Hist1<f64> = File::open(&path).expect("open").get("h").expect("h");
     assert_eq!(again.x_axis().labels(), [(3, "tau".to_owned())]);
     read.x_axis_mut().set_label(3, "").expect("no label");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("h", &read).expect("write");
     f.finish().expect("write");
-    let again: Hist1<f64> = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .get("h")
-        .expect("h");
+    let again: Hist1<f64> = File::open(&path).expect("open").get("h").expect("h");
     assert_eq!(again.x_axis().labels(), []);
 }
 
@@ -599,7 +588,7 @@ fn types_read_are_the_types_written() {
     );
     let dir = Dir::new("types");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = TreeOptions::new().column_names(NAMES);
     f.tree::<Wide>("t", options)
         .expect("write")
@@ -615,7 +604,7 @@ fn types_read_are_the_types_written() {
         .finish()
         .expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let written = |ty: FieldType| match ty {
         FieldType::Tuple(items) => items,
         other => vec![other],
@@ -641,13 +630,13 @@ fn types_read_are_the_types_written() {
     }
     // Written again.
     let again = dir.path("again.root");
-    let f = FileWriter::create(&again, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&again).expect("write");
     f.rntuple_columns("deep", &read, RNTupleOptions::new())
         .expect("write")
         .finish()
         .expect("write");
     f.finish().expect("write");
-    let again = File::open(&again, ReadOptions::new()).expect("open");
+    let again = File::open(&again).expect("open");
     let again = again.rntuple("deep").expect("rntuple");
     for (name, ty) in &read {
         let field = again.find_field(name).expect(name);

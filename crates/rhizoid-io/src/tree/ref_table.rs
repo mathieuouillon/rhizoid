@@ -353,7 +353,7 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::{DAMAGED, Slot, slots};
-    use crate::ReadOptions;
+
     use crate::streamer::{DynObject, Value};
     use crate::{ErrorKind, File, Tree};
 
@@ -420,7 +420,7 @@ mod tests {
             "{}/tests/data/root_tree_references.root",
             env!("CARGO_MANIFEST_DIR")
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let tree = file.get_dyn("t").expect("t");
         (file, tree)
     }

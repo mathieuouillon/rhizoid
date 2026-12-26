@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 
 use rhizoid_io::columnar::{Batch, Bitset, Column, FieldType, Owned, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root, WriteOptions};
 
 mod support;
 
@@ -98,7 +98,7 @@ fn out(name: &str) -> PathBuf {
 }
 
 fn write_every(path: &Path, rows: &[Every], options: RNTupleOptions) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let mut w = f.rntuple::<Every>("t", options).expect("write");
     w.extend(rows).expect("write");
     w.finish().expect("write");
@@ -106,7 +106,7 @@ fn write_every(path: &Path, rows: &[Every], options: RNTupleOptions) {
 }
 
 fn read_every(path: &Path) -> Vec<Every> {
-    File::open(path, ReadOptions::new())
+    File::open(path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple")
@@ -120,7 +120,7 @@ fn read_every(path: &Path) -> Vec<Every> {
 fn every_field_type_reads_back_as_written() {
     let path = out("every.root");
     write_every(&path, &rows(), RNTupleOptions::default());
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     let keys: Vec<String> = file.keys().map(|k| k.class_name().to_owned()).collect();
@@ -153,7 +153,7 @@ fn clusters_and_pages_split_by_size() {
             .cluster_bytes(50_000)
             .page_bytes(1000),
     );
-    let ntuple = File::open(&path, ReadOptions::new())
+    let ntuple = File::open(&path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple");
@@ -177,7 +177,7 @@ fn clusters_and_pages_split_by_size() {
 #[test]
 fn tuples_name_their_fields() {
     let path = out("tuples.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     {
         let mut w = f
             .rntuple::<(i32, Vec<f64>, String)>(
@@ -190,7 +190,7 @@ fn tuples_name_their_fields() {
         w.finish().expect("finish");
     }
     f.finish().expect("close");
-    let ntuple = File::open(&path, ReadOptions::new())
+    let ntuple = File::open(&path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple");
@@ -209,7 +209,7 @@ fn tuples_name_their_fields() {
 fn empty_ntuples_long_strings_and_trees_alongside() {
     let path = out("edge.root");
     let long = "x".repeat(300);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.rntuple::<(f32,)>("empty", RNTupleOptions::new().column_names(["x"]))
         .expect("write")
         .finish()
@@ -230,7 +230,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
     w.finish().expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let empty = file.rntuple("empty").expect("rntuple");
     assert_eq!(empty.len(), 0);
     let s: Vec<(String,)> = file
@@ -247,7 +247,7 @@ fn empty_ntuples_long_strings_and_trees_alongside() {
 #[test]
 fn what_cannot_be_written_is_refused() {
     let path = out("refused.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let e = f
         .rntuple::<(i32,)>("t", RNTupleOptions::new())
         .expect_err("tuple without names");
@@ -323,9 +323,9 @@ fn we_read_the_ntuple_this_root_writes() {
         .expect("run root");
     let stderr = String::from_utf8_lossy(&made.stderr);
     assert!(made.status.success(), "{stderr}");
-    let name = File::open(&path, ReadOptions::new()).expect("open");
+    let name = File::open(&path).expect("open");
     let name = name.keys().next().expect("a key").name().to_owned();
-    let read: Vec<Every> = File::open(&path, ReadOptions::new())
+    let read: Vec<Every> = File::open(&path)
         .expect("open")
         .rntuple(&name)
         .expect("rntuple")
@@ -465,7 +465,7 @@ fn root_reads_our_ntuple_as_its_own() {
         write_every(&path, &rows(), options);
         let (clusters, rest) = split_clusters(&root_dump(&root, &build, &path));
         assert_eq!(rest, split_clusters(&theirs).1, "{name}");
-        let ours = File::open(&path, ReadOptions::new())
+        let ours = File::open(&path)
             .expect("open")
             .rntuple("t")
             .expect("rntuple");
@@ -481,7 +481,7 @@ fn root_reads_edge_cases() {
         return;
     };
     let path = out("root_edge.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.rntuple::<(f32,)>("empty", RNTupleOptions::new().column_names(["x"]))
         .expect("write")
         .finish()
@@ -568,7 +568,7 @@ fn root_reads_a_large_ntuple() {
             .cluster_bytes(500_000)
             .page_bytes(16_384),
     );
-    let ntuple = File::open(&path, ReadOptions::new())
+    let ntuple = File::open(&path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple");
@@ -627,8 +627,7 @@ fn root_and_uproot_read_zstd_pages_at_every_level() {
 #[test]
 fn finish_writes_the_ntuple_at_once() {
     let sink = support::accounting::Shared::default();
-    let f =
-        FileWriter::create_in(sink.clone(), "finish.root", WriteOptions::new()).expect("create");
+    let f = FileWriter::create_in(sink.clone(), "finish.root").expect("create");
     let mut w = f
         .rntuple::<Every>("t", RNTupleOptions::new())
         .expect("rntuple");
@@ -639,7 +638,7 @@ fn finish_writes_the_ntuple_at_once() {
     w.finish().expect("finish");
     assert!(sink.len() > before, "finish wrote nothing");
     f.finish().expect("close");
-    let file = File::from_source(sink.bytes(), ReadOptions::new()).expect("open");
+    let file = File::from_source(sink.bytes()).expect("open");
     let read: Vec<Every> = file
         .rntuple("t")
         .expect("rntuple")
@@ -659,7 +658,7 @@ fn ntuples_are_extended() {
     let all = rows();
     write_every(&path, &all[..7], RNTupleOptions::default());
     for more in [&all[7..14], &all[14..]] {
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+        let f = FileWriter::update(&path).expect("extend");
         let mut w = f
             .rntuple::<Every>(
                 "t",
@@ -713,7 +712,7 @@ fn ntuples_of_keys_up_to_2_gib_are_extended() {
     let all = rows();
     write_every(&path, &all[..2], RNTupleOptions::default());
     let extend = |path: &Path| {
-        let f = FileWriter::update(path, UpdateOptions::new())?;
+        let f = FileWriter::update(path)?;
         let mut w = f.rntuple::<Every>(
             "t",
             RNTupleOptions::new().if_exists(rhizoid_io::IfExists::Extend),
@@ -726,7 +725,7 @@ fn ntuples_of_keys_up_to_2_gib_are_extended() {
     let fits = with_max_key_size(&path, largest);
     extend(&fits).expect("extend");
     assert_eq!(read_every(&fits), all[..4]);
-    let anchor = File::open(&fits, ReadOptions::new())
+    let anchor = File::open(&fits)
         .expect("open")
         .get_dyn("t")
         .expect("anchor");
@@ -763,7 +762,7 @@ fn damaged_pages_are_refused() {
     }
     f.finish().expect("close");
     let read = |p: &Path| {
-        File::open(p, ReadOptions::new())
+        File::open(p)
             .expect("open")
             .rntuple("t")
             .expect("rntuple")
@@ -809,7 +808,7 @@ fn offsets_past_the_last_element_are_refused() {
     w.finish().expect("write");
     f.finish().expect("write");
     let read = |p: &Path| {
-        File::open(p, ReadOptions::new())
+        File::open(p)
             .expect("open")
             .rntuple("t")
             .expect("rntuple")
@@ -874,7 +873,7 @@ fn backward_offsets_are_refused() {
         .position(|w| w == page)
         .expect("the offset page");
     bytes[at..at + page.len()].copy_from_slice(&damaged);
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let nt = file.rntuple("t").expect("rntuple");
     for part in [0..2, 1..2] {
         let e = nt.read("pt", part.clone()).expect_err("backwards");
@@ -892,7 +891,7 @@ fn blobs_larger_than_a_key_are_written_in_several() {
     let rows: Vec<(i32, Vec<f32>)> = (0..4)
         .map(|e| (e, (0..1000).map(|k| small(e) + small(k) / 1000.0).collect()))
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new()
         .column_names(["n", "x"])
         .compression(rhizoid_io::Compression::NONE)
@@ -905,7 +904,7 @@ fn blobs_larger_than_a_key_are_written_in_several() {
     w.finish().expect("write");
     f.finish().expect("write");
     let read = |path: &Path| -> Vec<(i32, Vec<f32>)> {
-        File::open(path, ReadOptions::new())
+        File::open(path)
             .expect("open")
             .rntuple("nt")
             .expect("nt")
@@ -916,40 +915,34 @@ fn blobs_larger_than_a_key_are_written_in_several() {
     };
     assert_eq!(read(&path), rows);
     assert!(
-        File::open(&path, ReadOptions::new())
+        File::open(&path)
             .expect("open")
             .check()
             .expect("check")
             .is_ok()
     );
     // An update keeps every key of its blobs.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.put("more", &rhizoid_io::objects::Named::new("more", "t"))
         .expect("update");
     f.finish().expect("update");
     assert_eq!(read(&path), rows);
     let copy = out("chunked-copy.root");
-    rhizoid_io::compact(&path, &copy, rhizoid_io::CompactOptions::new()).expect("copy");
+    rhizoid_io::compact(&path, &copy).expect("copy");
     assert_eq!(read(&copy), rows);
     let merged = out("chunked-merged.root");
-    rhizoid_io::merge([&path, &copy], &merged, rhizoid_io::MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&path, &copy], &merged).expect("merge");
     assert_eq!(read(&merged), [rows.clone(), rows.clone()].concat());
     for path in [&copy, &merged] {
-        let report = File::open(path, ReadOptions::new())
-            .expect("open")
-            .check()
-            .expect("check");
+        let report = File::open(path).expect("open").check().expect("check");
         assert!(report.is_ok() && report.gaps == 0, "{report:?}");
     }
     // Removed, every key of it is free: its 16 000 bytes of floats, three
     // quarters of them in keys after the first of their page.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("remove");
+    let f = FileWriter::update(&path).expect("remove");
     f.remove("nt").expect("remove");
     f.finish().expect("remove");
-    let report = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .check()
-        .expect("check");
+    let report = File::open(&path).expect("open").check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     assert!(report.gap_bytes >= 16_000, "{report:?}");
 }
@@ -961,7 +954,7 @@ fn root_reads_our_blobs_in_several_keys() {
         return;
     };
     let path = out("root_chunked.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new()
         .column_names(["n", "x"])
         .compression(rhizoid_io::Compression::NONE)
@@ -1035,7 +1028,7 @@ fn envelopes_larger_than_a_key_are_in_several() {
         w.finish().expect("finish");
     }
     f.finish().expect("close");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     let mut w = f
         .rntuple::<(Vec<f32>,)>(
             "nt",
@@ -1047,7 +1040,7 @@ fn envelopes_larger_than_a_key_are_in_several() {
     w.fill(&(x(4),)).expect("extend");
     w.finish().expect("extend");
     f.finish().expect("extend");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let read: Vec<(Vec<f32>,)> = file
         .rntuple("nt")
         .expect("nt")
@@ -1093,14 +1086,14 @@ fn floats_are_written_in_fewer_bits() {
         })
         .collect();
     let path = out("precision.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut w = f.rntuple::<Row>("nt", options()).expect("write");
     for row in &rows {
         w.fill(row).expect("write");
     }
     w.finish().expect("write");
     f.finish().expect("write");
-    let read: Vec<Row> = File::open(&path, ReadOptions::new())
+    let read: Vec<Row> = File::open(&path)
         .expect("open")
         .rntuple("nt")
         .expect("nt")
@@ -1131,7 +1124,7 @@ fn floats_are_written_in_fewer_bits() {
     }
     // Refused: a value out of range, a non-float, no such field, 9 bits.
     let refused = |options: RNTupleOptions, q: f32| {
-        let f = FileWriter::create(out("precision-bad.root"), WriteOptions::new()).expect("create");
+        let f = FileWriter::create(out("precision-bad.root")).expect("create");
         let e = f
             .rntuple::<Row>("nt", options)
             .and_then(|mut w| {
@@ -1150,7 +1143,7 @@ fn floats_are_written_in_fewer_bits() {
     let short = options().float_precision("t", FloatPrecision::Truncated { bits: 9 });
     assert_eq!(refused(short, 0.0), ErrorKind::InvalidInput);
     // Continued with another quantized range: its values would read wrong.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let other = options()
         .float_precision(
             "q",
@@ -1183,7 +1176,7 @@ fn quantized_ranges_take_finite_bounds_in_order() {
         let options = RNTupleOptions::new()
             .column_names(["q"])
             .float_precision("q", FloatPrecision::Quantized { min, max, bits: 8 });
-        let f = FileWriter::create(out("quantized-range.root"), WriteOptions::new())?;
+        let f = FileWriter::create(out("quantized-range.root"))?;
         let mut w = f.rntuple::<(f32,)>("nt", options)?;
         w.fill((0.5,))?;
         w.finish()?;
@@ -1224,7 +1217,7 @@ fn root_reads_our_floats_in_fewer_bits() {
     };
     let path = out("root_precision.root");
     let values: Vec<f32> = (0..50).map(|i| small(i) / 25.0 - 1.0).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new()
         .column_names(["h", "t", "q"])
         .float_precision("h", FloatPrecision::Half)
@@ -1243,7 +1236,7 @@ fn root_reads_our_floats_in_fewer_bits() {
     }
     w.finish().expect("write");
     f.finish().expect("write");
-    let ours: Vec<(f32, f32, f32)> = File::open(&path, ReadOptions::new())
+    let ours: Vec<(f32, f32, f32)> = File::open(&path)
         .expect("open")
         .rntuple("nt")
         .expect("nt")
@@ -1329,7 +1322,7 @@ void root_precision(const char *p, const char *theirs) {
         })
         .collect();
     assert_eq!(theirs, ours);
-    let root_wrote: Vec<(f32, f32, f32)> = File::open(&root_file, ReadOptions::new())
+    let root_wrote: Vec<(f32, f32, f32)> = File::open(&root_file)
         .expect("open ROOT's")
         .rntuple("nt")
         .expect("nt")
@@ -1345,7 +1338,7 @@ void root_precision(const char *p, const char *theirs) {
 #[test]
 fn dropped_writers_write_nothing() {
     let path = out("dropped.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let mut w = f
         .rntuple::<Every>("n", RNTupleOptions::new())
         .expect("rntuple");
@@ -1369,7 +1362,7 @@ fn dropped_writers_write_nothing() {
          was left not closed (`File::open` recovers what was finished); call `finish` on every \
          writer before finishing the file"
     );
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.diagnostics().is_empty(), "not closed, recovered");
     assert!(!file.contains("n"));
 }
@@ -1380,7 +1373,7 @@ fn dropped_writers_write_nothing() {
 #[test]
 fn dropped_writers_are_named_in_the_order_they_were_dropped() {
     let path = out("dropped_nested.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let a = f
         .rntuple::<Every>("a/b/n", RNTupleOptions::new())
         .expect("a/b/n");
@@ -1487,7 +1480,7 @@ fn small_pages() -> RNTupleOptions {
 }
 
 fn write_std(path: &Path, options: RNTupleOptions) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let mut w = f.rntuple::<Std>("t", options).expect("write");
     w.extend(std_rows()).expect("write");
     w.finish().expect("write");
@@ -1495,7 +1488,7 @@ fn write_std(path: &Path, options: RNTupleOptions) {
 }
 
 fn read_std(path: &Path) -> Vec<Plain> {
-    File::open(path, ReadOptions::new())
+    File::open(path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple")
@@ -1515,7 +1508,7 @@ fn std_fields_read_back_as_written() {
     write_std(&path, RNTupleOptions::default());
     let small = out("std_small.root");
     write_std(&small, small_pages());
-    let clusters = File::open(&small, ReadOptions::new())
+    let clusters = File::open(&small)
         .expect("open")
         .rntuple("t")
         .expect("t")
@@ -1527,10 +1520,7 @@ fn std_fields_read_back_as_written() {
     assert_eq!(read_std(&small), want);
     assert_eq!(read_std(&data("root_ntuple_std.root")), want);
     for file in [path, small, data("root_ntuple_std.root")] {
-        let ntuple = File::open(&file, ReadOptions::new())
-            .expect("open")
-            .rntuple("t")
-            .expect("t");
+        let ntuple = File::open(&file).expect("open").rntuple("t").expect("t");
         let types: Vec<String> = ntuple
             .fields()
             .iter()
@@ -1573,7 +1563,7 @@ fn std_fields_are_written_from_columns() {
             FieldType::Owned(Box::new(FieldType::Scalar(Scalar::F32))),
         ),
     ];
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut w = f
         .rntuple_columns("t", &fields, RNTupleOptions::new())
         .expect("write");
@@ -1591,10 +1581,7 @@ fn std_fields_are_written_from_columns() {
     .expect("write");
     w.finish().expect("write");
     f.finish().expect("write");
-    let ntuple = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .rntuple("t")
-        .expect("t");
+    let ntuple = File::open(&path).expect("open").rntuple("t").expect("t");
     let types: Vec<FieldType> = ntuple
         .fields()
         .iter()
@@ -1622,7 +1609,7 @@ fn std_fields_are_written_from_columns() {
 #[test]
 fn std_fields_refuse_what_they_cannot_hold() {
     let path = out("std_refused.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let e = f
         .rntuple_columns("t", &[("b", FieldType::Bitset(0))], RNTupleOptions::new())
         .expect_err("no bits");
@@ -1748,7 +1735,7 @@ fn root_reads_our_std_fields_as_its_own() {
     assert_eq!(dump(&small), theirs);
 
     let doubles = out("root_std_double.root");
-    let f = FileWriter::create(&doubles, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&doubles).expect("write");
     let mut w = f
         .rntuple_columns(
             "d",
@@ -1872,15 +1859,12 @@ impl Nested {
 #[test]
 fn std_fields_nest() {
     let path = out("std_nested.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut w = f.rntuple::<Nested>("t", small_pages()).expect("write");
     w.extend((0..30).map(Nested::of)).expect("write");
     w.finish().expect("write");
     f.finish().expect("write");
-    let ntuple = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .rntuple("t")
-        .expect("t");
+    let ntuple = File::open(&path).expect("open").rntuple("t").expect("t");
     let read: Vec<NestedPlain> = ntuple
         .rows::<Nested>()
         .expect("rows")
@@ -1970,14 +1954,14 @@ fn deep_finite_nesting_reads_back_as_written() {
         "Vec<Vec<Vec<Vec<Vec<Vec<f32>>>>>>"
     );
     let path = out("deep.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut w = f
         .rntuple::<Shower>("t", RNTupleOptions::new())
         .expect("write");
     w.extend((0..9).map(shower)).expect("write");
     w.finish().expect("write");
     f.finish().expect("write");
-    let back: Vec<Shower> = File::open(&path, ReadOptions::new())
+    let back: Vec<Shower> = File::open(&path)
         .expect("open")
         .rntuple("t")
         .expect("rntuple")

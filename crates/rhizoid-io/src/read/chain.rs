@@ -51,7 +51,7 @@ impl Part for RNTuple {
 /// in parallel keeps all of its files open.
 ///
 /// ```
-/// use rhizoid_io::{Chain, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+/// use rhizoid_io::{Chain, FileWriter, Root, TreeOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -61,14 +61,14 @@ impl Part for RNTuple {
 /// }
 ///
 /// for run in 1..3 {
-///     let f = FileWriter::create(dir.join(format!("run{run}.root")), WriteOptions::new())?;
+///     let f = FileWriter::create(dir.join(format!("run{run}.root")))?;
 ///     let mut t = f.tree::<Event>("Events", TreeOptions::new())?;
 ///     t.extend(&[Event { run }, Event { run }])?;
 ///     t.finish()?;
 ///     f.finish()?;
 /// }
 ///
-/// let chain = Chain::glob(dir.join("run*.root"), "Events", ReadOptions::new())?;
+/// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
 /// for event in chain.rows::<Event>()? {
 ///     assert!(event?.run > 0);
 /// }
@@ -175,12 +175,8 @@ impl<H: Part> ChainOf<H> {
     /// Those of opening the first file, and as [`new`](Self::new). The
     /// others are opened when they are reached; the error of one that
     /// fails names it.
-    pub fn open<P: Into<PathBuf>>(
-        paths: impl IntoIterator<Item = P>,
-        name: &str,
-        options: ReadOptions,
-    ) -> Result<Self> {
-        options.open_chain(paths, name)
+    pub fn open<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>, name: &str) -> Result<Self> {
+        ReadOptions::new().open_chain(paths, name)
     }
 
     /// The same, of the local files whose paths match `pattern`, in the
@@ -191,8 +187,8 @@ impl<H: Part> ChainOf<H> {
     ///
     /// `NotFound` if no file matches; `Io` for a directory that cannot be
     /// listed; as [`open`](Self::open).
-    pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
-        options.glob_chain(pattern, name)
+    pub fn glob(pattern: impl AsRef<Path>, name: &str) -> Result<Self> {
+        ReadOptions::new().glob_chain(pattern, name)
     }
 
     /// How many trees or `RNTuple`s there are.

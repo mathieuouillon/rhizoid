@@ -11,7 +11,7 @@ The same row type writes both, so a conversion is a loop:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{Compression, File, RNTupleOptions, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{Compression, File, RNTupleOptions, Root, WriteOptions};
 
 #[derive(Root, PartialEq, Debug)]
 struct Event {
@@ -23,7 +23,7 @@ struct Event {
     jet_pt: Vec<f32>,
 }
 
-let input = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let input = File::open("events.root")?.tree("events")?;
 let options = WriteOptions::new().compression(Compression::zstd::<5>());
 let f = options.create("events_nt.root")?;
 let mut out = f.rntuple::<Event>("events", RNTupleOptions::new())?;
@@ -34,7 +34,7 @@ out.finish()?;
 f.finish()?;
 
 // Entry by entry, the same.
-let nt = File::open("events_nt.root", ReadOptions::new())?.rntuple("events")?;
+let nt = File::open("events_nt.root")?.rntuple("events")?;
 for (a, b) in input.rows::<Event>()?.zip(nt.rows::<Event>()?) {
     assert_eq!(a?, b?);
 }

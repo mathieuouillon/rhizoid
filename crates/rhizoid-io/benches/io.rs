@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, File, ReadOptions, Root, Value, WriteOptions};
+use rhizoid_io::{Compression, File, Root, Value, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
@@ -108,7 +108,7 @@ fn open(c: &mut Criterion) {
     for (name, path) in &files {
         g.bench_function(*name, |b| {
             b.iter(|| {
-                let f = File::open(path, ReadOptions::new()).expect("open");
+                let f = File::open(path).expect("open");
                 black_box(f.keys().count())
             });
         });
@@ -122,7 +122,7 @@ fn read(c: &mut Criterion) {
     g.throughput(Throughput::Elements(ENTRIES));
     g.sample_size(20);
     for (name, path) in &files {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         if *name == "rntuple" {
             let nt = file.rntuple("events").expect("rntuple");
             g.bench_function(BenchmarkId::new("f32", name), |b| {
@@ -217,7 +217,7 @@ fn read_wide(c: &mut Criterion) {
     for (name, path) in &files {
         g.bench_function(BenchmarkId::new("wide", name), |b| {
             b.iter(|| {
-                let file = File::open(path, ReadOptions::new()).expect("open");
+                let file = File::open(path).expect("open");
                 let tree = file.tree("Events").expect("tree");
                 for batch in tree.reader().build().expect("reader") {
                     black_box(batch.expect("read"));

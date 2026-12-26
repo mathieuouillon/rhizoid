@@ -13,9 +13,9 @@ name, with their values.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("hists.root", ReadOptions::new())?;
+let file = File::open("hists.root")?;
 let obj = file.get_dyn("h1d")?;
 
 assert_eq!(obj.class(), "TH1D");
@@ -44,7 +44,7 @@ println!("{} cells of {}", cells.len(), cells.type_name());
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{DynObject, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, File, Value};
 
 fn print(obj: &DynObject, depth: usize) {
     for base in obj.bases() {
@@ -64,7 +64,7 @@ fn print(obj: &DynObject, depth: usize) {
     }
 }
 
-print(&File::open("hists.root", ReadOptions::new())?.get_dyn("g")?, 0);
+print(&File::open("hists.root")?.get_dyn("g")?, 0);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -98,9 +98,9 @@ The descriptions themselves can be listed:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_user.root"), "events.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("events.root", ReadOptions::new())?;
+let file = File::open("events.root")?;
 for info in file.streamer_infos()? {
     println!("{} v{} (checksum {:#x})", info.class_name(), info.class_version(), info.checksum());
     for e in info.elements() {
@@ -123,13 +123,13 @@ in the bases they belong; members you do not set are zero or empty.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter};
 
 let note = DynObject::new("TNamed").with("fName", "note").with("fTitle", "built by hand");
-let f = FileWriter::create("dyn.root", WriteOptions::new())?;
+let f = FileWriter::create("dyn.root")?;
 f.put("note", &note)?;
 f.finish()?;
-assert_eq!(File::open("dyn.root", ReadOptions::new())?.get_dyn("note")?.str("fTitle")?, "built by hand");
+assert_eq!(File::open("dyn.root")?.get_dyn("note")?.str("fTitle")?, "built by hand");
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -144,16 +144,16 @@ can be copied:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_user.root"), "events.root")?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 
-let mut event = File::open("events.root", ReadOptions::new())?.get_dyn("ev0")?;
+let mut event = File::open("events.root")?.get_dyn("ev0")?;
 assert_eq!(event.class(), "UserEvent");
 event.set("fRun", 4242);
 
-let f = FileWriter::create("edited.root", WriteOptions::new())?;
+let f = FileWriter::create("edited.root")?;
 f.put("ev0", &event)?;
 f.finish()?;
-let back = File::open("edited.root", ReadOptions::new())?.get_dyn("ev0")?;
+let back = File::open("edited.root")?.get_dyn("ev0")?;
 assert_eq!(back.f64("fRun")?, 4242.0);
 assert_eq!(back.str("fTag")?, event.str("fTag")?);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -338,9 +338,9 @@ without one, read the branches that hold the objects as
 whole objects and collect them with `References::from_values`.
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("refs.root", ReadOptions::new())?;
+let file = File::open("refs.root")?;
 let refs = file.references()?;
 let r#ref = file.get_dyn("ref")?;
 if let Some(object) = refs.get(&r#ref) {

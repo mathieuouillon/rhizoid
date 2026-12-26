@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::io::MemorySink;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{
-    CompactOptions, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, UpdateOptions,
-    WriteOptions,
-};
+use rhizoid_io::{ErrorKind, File, FileWriter, WriteOptions};
 
 struct Dir(PathBuf);
 
@@ -47,7 +44,7 @@ fn write(path: &Path, key: &str, options: WriteOptions) -> rhizoid_io::Result<()
 }
 
 fn keys(path: &Path) -> Vec<String> {
-    let file = File::open(path, ReadOptions::new()).expect("a file");
+    let file = File::open(path).expect("a file");
     assert_eq!(file.diagnostics(), []);
     file.keys().map(|k| k.name().to_owned()).collect()
 }
@@ -70,14 +67,14 @@ fn a_file_is_replaced_by_finish_and_not_before() {
         f.finish().expect("finish");
         assert!(!new.exists());
         assert_eq!(keys(&path), [key]);
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         assert_eq!(file.name(), "f.root");
     }
     // Without the option, it is emptied at once.
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     assert!(!new.exists());
     f.abort().expect("abort");
-    let file = File::open(&path, ReadOptions::new()).expect("recovered");
+    let file = File::open(&path).expect("recovered");
     assert_eq!(file.keys().count(), 0);
     // The option can be taken back.
     let f = options()
@@ -185,7 +182,7 @@ fn a_rename_that_fails_says_so() {
     // Nothing keeps it locked: it can be moved.
     std::fs::remove_dir(&path).expect("remove");
     std::fs::rename(&new, &path).expect("move");
-    FileWriter::update(&path, UpdateOptions::new())
+    FileWriter::update(&path)
         .and_then(FileWriter::abort)
         .expect("unlocked");
 }
@@ -242,7 +239,7 @@ fn a_dropped_writer_leaves_the_new_file_for_the_next_run() {
         }));
         assert_eq!(ended.is_err(), panics);
         assert_eq!(std::fs::read(&path).expect("read"), good);
-        let left = File::open(&new, ReadOptions::new()).expect("recovered");
+        let left = File::open(&new).expect("recovered");
         assert!(left.contains("left") && !left.diagnostics().is_empty());
     }
     write(&path, "next", options()).expect("the next run");
@@ -250,9 +247,7 @@ fn a_dropped_writer_leaves_the_new_file_for_the_next_run() {
     assert_eq!(keys(&path), ["next"]);
     let len = std::fs::metadata(&path).expect("file").len();
     assert!(len < 10_000, "nothing of what was left: {len} bytes");
-    let report = File::open(&path, ReadOptions::new())
-        .and_then(|f| f.check())
-        .expect("check");
+    let report = File::open(&path).and_then(|f| f.check()).expect("check");
     assert!(report.is_ok());
 }
 
@@ -274,21 +269,21 @@ fn a_second_writer_is_refused() {
         let e = options().create(&path).expect_err("locked");
         assert_eq!((e.kind(), e.to_string()), (ErrorKind::Io, locked.clone()));
         // `merge` and `compact` write the same new file.
-        let e = rhizoid_io::compact(&other, &path, CompactOptions::new()).expect_err("locked");
+        let e = rhizoid_io::compact(&other, &path).expect_err("locked");
         assert_eq!(e.to_string(), locked);
-        let e = rhizoid_io::merge([&other], &path, MergeOptions::new()).expect_err("locked");
+        let e = rhizoid_io::merge([&other], &path).expect_err("locked");
         assert_eq!(e.to_string(), locked);
         if path.exists() {
-            let e = FileWriter::create(&path, WriteOptions::new()).expect_err("locked");
+            let e = FileWriter::create(&path).expect_err("locked");
             assert_eq!(e.to_string(), locked);
-            let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("locked");
+            let e = FileWriter::update(&path).expect_err("locked");
             assert_eq!(e.to_string(), locked);
         }
         assert!(new.exists());
         f.finish().expect("finish");
         assert_eq!(keys(&path), [key]);
         // Both locks are released.
-        FileWriter::update(&path, UpdateOptions::new())
+        FileWriter::update(&path)
             .and_then(FileWriter::abort)
             .expect("unlocked");
     }
@@ -302,7 +297,7 @@ fn a_file_made_meanwhile_is_not_taken_from_its_writer() {
     let (path, new) = dir.paths("f.root");
     let f = options().create(&path).expect("create");
     f.put("new", &Named::new("new", "t")).expect("put");
-    let other = FileWriter::create(&path, WriteOptions::new()).expect("nothing there");
+    let other = FileWriter::create(&path).expect("nothing there");
     other
         .put("other", &Named::new("other", "t"))
         .expect("other");
@@ -354,7 +349,7 @@ fn a_create_that_fails_leaves_the_file_as_it_was() {
 #[cfg(unix)]
 #[test]
 fn a_device_is_written_into_without_the_option() {
-    let f = FileWriter::create("/dev/null", WriteOptions::new()).expect("a device");
+    let f = FileWriter::create("/dev/null").expect("a device");
     f.abort().expect("abort");
 }
 
@@ -407,8 +402,8 @@ fn what_is_not_a_file_is_refused() {
         for e in [
             options().create(path).err(),
             // `merge` and `compact` replace as it does.
-            rhizoid_io::merge([&good], path, MergeOptions::new()).err(),
-            rhizoid_io::compact(&good, path, CompactOptions::new()).err(),
+            rhizoid_io::merge([&good], path).err(),
+            rhizoid_io::compact(&good, path).err(),
         ] {
             let e = e.expect("refused");
             assert_eq!(e.kind(), ErrorKind::InvalidInput);

@@ -12,7 +12,7 @@ files are unchanged (`TH1D`, `fEntries`).
 
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
-| Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root", ReadOptions::new())?` |
+| Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root")?` |
 | List keys | `f.ls()` | `f.keys()` | `f.keys()` |
 | Directory | `f.GetDirectory("a/b")` | `f["a/b"]` | `f.root().subdir("a/b")?` |
 | Histogram | `f.Get<TH1D>("h")` | `f["h"]` | `f.get::<Hist1<f64>>("h")?` |
@@ -24,12 +24,12 @@ files are unchanged (`TH1D`, `fEntries`).
 | Jagged branch | `TTreeReaderArray<float>` | an awkward array | `t.column::<Vec<f32>>("x")?` |
 | Several branches | `TTreeReader` | `t.iterate([...])` | `t.reader().projection([...]).build()?` |
 | Rows | `TTreeReader` | – | `t.rows::<Event>()?` |
-| Several files | `TChain` | `uproot.iterate("*.root:t")` | `Chain::glob("*.root", "t", ReadOptions::new())?` |
+| Several files | `TChain` | `uproot.iterate("*.root:t")` | `Chain::glob("*.root", "t")?` |
 | Some branches | `SetBranchStatus("Muon_*", 1)` | `filter_name="Muon_*"` | `.projection("Muon_*")` |
 | An STL collection | `f.Get<std::vector<float>>("v")` | – | `f.get::<Vec<f32>>("v")?` |
 | RNTuple | `RNTupleReader::Open` | `f["nt"]` | `f.rntuple("nt")?` |
-| Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…", ReadOptions::new())?` |
-| RNTuples of several files | `RNTupleProcessor::CreateChain` | – | `RNTupleChain::glob("*.root", "nt", ReadOptions::new())?` |
+| Remote | `TFile::Open("root://…")` | `uproot.open("root://…")` | `File::open_url("root://…")?` |
+| RNTuples of several files | `RNTupleProcessor::CreateChain` | – | `RNTupleChain::glob("*.root", "nt")?` |
 | A branch's type | `b->GetLeaf("x")->GetTypeName()` | `t["x"].interpretation` | `t.find_branch("x")` (an `Option`), then `.field_type()?` |
 | A branch whose name repeats | `t->FindBranch("b.fX")` | `t["b/fX"]` | `t.column::<i32>("b/fX")?` |
 | Describe a tree | `t->Print()` | `t.show()` | `println!("{t}")`, or `rhizoid tree a.root:t` |
@@ -38,9 +38,9 @@ files are unchanged (`TH1D`, `fEntries`).
 
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
-| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root", WriteOptions::new())` |
+| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root")` |
 | New file, the old one kept until it is complete | – | – | `WriteOptions::new().replace_on_finish(true).create("a.root")` |
-| Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root", UpdateOptions::new())` |
+| Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root")` |
 | Object | `h.Write()` | `f["h"] = h` | `f.put("h", &h)?` |
 | Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |
 | Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t", TreeOptions::new())?` |

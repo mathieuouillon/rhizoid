@@ -15,9 +15,9 @@
 //!
 //! ```
 //! use rhizoid_io::read::EntrySelection;
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-//! let file = File::open(path, ReadOptions::new())?;
+//! let file = File::open(path)?;
 //! let tree = file.tree("events")?;
 //!
 //! // Entries 0..10 and 590..610 of two branches, one batch per cluster.
@@ -892,9 +892,9 @@ impl<H: Readable> ReaderBuilder<H> {
     ///
     /// ```
     /// use rhizoid_io::columnar::{FieldType, Scalar};
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-    /// # let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// # let tree = File::open(path)?.tree("events")?;
     /// let floats = tree.reader().retain(|_, ty| *ty == FieldType::Scalar(Scalar::F32));
     /// assert!(floats.columns().contains(&"f32".to_owned()));
     /// assert!(!floats.columns().contains(&"jet_pt".to_owned()));
@@ -1399,9 +1399,9 @@ impl Tree {
     /// ([`File::open`](crate::File::open)), read a branch at a time.
     ///
     /// ```
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-    /// # let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// # let tree = File::open(path)?.tree("events")?;
     /// let (x, pt) = tree.read_columns::<(f32, Vec<f32>)>(["f32", "jet_pt"], 0..10)?;
     /// assert_eq!((x.len(), pt.len()), (10, 10));
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -1476,10 +1476,7 @@ mod tests {
     #[test]
     fn readers_read_at_most_so_many_batches() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = crate::File::open(path, crate::ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("t");
+        let tree = crate::File::open(path).expect("open").tree("t").expect("t");
         let builder = |entries: u64, offset: u64| {
             ReaderBuilder {
                 handle: tree.clone(),

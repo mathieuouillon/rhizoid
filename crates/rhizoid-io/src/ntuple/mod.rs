@@ -13,9 +13,9 @@
 //! [`Value`] per entry.
 //!
 //! ```
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
-//! let file = File::open(path, ReadOptions::new())?;
+//! let file = File::open(path)?;
 //! let ntuple = file.rntuple("events")?;
 //! let x: Vec<f64> = ntuple.column::<f64>("x")?.read(..)?;
 //! let jets = ntuple.column::<Vec<f32>>("jet_pt")?.read(0..10)?;
@@ -3008,10 +3008,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_ntuple_types.root"
         );
-        let nt = File::open(path, ReadOptions::new())
-            .expect("open")
-            .rntuple("nt")
-            .expect("nt");
+        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
         let mut read = 0;
         for field in nt.fields() {
             if field.field_type().is_err() {
@@ -3040,7 +3037,7 @@ mod tests {
         let mut nested = 0;
         for name in ["root_ntuple_types", "root_ntuple_soa", "root_ntuple_std"] {
             let path = format!("{}/tests/data/{name}.root", env!("CARGO_MANIFEST_DIR"));
-            let file = File::open(path, ReadOptions::new()).expect("open");
+            let file = File::open(path).expect("open");
             let root = file.root();
             let mut keys = root.keys().map(|k| k.name().to_owned());
             let nt = keys.find_map(|k| file.rntuple(&k).ok());
@@ -3073,7 +3070,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_ntuple_types.root"
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let nt = file.root().keys().find_map(|k| file.rntuple(k.name()).ok());
         let nt = nt.expect("an RNTuple");
         let fields = nt.fields();
@@ -3150,7 +3147,7 @@ mod tests {
         };
         let ntuple = RNTuple {
             kept: None,
-            file: File::open(path, ReadOptions::new()).expect("open"),
+            file: File::open(path).expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),
                 name: "nt".to_owned(),
@@ -3255,7 +3252,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_ntuple_flagged.root"
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let meta = metadata(&file, &anchor).expect("metadata");
         assert_eq!(meta.footer.flags, 1);
@@ -3304,7 +3301,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-nt-blobs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("blobs.root");
-        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("create");
+        let f = crate::FileWriter::create(&path).expect("create");
         let options = RNTupleOptions::new()
             .column_names(["x"])
             .compression(crate::Compression::NONE)
@@ -3314,7 +3311,7 @@ mod tests {
         w.fill(&(vec![0.5; 1024],)).expect("fill");
         w.finish().expect("finish");
         f.finish().expect("close");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let mut offsets = metadata(&file, &anchor)
             .expect("metadata")
@@ -3343,7 +3340,7 @@ mod tests {
     #[test]
     fn blobs_larger_than_their_file_are_refused() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_ntuple.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let e = read_blob(&file, 0, file.len() + 1, 1024).expect_err("too large");
         assert_eq!(e.to_string(), "an RNTuple blob larger than its file");
     }
@@ -3356,10 +3353,10 @@ mod tests {
         let fields = (0..n).map(|i| field(i.saturating_sub(1), LEAF, 0));
         let ntuple = RNTuple {
             kept: None,
-            file: File::open(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"),
-                ReadOptions::new(),
-            )
+            file: File::open(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/data/root_dirs.root"
+            ))
             .expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),
@@ -3557,7 +3554,7 @@ mod tests {
     fn ntuple_of(model: Model, entries: u64) -> RNTuple {
         RNTuple {
             kept: None,
-            file: File::open(dirs_path(), ReadOptions::new()).expect("open"),
+            file: File::open(dirs_path()).expect("open"),
             inner: Arc::new(Inner {
                 path: "nt".to_owned(),
                 name: "nt".to_owned(),

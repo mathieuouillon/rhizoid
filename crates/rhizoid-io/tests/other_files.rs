@@ -637,8 +637,8 @@ fn merges_and_compactions_read_other_files_as_allowed() {
         tree.display()
     );
     for e in [
-        rhizoid_io::merge([&tree], &to, MergeOptions::new()).expect_err("refused"),
-        rhizoid_io::compact(&tree, &to, CompactOptions::new()).expect_err("refused"),
+        rhizoid_io::merge([&tree], &to).expect_err("refused"),
+        rhizoid_io::compact(&tree, &to).expect_err("refused"),
     ] {
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(e.to_string(), refused);
@@ -657,7 +657,7 @@ fn merges_and_compactions_read_other_files_as_allowed() {
         .compact(&tree, &compacted)
         .expect("compacted");
     for (path, times) in [(&merged, 2), (&compacted, 1)] {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         assert!(file.check().expect("check").is_ok());
         let object = format!("{:?}", file.get_dyn("paths").expect("tree"));
         assert!(!object.contains("root_paths_baskets"), "{object}");

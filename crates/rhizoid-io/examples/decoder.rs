@@ -20,7 +20,7 @@ const PATH: &str = concat!(
 fn main() -> rhizoid_io::Result<()> {
     // `TCanvas`, `TTime` and `RooRealVar` have streamers of their own,
     // read by the built-in decoders.
-    let file = File::open(PATH, ReadOptions::new())?;
+    let file = File::open(PATH)?;
     let canvas = file.get_dyn("canvas")?;
     println!(
         "{} {:?}, {} x {}",

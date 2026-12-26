@@ -4,14 +4,14 @@
 
 use std::path::Path;
 
-use rhizoid_io::{DynObject, File, FileWriter, ObjectRef, ReadOptions, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter, ObjectRef, Value};
 
 #[path = "support/corpus.rs"]
 mod corpus;
 
 fn open() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_loops.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 fn objects<'o>(object: &'o DynObject, member: &str) -> Vec<&'o DynObject> {
@@ -48,7 +48,7 @@ fn objects_one_after_another_are_read() {
 fn they_are_written_back() {
     let file = open();
     let path = std::env::temp_dir().join(format!("rhizoid-loops-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     for name in ["s3", "s5", "poly"] {
         f.put(name, &file.get_dyn(name).expect("write"))
             .expect("write");
@@ -59,7 +59,7 @@ fn they_are_written_back() {
     let e = f.put("wrong", &wrong).expect_err("no knots");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     // The bins of a `TH2Poly`, in its cells too, are references there.
     for name in ["s3", "s5", "poly"] {
         let raw = |f: &File| f.root().read_raw(name).expect(name);
@@ -89,7 +89,7 @@ fn they_are_written_back() {
 
 fn open_pointer_loops() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_pointer_loops.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// Arrays of pointers counted by a member (`TNamed** fNamed //[fN]`), from
@@ -188,7 +188,7 @@ fn references_stay_in_their_key() {
     slice.set("fPie", ObjectRef::new(99, "TPie"));
     pie.set("fPieSlices", Value::List(slices));
     let path = std::env::temp_dir().join(format!("rhizoid-slice-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("open");
+    let f = FileWriter::create(&path).expect("open");
     let e = f.put("pie", &pie).expect_err("no #99");
     f.abort().expect("abort");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
@@ -204,13 +204,13 @@ fn pointers_and_strings_are_written_back() {
     let file = open_pointer_loops();
     let path =
         std::env::temp_dir().join(format!("rhizoid-pointer-loops-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     for name in ["loops", "pie"] {
         f.put(name, &file.get_dyn(name).expect("write"))
             .expect("write");
     }
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     for name in ["loops", "pie"] {
         let raw = |f: &File| f.root().read_raw(name).expect(name);
         assert_eq!(raw(&back), raw(&file), "{name}");
@@ -251,7 +251,7 @@ fn strings_of_root_5_formulas_are_read() {
     let Some(path) = corpus::file("uproot-issue-181.root", &[]) else {
         return;
     };
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let strings = |o: &DynObject, member: &str| -> Vec<String> {
         o.get(member)
             .and_then(Value::as_list)
@@ -311,7 +311,7 @@ fn ids_of_different_reads_are_not_mixed() {
         .into();
     mixed.set("fPieSlices", Value::List(slices));
     let path = std::env::temp_dir().join(format!("rhizoid-mixed-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("open");
+    let f = FileWriter::create(&path).expect("open");
     let e = f.put("mixed", &mixed).expect_err("either");
     f.abort().expect("abort");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::InvalidInput, "{e}");
@@ -373,7 +373,7 @@ fn canonical_ids_make_reads_from_other_places_equal() {
 fn open_collection_pointers() -> File {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_collection_pointers.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// What is in a value, short: `null`, a number, a list, an object's
@@ -465,13 +465,13 @@ fn pointers_to_collections_are_read() {
 fn pointers_to_collections_are_written_back() {
     let file = open_collection_pointers();
     let path = std::env::temp_dir().join(format!("rhizoid-pointers-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     for name in ["once", "twice"] {
         let object = file.get_dyn(name).expect(name);
         f.put(name, &object).expect(name);
     }
     f.finish().expect("finish");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     let raw = |f: &File| f.root().read_raw("once").expect("once");
     assert_eq!(raw(&back), raw(&file));
     for member in ["fLists", "fPointed"] {
@@ -487,7 +487,7 @@ fn pointers_to_collections_are_written_back() {
 
 fn open_string_pointers() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_string_pointers.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// The members of `StringPointers` of the fixture's first object, as
@@ -568,7 +568,7 @@ fn pointers_to_strings_are_read() {
 fn pointers_to_strings_are_written_back() {
     let file = open_string_pointers();
     let path = std::env::temp_dir().join(format!("rhizoid-strings-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     for name in ["full", "empty"] {
         let object = file.get_dyn(name).expect(name);
         f.put(name, &object).expect(name);
@@ -576,7 +576,7 @@ fn pointers_to_strings_are_written_back() {
     let holders = file.get_dyn("holders").expect("holders");
     f.put("holders", &holders).expect("holders");
     f.finish().expect("finish");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     for name in ["full", "empty"] {
         let raw = |f: &File| f.root().read_raw(name).expect(name);
         assert_eq!(raw(&back), raw(&file), "{name}");
@@ -595,7 +595,7 @@ fn refused(object: &DynObject) -> String {
         std::process::id(),
         object.class()
     ));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let e = f.put("refused", object).expect_err("refused");
     f.abort().expect("abort");
     std::fs::remove_file(&path).ok();

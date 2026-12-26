@@ -9,11 +9,11 @@ use std::path::Path;
 use rhizoid_io::columnar::{Column, FieldType, Scalars};
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, References, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter, References, Value};
 
 fn file() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_referenced.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// `kIsReferenced | kMustCleanup`: what ROOT has of a referenced object's
@@ -66,17 +66,14 @@ fn referenced_objects_are_written_back() {
     let dir = std::env::temp_dir().join(format!("rhizoid-referenced-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("again.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f
         .tree_columns("t", &[("target", ty)], TreeOptions::new())
         .expect("write");
     t.write_columns(&[&column]).expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let again = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("tree");
+    let again = File::open(&path).expect("open").tree("t").expect("tree");
     // Written as rhizoid names an object's branch: `target.`.
     let targets = again
         .column::<Value>("target.")
@@ -209,7 +206,7 @@ fn references_are_not_the_objects_they_name() -> rhizoid_io::Result<()> {
         .position(|w| w == entry.as_slice())
         .expect("entry 0 of the table, uncompressed");
     bytes[at + 20..at + 24].copy_from_slice(&11_i32.to_be_bytes());
-    let file = File::from_source(bytes, ReadOptions::new())?;
+    let file = File::from_source(bytes)?;
     let refs = file.tree("t")?.references(0)?;
     assert_eq!(refs.len(), 2);
     assert!(refs.find(0, 3).is_none());

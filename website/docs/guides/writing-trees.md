@@ -12,7 +12,7 @@ and uproot need nothing special.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event {
@@ -26,7 +26,7 @@ struct Event {
     label: String,
 }
 
-let f = FileWriter::create("out.root", WriteOptions::new())?;
+let f = FileWriter::create("out.root")?;
 let mut t = f.tree::<Event>("events", TreeOptions::new().title("simulated"))?;
 for i in 0..100_u16 {
     t.fill(Event {
@@ -42,7 +42,7 @@ println!("{} entries", t.len());
 t.finish()?;
 f.finish()?;
 
-let tree = File::open("out.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("out.root")?.tree("events")?;
 assert_eq!(tree.title(), "simulated");
 let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
 assert_eq!(names, ["run", "good", "p", "nhit", "hit_e", "hit_id", "label"]);
@@ -64,14 +64,14 @@ Writers are independent, so a program may fill any number of trees (and
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Run { run: i32, events: u64 }
 #[derive(Root)]
 struct Event { run: i32, x: f32 }
 
-let f = FileWriter::create("two.root", WriteOptions::new())?;
+let f = FileWriter::create("two.root")?;
 let mut runs = f.tree::<Run>("Runs", TreeOptions::new())?;
 let mut events = f.mkdir("data")?.tree::<Event>("Events", TreeOptions::new())?;
 for run in 1..=3 {
@@ -86,7 +86,7 @@ events.finish()?;
 runs.finish()?;
 f.finish()?;
 
-let file = File::open("two.root", ReadOptions::new())?;
+let file = File::open("two.root")?;
 assert_eq!(file.tree("Runs")?.len(), 3);
 assert_eq!(file.tree("data/Events")?.len(), 30);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -111,17 +111,17 @@ Vectors of numbers, of strings, of arrays, of vectors and of records are columns
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, TreeOptions};
 
 let run = vec![1_i32, 1];
 let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
 let label = vec!["a".to_string(), "b".to_string()];
 
-let f = FileWriter::create("columns.root", WriteOptions::new())?;
+let f = FileWriter::create("columns.root")?;
 f.put_tree("Events", [("run", run.into()), ("pt", pt.into()), ("label", label.into())], TreeOptions::new())?;
 f.finish()?;
 
-let tree = File::open("columns.root", ReadOptions::new())?.tree("Events")?;
+let tree = File::open("columns.root")?.tree("Events")?;
 assert_eq!(tree.len(), 2);
 assert_eq!(tree.column::<Vec<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -143,14 +143,14 @@ takes batches of columns, so a tree read in batches can be written again as it c
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::columnar::{Column, FieldType};
 use rhizoid_io::columnar::Batch;
-use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, TreeOptions};
 
 let fields = [
     ("run", FieldType::of::<i32>()),
     ("pt", FieldType::of::<Vec<f32>>()),
     ("label", FieldType::of::<String>()),
 ];
-let f = FileWriter::create("columns.root", WriteOptions::new())?;
+let f = FileWriter::create("columns.root")?;
 let mut tree = f.tree_columns("Events", &fields, TreeOptions::new())?;
 for run in 1..=3 {
     tree.write(&Batch::from_columns([
@@ -161,7 +161,7 @@ for run in 1..=3 {
 }
 tree.finish()?;
 f.finish()?;
-assert_eq!(File::open("columns.root", ReadOptions::new())?.tree("Events")?.len(), 6);
+assert_eq!(File::open("columns.root")?.tree("Events")?.len(), 6);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -184,20 +184,20 @@ letters, `?` one). This holds for `put_tree` and `tree_columns`:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, TreeOptions};
 
 let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
 let charge = vec![vec![1, -1], vec![1]];
 let options = TreeOptions::new().counters([("Muon_*", "nMuon")]);
 
-let f = FileWriter::create("muons.root", WriteOptions::new())?;
+let f = FileWriter::create("muons.root")?;
 f.put_tree("Events", [("Muon_pt", pt.clone().into()), ("Muon_charge", charge.into())], options.clone())?;
 let uneven = vec![vec![1], vec![1]];
 let wrong = f.put_tree("Uneven", [("Muon_pt", pt.into()), ("Muon_charge", uneven.into())], options).unwrap_err();
 assert_eq!(wrong.kind(), ErrorKind::InvalidInput);   // entry 0 has 2 values, and 1
 f.finish()?;
 
-let tree = File::open("muons.root", ReadOptions::new())?.tree("Events")?;
+let tree = File::open("muons.root")?.tree("Events")?;
 let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
 assert_eq!(names, ["nMuon", "Muon_pt", "Muon_charge"]);
 # std::env::set_current_dir(std::env::temp_dir())?;

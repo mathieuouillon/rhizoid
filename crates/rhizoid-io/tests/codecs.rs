@@ -9,9 +9,7 @@ use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    Algorithm, Compression, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions,
-};
+use rhizoid_io::{Algorithm, Compression, File, FileWriter, WriteOptions};
 use std::path::{Path, PathBuf};
 
 const CODECS: [&str; 7] = ["zlib", "zlib9", "lzma", "old", "lz4", "zstd", "none"];
@@ -50,7 +48,7 @@ fn k() -> Column {
 
 #[test]
 fn every_codec_root_writes_is_read() {
-    let file = File::open(data("root_codecs.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("root_codecs.root")).expect("open");
     for codec in CODECS {
         let named: Named = file.get(codec).expect(codec);
         assert_eq!(named.title(), title(), "{codec}");
@@ -95,7 +93,7 @@ fn every_codec_we_write_reads_back() {
         t.extend(&rows).expect("write");
         t.finish().expect("write");
         f.finish().expect("write");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         assert_eq!(
             file.header().compression_setting(),
             setting.setting(),
@@ -128,12 +126,12 @@ fn updates_keep_the_file_s_codec() {
     f.put("a", &Named::new("a", title())).expect("write");
     f.finish().expect("write");
     let before = blocks(b"ZS\x01");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.put("b", &Named::new("b", title())).expect("update");
     f.finish().expect("update");
     assert!(blocks(b"ZS\x01") > before, "the new record is Zstandard");
     assert_eq!(blocks(b"ZL\x08"), 0, "no zlib record");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_eq!(file.get::<Named>("b").expect("b").title(), title());
     let _ = std::fs::remove_dir_all(&dir);
 }

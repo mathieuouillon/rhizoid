@@ -7,10 +7,7 @@
 use std::path::PathBuf;
 
 use rhizoid_io::ntuple::FloatPrecision;
-use rhizoid_io::{
-    ErrorKind, File, FileWriter, IfExists, RNTupleOptions, ReadOptions, Root, UpdateOptions,
-    WriteOptions,
-};
+use rhizoid_io::{ErrorKind, File, FileWriter, IfExists, RNTupleOptions, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Hit {
@@ -52,7 +49,7 @@ impl Drop for Dir {
 fn attribute_sets_take_neither_description_nor_precisions() {
     let dir = Dir::new("options");
     let path = dir.path("t.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new()
         .description("hits")
         .float_precision("x", FloatPrecision::Half);
@@ -72,7 +69,7 @@ fn attribute_sets_take_neither_description_nor_precisions() {
     none.finish().expect("finish");
     f.finish().expect("finish");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.description(), "hits");
     assert!(!nt.is_empty());
@@ -89,7 +86,7 @@ fn attribute_sets_take_neither_description_nor_precisions() {
 fn attribute_entries_are_cut_into_clusters_by_size() {
     let dir = Dir::new("clusters");
     let path = dir.path("t.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new().column_names(["x"]).cluster_bytes(100);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     for i in 0..10 {
@@ -104,7 +101,7 @@ fn attribute_entries_are_cut_into_clusters_by_size() {
     w.finish().expect("finish");
     f.finish().expect("finish");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let runs = file
         .rntuple("nt")
         .expect("nt")
@@ -128,7 +125,7 @@ fn ntuples_with_a_schema_extension_are_not_extended() {
         &path,
     )
     .expect("copy");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     let options = RNTupleOptions::new()
         .column_names(["x"])
         .if_exists(IfExists::Extend);

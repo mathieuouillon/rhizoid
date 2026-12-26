@@ -191,16 +191,16 @@ impl MergeOptions {
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-merge-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
-/// use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, TreeOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, TreeOptions};
 ///
 /// for run in 1..=3 {
-///     let f = FileWriter::create(format!("run{run}.root"), WriteOptions::new())?;
+///     let f = FileWriter::create(format!("run{run}.root"))?;
 ///     f.put_tree("Events", [("run", vec![run; 10].into())], TreeOptions::new())?;
 ///     f.finish()?;
 /// }
-/// rhizoid_io::merge(["run1.root", "run2.root", "run3.root"], "all.root", MergeOptions::new())?;
+/// rhizoid_io::merge(["run1.root", "run2.root", "run3.root"], "all.root")?;
 ///
-/// let tree = File::open("all.root", ReadOptions::new())?.tree("Events")?;
+/// let tree = File::open("all.root")?.tree("Events")?;
 /// assert_eq!(tree.len(), 30);
 /// assert_eq!(tree.column::<i32>("run")?.read(9..11)?, [1, 2]);
 /// # std::env::set_current_dir(std::env::temp_dir())?;
@@ -241,9 +241,8 @@ impl MergeOptions {
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
-    options: MergeOptions,
 ) -> Result<u64> {
-    options.merge(from, to)
+    MergeOptions::new().merge(from, to)
 }
 
 /// An object, an `RNTuple` or a tree being merged.
@@ -1852,7 +1851,7 @@ mod tests {
         then: impl Fn(&mut Vec<u8>, u64),
     ) {
         let path = attributes_fixture();
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let mut object = file.read_object(key, "nt").expect("anchor");
@@ -1917,7 +1916,7 @@ mod tests {
 
     /// The header of `nt` in the file at `path`.
     fn header_of(path: &Path) -> Vec<u8> {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -1932,7 +1931,7 @@ mod tests {
     fn deferred_columns_count_their_repetitions() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_extended.root");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -1964,7 +1963,7 @@ mod tests {
     /// value only C++ knows is refused too.
     #[test]
     fn attribute_sets_are_of_roots_fields() {
-        let file = File::open(attributes_fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(attributes_fixture()).expect("open");
         let nt = file.rntuple("nt").expect("nt");
         let e = attribute_entries(&nt).expect_err("not a set");
         assert_eq!(
@@ -2067,7 +2066,7 @@ mod tests {
         );
         let path =
             std::env::temp_dir().join(format!("rhizoid-range-start-{}.root", std::process::id()));
-        let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let f = crate::FileWriter::create(&path).expect("write");
         f.put_rntuple(
             "nt",
             [("_rangeStart", Column::from(vec![1_i64]))],
@@ -2084,7 +2083,7 @@ mod tests {
                     .to_owned()
             )
         );
-        let f = crate::FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let f = crate::FileWriter::create(&path).expect("write");
         f.put_rntuple(
             "nt",
             [("_rangeStart", Column::from(vec![1_u64]))],
@@ -2101,7 +2100,7 @@ mod tests {
 
     /// The fixture's attribute set "runs", as its footer links to it.
     fn with_runs() -> format::AttributeSet {
-        let file = File::open(attributes_fixture(), ReadOptions::new()).expect("open");
+        let file = File::open(attributes_fixture()).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -2122,9 +2121,8 @@ mod tests {
     /// at `from`, if `kind`.
     fn refusals(from: &Path, kind: ErrorKind) -> (String, String) {
         let to = from.with_extension("out.root");
-        let merged = merge([from], &to, MergeOptions::new()).expect_err("merge");
-        let compacted =
-            crate::compact(from, &to, crate::CompactOptions::new()).expect_err("compact");
+        let merged = merge([from], &to).expect_err("merge");
+        let compacted = crate::compact(from, &to).expect_err("compact");
         assert_eq!(
             (merged.kind(), compacted.kind()),
             (kind, kind),
@@ -2146,7 +2144,7 @@ mod tests {
         let none = |_: &mut Vec<u8>, _| {};
 
         with_sets(&from, |sets, _| [sets, sets].concat(), none);
-        let e = merge([&from], dir.join("out.root"), MergeOptions::new()).expect_err("two");
+        let e = merge([&from], dir.join("out.root")).expect_err("two");
         assert_eq!(e.kind(), ErrorKind::Malformed);
         assert_eq!(
             e.to_string(),
@@ -2165,7 +2163,7 @@ mod tests {
             },
             none,
         );
-        let e = merge([&from], dir.join("out.root"), MergeOptions::new()).expect_err("version");
+        let e = merge([&from], dir.join("out.root")).expect_err("version");
         assert_eq!(e.kind(), ErrorKind::UnsupportedVersion);
         assert_eq!(
             e.to_string(),
@@ -2200,8 +2198,7 @@ mod tests {
             }]
         };
         with_sets(&from, shifted, none);
-        let e = crate::compact(&from, dir.join("out.root"), crate::CompactOptions::new())
-            .expect_err("not a key");
+        let e = crate::compact(&from, dir.join("out.root")).expect_err("not a key");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         let runs = with_runs();
         assert_eq!(
@@ -2223,8 +2220,7 @@ mod tests {
             }]
         };
         with_sets(&from, cut, none);
-        let e = crate::compact(&from, dir.join("out.root"), crate::CompactOptions::new())
-            .expect_err("not all of a key's object");
+        let e = crate::compact(&from, dir.join("out.root")).expect_err("not all of a key's object");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
 
         // A locator of a type of ROOT's object stores, which a file does
@@ -2288,10 +2284,7 @@ mod tests {
     #[test]
     fn basket_tables_end_at_all_the_entries() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = File::open(path, ReadOptions::new())
-            .expect("open")
-            .get_dyn("t")
-            .expect("tree");
+        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
         let branch = items(&tree, "fBranches")
             .iter()
             .find_map(Value::as_object)
@@ -2316,10 +2309,7 @@ mod tests {
     #[test]
     fn branches_of_no_baskets_join_to_none() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = File::open(path, ReadOptions::new())
-            .expect("open")
-            .get_dyn("t")
-            .expect("tree");
+        let tree = File::open(path).expect("open").get_dyn("t").expect("tree");
         let mut empty = items(&tree, "fBranches")
             .iter()
             .find_map(Value::as_object)
@@ -2343,7 +2333,7 @@ mod tests {
     fn opened_runs(tag: &str, empty: bool) -> (Opened, Mover) {
         let runs = with_runs();
         let open = |path: &Path| {
-            let file = File::open(path, ReadOptions::new()).expect("open");
+            let file = File::open(path).expect("open");
             let mut mover = Mover::new(&file).expect("mover");
             mover.max_key = MAX_KEY_SIZE;
             let len = u64::from(runs.anchor_len);
@@ -2402,7 +2392,7 @@ mod tests {
     fn attribute_sets_that_changed_are_refused() {
         let open = |name: &str| {
             let path = attributes_fixture().with_file_name(name);
-            File::open(path, ReadOptions::new()).expect("open")
+            File::open(path).expect("open")
         };
         let first = open("root_ntuple_attributes.root");
         let sink = |options| {
@@ -2503,7 +2493,7 @@ mod tests {
     #[test]
     fn processes_past_2_gib_have_long_keys() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_branch_ref.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let mover = Mover::new(&file).expect("mover");
         for (end, version) in [
             (1_u64 << 20, KEY_VERSION),

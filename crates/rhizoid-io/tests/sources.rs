@@ -17,7 +17,7 @@ use rhizoid_io::io::{
     Coalesce, CoalesceOptions, Counted, FileOffset, HttpOptions, HttpPool, HttpPoolOptions,
     HttpSource, ReadAt, ReadCache,
 };
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, ReadOptions};
 use support::server::Server;
 
 const FIXTURES: [&str; 3] = [
@@ -102,10 +102,7 @@ fn every_source_reads_like_a_local_file() {
     let pool = HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let mut refused = 0;
     for name in FIXTURES {
-        let local = fingerprint(
-            &File::open(data(name), ReadOptions::new()).expect("local"),
-            u64::MAX,
-        );
+        let local = fingerprint(&File::open(data(name)).expect("local"), u64::MAX);
         let bytes = std::fs::read(data(name)).expect("read");
         let url = server.url(name);
         let check = |label: &str, file: File| {
@@ -196,10 +193,7 @@ fn a_pool_takes_a_client_of_yours() {
     let file = open(HttpSource::new(server.url(name), pool, fast()).expect("http"));
     assert_eq!(
         fingerprint(&file, u64::MAX),
-        fingerprint(
-            &File::open(data(name), ReadOptions::new()).expect("local"),
-            u64::MAX
-        )
+        fingerprint(&File::open(data(name)).expect("local"), u64::MAX)
     );
 }
 
@@ -401,7 +395,6 @@ fn a_file_is_put_whole_when_it_is_finished() {
             HttpOptions::new(),
         )),
         "run7.root",
-        WriteOptions::new(),
     )
     .expect("create");
     assert_eq!(file.name(), "run7.root");
@@ -428,7 +421,7 @@ fn a_file_is_put_whole_when_it_is_finished() {
         HttpPool::with_client(client, 2),
         fast(),
     );
-    let file = FileWriter::create_in(sink, "auth.root", WriteOptions::new()).expect("writer");
+    let file = FileWriter::create_in(sink, "auth.root").expect("writer");
     file.finish().expect("finish");
     assert_eq!(stored("/auth.root").1.as_deref(), Some("Bearer s3cret"));
 }
@@ -445,7 +438,7 @@ fn a_put_that_is_refused_is_an_error() {
     let pool = || HttpPool::new(HttpPoolOptions::new()).expect("pool");
     let writer = |name: &str| {
         let sink = HttpSink::new(server.url(name), pool(), fast().retries(2));
-        FileWriter::create_in(sink, "f.root", WriteOptions::new()).expect("writer")
+        FileWriter::create_in(sink, "f.root").expect("writer")
     };
 
     let err = writer("readonly/f.root").finish().expect_err("forbidden");
@@ -479,14 +472,13 @@ fn other_schemes_open_or_say_what_to_use() {
     // `file:///C:/…` on Windows, `file:///…` elsewhere.
     let slashed = path.display().to_string().replace('\\', "/");
     let url = format!("file:///{}", slashed.trim_start_matches('/'));
-    let local = File::open_url(&url, ReadOptions::new()).expect("file://");
+    let local = File::open_url(&url).expect("file://");
     assert!(local.get_dyn("a").is_ok());
-    let host = File::open_url("file://elsewhere.example.org/run.root", ReadOptions::new())
-        .expect_err("a host");
+    let host = File::open_url("file://elsewhere.example.org/run.root").expect_err("a host");
     assert_eq!(host.kind(), rhizoid_io::ErrorKind::Unsupported);
     // A drive letter is a path, not a host: `C:/…`, as on Windows.
     for url in ["file://C:/no/run.root", "file:///C:/no/run.root"] {
-        let e = File::open_url(url, ReadOptions::new()).expect_err("no such file");
+        let e = File::open_url(url).expect_err("no such file");
         let said = e.to_string();
         assert!(
             said.starts_with("cannot open `C:/no/run.root`: "),
@@ -499,7 +491,7 @@ fn other_schemes_open_or_say_what_to_use() {
     )]);
     let http = server.url("refs.root");
     let dav = http.replacen("http://", "dav://", 1);
-    let remote = File::open_url(&dav, ReadOptions::new()).expect("dav://");
+    let remote = File::open_url(&dav).expect("dav://");
     assert!(remote.get_dyn("a").is_ok());
     for (url, says) in [
         ("gs://bucket/run.root", "rhizoid-object-store"),
@@ -507,7 +499,7 @@ fn other_schemes_open_or_say_what_to_use() {
         ("rootd://host.example.org/run.root", "root://"),
         ("gopher://host.example.org/run.root", "not a URL"),
     ] {
-        let e = File::open_url(url, ReadOptions::new()).expect_err(url);
+        let e = File::open_url(url).expect_err(url);
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
         assert!(e.to_string().contains(says), "{url}: {e}");
     }

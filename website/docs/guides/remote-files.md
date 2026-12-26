@@ -8,15 +8,15 @@ Remote files are read in pieces, like local ones: opening a 10 GB file on a web
 server and reading one branch transfers that branch.
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 # fn main() -> rhizoid_io::Result<()> {
 // Feature `http`.
-let file = File::open_url("https://example.org/data/events.root", ReadOptions::new())?;
+let file = File::open_url("https://example.org/data/events.root")?;
 // Feature `xrootd`.
-let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root", ReadOptions::new())?;
+let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root")?;
 // Feature `dcap`.
-let file = File::open_url("dcap://door.example.org/pnfs/example.org/data/file.root", ReadOptions::new())?;
+let file = File::open_url("dcap://door.example.org/pnfs/example.org/data/file.root")?;
 
 let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
 # drop(met);
@@ -417,19 +417,19 @@ HTTP server cannot.
 ```rust,no_run
 use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink, XrootdOptions, XrootdSink};
 use rhizoid_io::objects::Named;
-use rhizoid_io::{FileWriter, WriteOptions};
+use rhizoid_io::FileWriter;
 
 // XRootD: written as it is produced; closed when the writer is finished.
 let url = "root://storage.example.org//store/user/run.root";
 let sink = XrootdSink::new(url, XrootdOptions::from_env()?)?;
-let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "run.root")?;
 file.put("note", &Named::new("note", "over XRootD"))?;
 file.finish()?;
 
 // HTTP(S), WebDAV: kept in memory, then sent with one PUT.
 let url = "https://storage.example.org/store/user/run.root";
 let sink = HttpSink::new(url, HttpPool::new(HttpPoolOptions::new())?, HttpOptions::new());
-let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "run.root")?;
 file.put("note", &Named::new("note", "over HTTP"))?;
 file.finish()?;      // sent here
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -473,12 +473,12 @@ they decode any:
 
 ```rust
 use rhizoid_io::io::Counted;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
 let source = Counted::new(std::fs::read(path)?);
 let stats = source.stats_handle();
-let tree = File::from_source(source, ReadOptions::new())?.tree("events")?;
+let tree = File::from_source(source)?.tree("events")?;
 
 let before = stats().calls;
 let (x, y) = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..)?;
@@ -532,11 +532,11 @@ Wrap any source in `Counted` to see what it was asked for:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, Counted};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 let source = Counted::new(std::fs::read("events.root")?);
 let stats = source.stats_handle();
-let file = File::from_source(Coalesce::new(source, CoalesceOptions::new()), ReadOptions::new())?;
+let file = File::from_source(Coalesce::new(source, CoalesceOptions::new()))?;
 
 let before = stats();
 file.tree("events")?.column::<f32>("f32")?.read(..)?;
@@ -559,7 +559,7 @@ be opened.
 
 ```rust,no_run
 use rhizoid_io::io::{Coalesce, CoalesceOptions, HttpOptions, HttpPool, HttpSource, ReadCache};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = HttpPool::client_builder()?
@@ -569,7 +569,7 @@ let pool = HttpPool::with_client(client, 16);              // shared by the file
 
 let source = HttpSource::new("https://example.org/events.root", pool, HttpOptions::new())?;
 let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 # drop(file);
 # Ok(())
 # }
@@ -592,7 +592,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rhizoid_io::io::{FileOffset, ReadAt};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 /// A source made of two halves of a file.
 struct Halves { first: Vec<u8>, second: Vec<u8> }
@@ -614,7 +614,7 @@ impl ReadAt for Halves {
 # let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"))?;
 let (a, b) = data.split_at(data.len() / 2);
 let source = Halves { first: a.to_vec(), second: b.to_vec() };
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 assert_eq!(file.tree("events")?.len(), 1001);
 # let _ = Arc::new(0);
 # Ok::<(), Box<dyn std::error::Error>>(())

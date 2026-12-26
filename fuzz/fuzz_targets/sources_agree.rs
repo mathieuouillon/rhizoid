@@ -102,7 +102,8 @@ async fn fingerprint_async(file: &AsyncFile) -> String {
 }
 
 fn open(source: impl ReadAt + 'static) -> Option<String> {
-    untrusted().open_source(source)
+    untrusted()
+        .open_source(source)
         .ok()
         .map(|f| fingerprint(&f))
 }

@@ -273,7 +273,7 @@ impl WriteOptions {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, ReadOptions, WriteOptions};
+    /// use rhizoid_io::{File, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-replace-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
@@ -287,7 +287,7 @@ impl WriteOptions {
     /// second.put("run", &Named::new("run", "second"))?;
     /// second.abort()?;
     ///
-    /// let run: Named = File::open(&path, ReadOptions::new())?.get("run")?;
+    /// let run: Named = File::open(&path)?.get("run")?;
     /// assert_eq!(run.title(), "first");
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -2333,7 +2333,7 @@ mod tests {
         list.set_source(Arc::new(StreamerSet::from_arcs(infos)));
         let path = std::env::temp_dir().join(format!("rhizoid-many-{}.root", std::process::id()));
         let start = std::time::Instant::now();
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         for name in ["one", "two", "three"] {
             f.put(name, &list).expect(name);
         }
@@ -2418,7 +2418,7 @@ mod tests {
         let linux = of(streamer::builtin());
         // Written by ROOT on macOS.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_empty.root");
-        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
+        let file = crate::File::open(path).expect("open");
         let infos = file.streamer_infos().expect("descriptions");
         let macos = of(&StreamerSet::new(infos));
         assert_ne!(linux.checksum(), macos.checksum());

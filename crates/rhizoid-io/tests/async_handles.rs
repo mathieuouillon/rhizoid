@@ -18,7 +18,7 @@ use futures_core::future::BoxFuture;
 use rhizoid_io::io::{AsyncReadAt, FileOffset, MemorySink, ReadAt};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, WriteOptions};
 
 struct Unpark(std::thread::Thread);
 
@@ -100,7 +100,7 @@ fn file() -> Vec<u8> {
 
 #[test]
 fn async_handles_give_the_title_and_the_description() {
-    let file = block_on(File::open_async(file(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(file())).expect("open");
     assert_eq!(file.title(), "a title");
     let nt = block_on(file.rntuple("nt")).expect("rntuple");
     assert_eq!(nt.description(), "hits");
@@ -109,7 +109,7 @@ fn async_handles_give_the_title_and_the_description() {
 #[test]
 fn async_trees_say_what_counts_their_lists() {
     let sink = MemorySink::new();
-    let f = FileWriter::create_in(sink.clone(), "lists.root", WriteOptions::new()).expect("create");
+    let f = FileWriter::create_in(sink.clone(), "lists.root").expect("create");
     f.put_tree(
         "t",
         [("x", vec![vec![1.0_f64], vec![]].into())],
@@ -117,7 +117,7 @@ fn async_trees_say_what_counts_their_lists() {
     )
     .expect("a tree");
     f.finish().expect("finish");
-    let file = block_on(File::open_async(sink.take(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(sink.take())).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
     let counters = tree.counters(["n", "x"]).expect("counters");
     assert_eq!(counters, [("x".to_owned(), "n".to_owned())]);
@@ -125,7 +125,7 @@ fn async_trees_say_what_counts_their_lists() {
 
 #[test]
 fn reads_through_an_async_tree_are_counted() {
-    let file = block_on(File::open_async(file(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(file())).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
     let before = tree.read_stats();
     block_on(tree.read("x", ..)).expect("read");
@@ -144,7 +144,7 @@ fn reads_through_an_async_tree_are_counted() {
 #[test]
 fn a_stream_says_how_many_batches_are_left() {
     let source = Slow(file());
-    let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(source)).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
     let mut stream = tree
         .reader()
@@ -178,7 +178,7 @@ fn a_stream_says_how_many_batches_are_left() {
 /// order.
 #[test]
 fn fetched_batches_name_their_entries() {
-    let file = block_on(File::open_async(file(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(file())).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
     let mut stream = tree
         .reader()
@@ -197,7 +197,7 @@ fn fetched_batches_name_their_entries() {
 /// A tree and an `RNTuple` of three entries, and one of each with none.
 fn full_and_empty() -> Vec<u8> {
     let sink = MemorySink::new();
-    let f = FileWriter::create_in(sink.clone(), "empty.root", WriteOptions::new()).expect("create");
+    let f = FileWriter::create_in(sink.clone(), "empty.root").expect("create");
     f.put_tree(
         "full",
         [("x", vec![1.0_f64, 2.0, 3.0].into())],
@@ -229,7 +229,7 @@ fn full_and_empty() -> Vec<u8> {
 /// Trees and `RNTuple`s say whether they have entries.
 #[test]
 fn async_handles_say_whether_they_are_empty() {
-    let file = block_on(File::open_async(full_and_empty(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(full_and_empty())).expect("open");
     let full = block_on(file.tree("full")).expect("tree");
     let none = block_on(file.tree("none")).expect("tree");
     assert_eq!((full.len(), full.is_empty()), (3, false));
@@ -243,7 +243,7 @@ fn async_handles_say_whether_they_are_empty() {
 /// A stream names the columns it reads.
 #[test]
 fn batch_streams_name_their_columns() {
-    let file = block_on(File::open_async(full_and_empty(), ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(full_and_empty())).expect("open");
     let tree = block_on(file.tree("full")).expect("tree");
     let stream = tree.reader().projection(["x"]).build().expect("reader");
     assert_eq!(stream.columns().to_vec(), vec!["x".to_owned()]);

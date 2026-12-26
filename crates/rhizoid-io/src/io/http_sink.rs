@@ -19,11 +19,11 @@ use super::http_common::{Failure, HttpOptions, check_status, transport};
 /// ```no_run
 /// use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink};
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{FileWriter, WriteOptions};
+/// use rhizoid_io::FileWriter;
 ///
 /// let url = "https://storage.example.org/store/user/run.root";
 /// let sink = HttpSink::new(url, HttpPool::new(HttpPoolOptions::new())?, HttpOptions::new());
-/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+/// let file = FileWriter::create_in(sink, "run.root")?;
 /// file.put("note", &Named::new("note", "sent with one PUT"))?;
 /// file.finish()?;      // sent here
 /// # Ok::<(), Box<dyn std::error::Error>>(())

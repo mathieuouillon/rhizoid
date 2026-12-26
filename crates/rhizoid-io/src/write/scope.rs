@@ -44,7 +44,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// `copy_on_write` update removes it. Only `abort` undoes an update.
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, TreeOptions};
 /// use rhizoid_io::objects::Named;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-writer-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
@@ -59,7 +59,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 ///     pt: f64,
 /// }
 ///
-/// let file = FileWriter::create(&path, WriteOptions::new())?;
+/// let file = FileWriter::create(&path)?;
 /// let mut hits = file.tree::<Hit>("hits", TreeOptions::new())?;
 /// let mut tracks = file.tree::<Track>("tracks", TreeOptions::new())?;
 /// hits.fill(&Hit { x: 1.0 })?;
@@ -69,7 +69,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// file.mkdir("meta")?.put("run", &Named::new("run", "2026A"))?;
 /// file.finish()?;
 ///
-/// let file = File::open(&path, ReadOptions::new())?;
+/// let file = File::open(&path)?;
 /// assert_eq!(file.tree("hits")?.len(), 1);
 /// assert_eq!(file.get::<Named>("meta/run")?.title(), "2026A");
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -212,18 +212,18 @@ impl<'f> DirWriter<'f> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # std::env::set_current_dir(&dir)?;
-    /// # let f = FileWriter::create("all.root", WriteOptions::new())?;
+    /// # let f = FileWriter::create("all.root")?;
     /// # f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())], TreeOptions::new())?;
     /// # f.put_tree("Runs", [("run", vec![1].into())], TreeOptions::new())?;
     /// # f.finish()?;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, TreeOptions};
     ///
-    /// let all = File::open("all.root", ReadOptions::new())?;
-    /// let f = FileWriter::create("events.root", WriteOptions::new())?;
+    /// let all = File::open("all.root")?;
+    /// let f = FileWriter::create("events.root")?;
     /// f.copy_from(&all, "data/Events")?;
     /// f.finish()?;
     ///
-    /// assert_eq!(File::open("events.root", ReadOptions::new())?.tree("Events")?.len(), 2);
+    /// assert_eq!(File::open("events.root")?.tree("Events")?.len(), 2);
     /// # std::env::set_current_dir(std::env::temp_dir())?;
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -263,19 +263,19 @@ impl<'f> DirWriter<'f> {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-remove-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("f.root");
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// f.put("old", &Named::new("old", "to go"))?;
     /// f.put("kept", &Named::new("kept", "to stay"))?;
     /// f.finish()?;
-    /// let f = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let f = FileWriter::update(&path)?;
     /// f.remove("old")?;
     /// f.finish()?;
     ///
-    /// let file = File::open(&path, ReadOptions::new())?;
+    /// let file = File::open(&path)?;
     /// assert!(!file.contains("old") && file.contains("kept"));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -352,13 +352,13 @@ impl<'f> DirWriter<'f> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-put-tree-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, TreeOptions};
     ///
     /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// f.put_tree("Events", [("x", x.into()), ("pt", pt.into())], TreeOptions::new())?;
     /// f.finish()?;
-    /// # let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
+    /// # let tree = File::open(&path)?.tree("Events")?;
     /// # assert_eq!((tree.len(), tree.column::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -468,8 +468,8 @@ impl FileWriter {
     /// it, which is then left as it is. With `replace_on_finish`,
     /// `InvalidInput` for a path that is not a regular file's (a directory,
     /// a device, a pipe, a link to a file that is not there).
-    pub fn create(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
-        options.create(path)
+    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        WriteOptions::new().create(path)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name,
@@ -480,12 +480,8 @@ impl FileWriter {
     /// I/O errors of the sink; `Unsupported` with
     /// [`WriteOptions::replace_on_finish`], which is for files created at a
     /// path.
-    pub fn create_in(
-        sink: impl WriteAt + 'static,
-        name: impl Into<String>,
-        options: WriteOptions,
-    ) -> Result<Self> {
-        options.create_in(sink, name)
+    pub fn create_in(sink: impl WriteAt + 'static, name: impl Into<String>) -> Result<Self> {
+        WriteOptions::new().create_in(sink, name)
     }
 
     /// Opens an existing file to add to it, with `options`
@@ -504,19 +500,19 @@ impl FileWriter {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-update-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("run.root");
-    /// let file = FileWriter::create(&path, WriteOptions::new())?;
+    /// let file = FileWriter::create(&path)?;
     /// file.put("first", &Named::new("first", "written first"))?;
     /// file.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.put("second", &Named::new("second", "added later"))?;
     /// file.finish()?; // committed here
     ///
-    /// let file = File::open(&path, ReadOptions::new())?;
+    /// let file = File::open(&path)?;
     /// assert!(file.contains("first") && file.contains("second"));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -528,8 +524,8 @@ impl FileWriter {
     /// closed, or whose layout the update cannot commit atomically without
     /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it; the
     /// system's error where files cannot be locked.
-    pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
-        options.update(path)
+    pub fn update(path: impl AsRef<Path>) -> Result<Self> {
+        UpdateOptions::new().update(path)
     }
 
     /// Updates a file read through `source` and written through `sink`,
@@ -549,9 +545,8 @@ impl FileWriter {
     pub fn update_in(
         source: impl rhizoid_source::ReadAt + 'static,
         sink: impl WriteAt + 'static,
-        options: UpdateOptions,
     ) -> Result<Self> {
-        options.update_in(source, sink)
+        UpdateOptions::new().update_in(source, sink)
     }
 
     /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
@@ -563,10 +558,10 @@ impl FileWriter {
     /// ```no_run
     /// use rhizoid_io::io::XrootdOptions;
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{FileWriter, UpdateOptions};
+    /// use rhizoid_io::FileWriter;
     ///
     /// let url = "root://storage.example.org//store/user/run.root";
-    /// let file = FileWriter::update_xrootd(url, XrootdOptions::new(), UpdateOptions::new())?;
+    /// let file = FileWriter::update_xrootd(url, XrootdOptions::new())?;
     /// file.put("note", &Named::new("note", "added over XRootD"))?;
     /// file.finish()?; // committed here
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -608,12 +603,8 @@ impl FileWriter {
     /// not there, it is open elsewhere, the login is refused), with the
     /// URL.
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
-    pub fn update_xrootd(
-        url: &str,
-        xrootd: crate::io::XrootdOptions,
-        options: UpdateOptions,
-    ) -> Result<Self> {
-        options.update_xrootd(url, xrootd)
+    pub fn update_xrootd(url: &str, xrootd: crate::io::XrootdOptions) -> Result<Self> {
+        UpdateOptions::new().update_xrootd(url, xrootd)
     }
 
     /// The root directory.
@@ -795,16 +786,16 @@ impl FileWriter {
     /// the file. `None` if nothing was kept so, and for a new file.
     ///
     /// ```
-    /// use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::FileWriter;
     /// use rhizoid_io::objects::Named;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-kept-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
-    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # let f = FileWriter::create(&path)?;
     /// # f.put("a", &Named::new("a", ""))?;
     /// # f.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.remove("a")?;
     /// if let Some(kept) = file.finish_reported()? {
     ///     eprintln!("{kept}");
@@ -838,20 +829,20 @@ impl FileWriter {
     /// ([`WriteAt::close`]): a file on an XRootD server is let go at once.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// use rhizoid_io::objects::Named;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-abort-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
-    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # let f = FileWriter::create(&path)?;
     /// # f.put("a", &Named::new("a", ""))?;
     /// # f.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.put("b", &Named::new("b", ""))?;
     /// file.abort()?;
     ///
-    /// assert!(File::open(&path, ReadOptions::new())?.get::<Named>("b").is_err());
+    /// assert!(File::open(&path)?.get::<Named>("b").is_err());
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```
