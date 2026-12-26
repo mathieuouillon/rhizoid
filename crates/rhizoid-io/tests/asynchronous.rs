@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
 use rhizoid_io::asynchronous::AsyncSource;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, Counted, Inline};
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::tree::TreeOptions;
@@ -262,14 +261,14 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
     let t = sync.tree("t").expect("tree");
     let want = t
-        .column::<Jagged<f32>>("pt")
+        .column::<Vec<f32>>("pt")
         .expect("pt")
         .read(..)
         .expect("sync");
     let counter = t.read("n", ..).expect_err("the counter").kind();
     let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
     let t = block_on(file.tree("t")).expect("tree");
-    let got = block_on(t.column::<Jagged<f32>>("pt").expect("pt").read(..)).expect("async");
+    let got = block_on(t.column::<Vec<f32>>("pt").expect("pt").read(..)).expect("async");
     assert_eq!(got, want);
     assert_eq!(
         block_on(t.read("n", ..)).expect_err("the counter").kind(),
@@ -767,10 +766,10 @@ fn rows_match_the_sync_ones() {
     let error = tree.rows_of::<(String,)>(["i32"]).expect_err("a number");
     assert_eq!(error.kind(), rhizoid_io::ErrorKind::TypeMismatch);
     let names = ["i32", "jet_pt"];
-    let read = tree.read_columns::<(i64, Jagged<f32>)>(names, 5..9);
+    let read = tree.read_columns::<(i64, Vec<f32>)>(names, 5..9);
     let (a, b) = block_on(read).expect("read");
     let (c, d) = sync
-        .read_columns::<(i64, Jagged<f32>)>(names, 5..9)
+        .read_columns::<(i64, Vec<f32>)>(names, 5..9)
         .expect("read");
     assert_eq!((a, b), (c, d));
     let wrong = block_on(tree.read_columns::<(u8,)>(["i32"], ..)).expect_err("i32");

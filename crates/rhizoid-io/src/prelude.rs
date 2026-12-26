@@ -5,7 +5,7 @@
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
 //!
 //! let tree = File::open(path, ReadOptions::new())?.tree("events")?;
-//! let jets = tree.column::<Jagged<f32>>("jet_pt")?.read(EntrySelection::from_ranges([0..10]))?;
+//! let jets = tree.column::<Vec<f32>>("jet_pt")?.read(EntrySelection::from_ranges([0..10]))?;
 //! assert_eq!(jets.len(), 10);
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
@@ -14,7 +14,7 @@
 //! yours may have the same names.
 
 pub use crate::columnar::{
-    Batch, Bitset, Column, FieldType, Jagged, JaggedVec, Owned, Record, Scalar, Scalars, Strings,
+    Batch, Bitset, Column, FieldType, JaggedVec, Owned, Record, Scalar, Scalars, Strings,
 };
 pub use crate::read::{BatchSize, EntrySelection, Projection};
 pub use crate::{

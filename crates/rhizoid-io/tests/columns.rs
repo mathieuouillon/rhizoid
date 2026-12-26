@@ -225,7 +225,13 @@ fn columns_that_do_not_fit_are_refused() {
         },
     )
     .expect("batch");
-    assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
+    let e = t.write(&wrong).expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    assert_eq!(
+        e.to_string(),
+        "the offsets or lengths in the column do not fit its values: offsets start at 0, \
+         never go back, and end with the values (in column `pt`, in key `t`)"
+    );
     // A column missing, or too few columns.
     let fewer = Batch::from_columns(
         good.columns()

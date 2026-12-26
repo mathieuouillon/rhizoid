@@ -12,9 +12,14 @@ What `column::<T>` accepts, of a tree, an `RNTuple` or a chain, and what reading
 |---|---|---|
 | `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64` | `Vec<T>` | one value per entry |
 | `[T; N]` | `Vec<[T; N]>` | `N` values per entry |
-| `Jagged<T>` | `JaggedVec<T>` | a variable number per entry |
+| `Vec<T>` | `JaggedVec<T>` | a variable number per entry |
 | `String` | `Vec<String>` | strings |
 | `Value` | `Vec<Value>` | objects, nested collections |
+
+`T` is what one entry holds. Lists come back as a [`JaggedVec`](#jaggedvec), one slice for
+each entry. A branch of lists of arrays (`x[n][3]/F`), which listings show as
+`Vec<f32> (×3)`, reads flat as `Vec<f32>`, 3 values for each item; in a
+[row](../guides/typed-rows.md) it is a `Vec<[f32; 3]>`.
 
 ## Column {#column}
 
@@ -59,9 +64,7 @@ A vector of one basic type: `Bool`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64
 
 What a column [writer](../guides/writing-trees.md#columns-typed-when-the-program-runs)
 is made with, what the fields of a row are (`FieldType::of::<T>()`), and what a branch or
-a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`. A
-`Vec` of numbers is read as a column with `Jagged<f32>`, and as a field of a row with
-`Vec<f32>`.
+a field says it holds (`field_type()`). It prints as the Rust type: `Vec<f32>`.
 
 | Variant | C++ | Trees | RNTuples |
 |---|---|---|---|

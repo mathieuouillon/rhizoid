@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, WriteOptions};
@@ -180,7 +179,7 @@ fn numbers_read_as_wider_ones() {
         .read(..)
         .expect("read");
     assert_eq!(runs, [0.0, 1.0, 2.0]);
-    let pt = tree.column::<Jagged<f64>>("pt").expect("f32").read(..);
+    let pt = tree.column::<Vec<f64>>("pt").expect("f32").read(..);
     assert_eq!(pt.expect("read").values(), [1.5; 3]);
     let nt = file.rntuple("nt").expect("rntuple");
     let xyz = nt.column::<[f64; 3]>("xyz").expect("f32").read(1..2);

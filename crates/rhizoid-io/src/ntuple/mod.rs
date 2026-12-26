@@ -13,13 +13,12 @@
 //! [`Value`] per entry.
 //!
 //! ```
-//! use rhizoid_io::columnar::Jagged;
 //! use rhizoid_io::{File, ReadOptions};
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
 //! let file = File::open(path, ReadOptions::new())?;
 //! let ntuple = file.rntuple("events")?;
 //! let x: Vec<f64> = ntuple.column::<f64>("x")?.read(..)?;
-//! let jets = ntuple.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+//! let jets = ntuple.column::<Vec<f32>>("jet_pt")?.read(0..10)?;
 //! assert_eq!(x.len(), usize::try_from(ntuple.len()).unwrap_or_default());
 //! # Ok::<(), rhizoid_io::Error>(())
 //! ```
@@ -2614,7 +2613,7 @@ impl fmt::Display for Field<'_> {
 
 impl Field<'_> {
     /// The type to ask [`RNTuple::column`] for to read it by its
-    /// [path](Self::path) (`Jagged<f32>` for a number inside a collection
+    /// [path](Self::path) (`Vec<f32>` for a number inside a collection
     /// or a variant), or why it cannot be read.
     pub fn reads_as(&self) -> String {
         let path = self.path();

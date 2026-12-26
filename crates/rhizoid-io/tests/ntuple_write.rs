@@ -1657,7 +1657,7 @@ fn std_fields_refuse_what_they_cannot_hold() {
     assert_eq!(e.kind(), ErrorKind::TypeMismatch);
     assert_eq!(
         e.to_string(),
-        "the column holds Jagged<i32>, not Owned<i32> as it was declared (in column `p`, in key `t`)"
+        "the column holds Vec<i32>, not Owned<i32> as it was declared (in column `p`, in key `t`)"
     );
     w.finish().expect("write");
     let mut w = f
