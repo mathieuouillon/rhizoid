@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::streamer::Decoders;
 use rhizoid_io::{
-    CompactOptions, DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated,
-    UpdateOptions, Value, WriteOptions,
+    DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated, Value,
 };
 
 struct Dir(PathBuf);
@@ -37,7 +36,7 @@ fn data(name: &str) -> PathBuf {
 }
 
 fn open(path: &Path) -> File {
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// What ROOT prints after `SAYS ` with the file at `path` open as `f`, if
@@ -90,7 +89,7 @@ fn baskets(path: &Path, key: &str) -> Vec<Vec<u8>> {
 /// The same, of an object read with `options`.
 fn baskets_as(path: &Path, key: &str, options: ReadOptions) -> Vec<Vec<u8>> {
     let bytes = std::fs::read(path).expect("read");
-    let file = File::open(path, options).expect("open");
+    let file = options.open(path).expect("open");
     let object = file.get_dyn(key).expect(key);
     let mut places = Vec::new();
     seeks(&Value::Object(Box::new(object)), &mut places);
@@ -135,7 +134,7 @@ fn trees_inside_objects_keep_their_baskets() {
     let from = dir.path("root_shared_trees.root");
     std::fs::copy(data("root_shared_trees.root"), &from).expect("copy");
     // What was before moves in a compacted file.
-    let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&from).expect("update");
     f.remove("n").expect("remove");
     f.remove("n2").expect("remove");
     f.finish().expect("finish");
@@ -143,9 +142,9 @@ fn trees_inside_objects_keep_their_baskets() {
     assert!(!list.is_empty() && info.len() == 2 * list.len());
 
     let whole = dir.path("compact.root");
-    rhizoid_io::compact(&from, &whole, CompactOptions::new()).expect("compact");
+    rhizoid_io::compact(&from, &whole).expect("compact");
     let copied = dir.path("copied.root");
-    let f = FileWriter::create(&copied, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&copied).expect("create");
     f.copy_from(&open(&from), "list").expect("copy");
     f.copy_from(&open(&from), "info").expect("copy");
     f.finish().expect("finish");
@@ -163,20 +162,20 @@ fn trees_inside_objects_keep_their_baskets() {
     // refused, as its baskets would stay behind.
     let only = |key: &str| {
         let path = dir.path(&format!("{key}.root"));
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         f.copy_from(&open(&from), key).expect("copy");
         f.finish().expect("finish");
         path
     };
     let merged = dir.path("merged.root");
-    rhizoid_io::merge([only("before"), only("list")], &merged, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([only("before"), only("list")], &merged).expect("merge");
     assert_eq!(baskets(&merged, "list"), list);
     assert!(root_says(&merged, IN_LIST).is_none_or(|s| s == ["1000"]));
     // The bytes of two lists may be one, and the data of their trees not.
     let twice = [only("list"), only("list")];
-    let e = rhizoid_io::merge(&twice, &merged, MergeOptions::new()).expect_err("two lists");
+    let e = rhizoid_io::merge(&twice, &merged).expect_err("two lists");
     assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
-    let e = rhizoid_io::merge([only("info")], &merged, MergeOptions::new()).expect_err("refused");
+    let e = rhizoid_io::merge([only("info")], &merged).expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert!(e.to_string().contains("holds another tree"), "{e}");
 }
@@ -197,7 +196,7 @@ fn damaged_objects_are_copied_as_they_are() {
     let to = dir.path("compact.root");
     let copied = |damage: ErrorKind| {
         assert_eq!(read(&from).expect_err("damaged"), damage);
-        rhizoid_io::compact(&from, &to, CompactOptions::new()).expect("compact");
+        rhizoid_io::compact(&from, &to).expect("compact");
         assert_eq!(read(&to).expect_err("damaged"), damage);
         assert_eq!(baskets(&to, "info"), baskets(&from, "info"));
     };
@@ -228,13 +227,13 @@ fn damaged_objects_are_copied_as_they_are() {
 fn objects_past_the_limit_are_refused() {
     let dir = Dir::new("limit");
     let path = dir.path("long.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let long = DynObject::new("TObjString").with("fString", "a".repeat(200_000));
     f.put("long", &long).expect("put");
     f.finish().expect("finish");
     let limits = rhizoid_io::ReadLimits::new().max_object_bytes(100_000);
-    let from = File::open(&path, ReadOptions::new().limits(limits)).expect("open");
-    let f = FileWriter::create(dir.path("out.root"), WriteOptions::new()).expect("create");
+    let from = ReadOptions::new().limits(limits).open(&path).expect("open");
+    let f = FileWriter::create(dir.path("out.root")).expect("create");
     let e = f.copy_from(&from, "long").expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
     assert!(
@@ -303,12 +302,14 @@ fn processes(path: &Path) -> usize {
 fn references_of_merged_files_name_their_objects() {
     let dir = Dir::new("merged-references");
     let to = dir.path("out.root");
-    rhizoid_io::merge(FILES.map(data), &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge(FILES.map(data), &to).expect("merge");
     follows(&to, ["", ""]);
     assert_eq!(processes(&to), 2);
     // Of one process, as those of one file are, there is one.
     let options = MergeOptions::new().repeated(Repeated::Cycles);
-    rhizoid_io::merge([FILES[1], FILES[0], FILES[1]].map(data), &to, options).expect("merge");
+    options
+        .merge([FILES[1], FILES[0], FILES[1]].map(data), &to)
+        .expect("merge");
     follows(&to, ["", ""]);
     assert_eq!(processes(&to), 2);
 }
@@ -341,11 +342,11 @@ fn the_same_bytes_of_two_processes_are_two_objects() {
     let (from, other, to) = (data(FILES[0]), dir.path("other.root"), dir.path("out.root"));
     of_another_process(&from, &other);
 
-    let refused = rhizoid_io::merge([&from, &other], &to, MergeOptions::new());
+    let refused = rhizoid_io::merge([&from, &other], &to);
     let e = refused.expect_err("two objects");
     assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
     let options = MergeOptions::new().repeated(Repeated::Cycles);
-    rhizoid_io::merge([&from, &other], &to, options).expect("merge");
+    options.merge([&from, &other], &to).expect("merge");
     let file = open(&to);
     let all = file.references().expect("references");
     let number = |cycle: u16| {
@@ -365,7 +366,7 @@ fn references_of_copied_objects_name_their_objects() {
     let dir = Dir::new("copied-references");
     let to = dir.path("out.root");
     let names = |file: &File| -> Vec<String> { file.keys().map(|k| k.name().to_owned()).collect() };
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&to).expect("create");
     let first = open(&data(FILES[0]));
     // Every key, that of the process included.
     for key in names(&first) {
@@ -373,14 +374,14 @@ fn references_of_copied_objects_name_their_objects() {
     }
     f.finish().expect("finish");
     assert_eq!(processes(&to), 1);
-    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&to).expect("update");
     let second = open(&data(FILES[1]));
     let sub = f.mkdir("second").expect("mkdir");
     // `plain2` is not referred to: it brings no process.
     sub.copy_from(&second, "plain2").expect("copy");
     f.finish().expect("finish");
     assert_eq!(processes(&to), 1);
-    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&to).expect("update");
     let sub = f.mkdir("more").expect("mkdir");
     for key in names(&second) {
         if key != "ProcessID0" {
@@ -393,14 +394,14 @@ fn references_of_copied_objects_name_their_objects() {
 
     // A directory.
     let all = dir.path("all.root");
-    let f = FileWriter::create(&all, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&all).expect("create");
     for key in names(&second) {
         f.copy_from(&second, &key).expect("copy");
     }
     f.copy_from(&open(&to), "more").expect("copy");
     f.finish().expect("finish");
     let twice = dir.path("twice.root");
-    let f = FileWriter::create(&twice, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&twice).expect("create");
     for key in names(&first) {
         f.copy_from(&first, &key).expect("copy");
     }
@@ -436,7 +437,7 @@ fn trees_with_references_are_copied_where_their_processes_keep_their_numbers() {
     let trees = ["root_branch_ref.root", "root_branch_ref_other.root"].map(data);
     let named = |tag: u32| (0..3).rev().map(move |e| format!("named {tag}:{e}"));
     let to = dir.path("out.root");
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&to).expect("create");
     f.copy_from(&open(&trees[0]), "t").expect("copy");
     f.copy_from(&open(&data(FILES[0])), "ref1").expect("copy");
     f.copy_from(&open(&data(FILES[0])), "obj1").expect("copy");
@@ -454,7 +455,7 @@ fn trees_with_references_are_copied_where_their_processes_keep_their_numbers() {
     // A tree of numbers, of a file with another process.
     let mixed = dir.path("mixed.root");
     std::fs::copy(data(FILES[1]), &mixed).expect("copy");
-    let up = FileWriter::update(&mixed, UpdateOptions::new()).expect("update");
+    let up = FileWriter::update(&mixed).expect("update");
     up.copy_from(&open(&data("root_shared_trees.root")), "l")
         .expect("copy");
     up.finish().expect("finish");
@@ -469,7 +470,7 @@ fn trees_with_references_are_copied_where_their_processes_keep_their_numbers() {
     // Merged after objects that refer to others, whose process is another.
     let merged = dir.path("merged.root");
     let from = [&data(FILES[0]), &trees[0], &trees[1], &data(FILES[1])];
-    rhizoid_io::merge(from, &merged, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge(from, &merged).expect("merge");
     assert_eq!(processes(&merged), 4);
     follows(&merged, ["", ""]);
     if let Some(found) = followed(&merged) {
@@ -483,7 +484,7 @@ const NAMING: &str = "root_copied_objects.root";
 /// A new file at `path` of the objects `keys` of `NAMING`, after `first`
 /// ones of the first of `FILES`.
 fn copied(path: &Path, first: &[&str], keys: &[&str]) -> rhizoid_io::Result<()> {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(path).expect("create");
     for key in first {
         f.copy_from(&open(&data(FILES[0])), key).expect("copy");
     }
@@ -547,8 +548,8 @@ fn trees_with_undecoded_objects_are_copied() {
     let dir = Dir::new("undecoded");
     let [one, whole, merged] = ["one.root", "compact.root", "merged.root"].map(|n| dir.path(n));
     copied(&one, &[], &["hidden"]).expect("copy");
-    rhizoid_io::compact(&one, &whole, CompactOptions::new()).expect("compact");
-    rhizoid_io::merge([&one], &merged, MergeOptions::new()).expect("merge");
+    rhizoid_io::compact(&one, &whole).expect("compact");
+    rhizoid_io::merge([&one], &merged).expect("merge");
     for path in [&one, &whole, &merged] {
         assert_eq!(baskets(path, "hidden"), baskets(&data(NAMING), "hidden"));
         let tree = open(path).get_dyn("hidden").expect("hidden");
@@ -571,7 +572,7 @@ fn references_to_trees_written_again_name_them() {
     copied(&one, &["obj1"], &keys).expect("copy");
     // The first tree's process has the first number there.
     let trees = data("root_branch_ref.root");
-    rhizoid_io::merge([&trees, &one], &merged, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&trees, &one], &merged).expect("merge");
     for (path, number) in [(&one, 1), (&merged, 2)] {
         let file = open(path);
         assert!(file.check().expect("check").is_ok());
@@ -607,9 +608,9 @@ fn references_of_lost_processes_name_nothing() {
     let [none, one, to] = ["none.root", "one.root", "out.root"].map(|n| dir.path(n));
     // No process, and one of the two that its references name.
     std::fs::copy(data(FILES[1]), &none).expect("copy");
-    rhizoid_io::merge(FILES.map(data), &one, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge(FILES.map(data), &one).expect("merge");
     for (path, lost) in [(&none, "ProcessID0"), (&one, "ProcessID1")] {
-        let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(path).expect("update");
         f.remove(lost).expect("remove");
         f.finish().expect("finish");
     }
@@ -631,14 +632,14 @@ fn references_of_lost_processes_name_nothing() {
         assert!(said.is_none_or(|s| s == ["obj1", "none"]));
     };
     for from in [[&first, &none], [&none, &first]] {
-        rhizoid_io::merge(from, &to, MergeOptions::new()).expect("merge");
+        rhizoid_io::merge(from, &to).expect("merge");
         lost(&to);
         assert_eq!(processes(&to), 1);
     }
-    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&one], &to).expect("merge");
     lost(&to);
     // Copied first, into a file that has no process yet.
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&to).expect("create");
     for key in ["obj2", "other2", "ref2", "refs2"] {
         f.copy_from(&open(&none), key).expect("copy");
     }
@@ -658,7 +659,7 @@ fn undecoded_objects_of_two_processes_are_asked_about() {
     copied(&one, &[], &["config"]).expect("copy");
     assert_eq!(processes(&one), 1);
     of_another_process(&one, &other);
-    let e = rhizoid_io::merge([&one, &other], &to, MergeOptions::new()).expect_err("asked");
+    let e = rhizoid_io::merge([&one, &other], &to).expect_err("asked");
     assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
     assert!(
         e.to_string().contains(
@@ -670,7 +671,7 @@ fn undecoded_objects_of_two_processes_are_asked_about() {
     );
     let first = MergeOptions::new().repeated(Repeated::First);
     for (from, options) in [([&one, &other], first), ([&one, &one], MergeOptions::new())] {
-        rhizoid_io::merge(from, &to, options).expect("merge");
+        options.merge(from, &to).expect("merge");
         let cycles = open(&to).keys().filter(|k| k.name() == "config").count();
         assert_eq!(cycles, 1);
     }
@@ -685,9 +686,9 @@ fn trees_with_undecoded_objects_are_refused_among_others() {
     copied(&one, &[], &["hidden"]).expect("copy");
     assert_eq!(processes(&one), 1);
     let trees = data("root_branch_ref.root");
-    rhizoid_io::merge([&one, &trees], &to, MergeOptions::new()).expect("its numbers");
+    rhizoid_io::merge([&one, &trees], &to).expect("its numbers");
     assert_eq!(processes(&to), 2);
-    let e = rhizoid_io::merge([&trees, &one], &to, MergeOptions::new()).expect_err("refused");
+    let e = rhizoid_io::merge([&trees, &one], &to).expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     let why = "a TTree that is not all decoded, of a file whose processes";
     assert!(e.to_string().contains(why), "{e}");
@@ -719,8 +720,8 @@ fn decoders_that_read_lists_see_their_items() {
     });
     let read = ReadOptions::new().decoders(decoders);
     let options = MergeOptions::new().read(read.clone());
-    rhizoid_io::merge([&data(FILES[0]), &one], &to, options).expect("merge");
-    let file = File::open(&to, read).expect("open");
+    options.merge([&data(FILES[0]), &one], &to).expect("merge");
+    let file = read.open(&to).expect("open");
     let keeper = file.get_dyn("keeper").expect("keeper");
     let list = keeper.get("fList").and_then(Value::as_object);
     let Some(Value::List(items)) = list.and_then(|l| l.get("fObjects")) else {
@@ -761,8 +762,8 @@ fn undecoded_objects_that_hold_a_tree_are_refused() {
         assert!(e.to_string().contains(why), "{e}");
 
         let read = ReadOptions::new().decoders(decoders.clone());
-        let from = File::open(data(NAMING), read.clone()).expect("open");
-        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        let from = read.clone().open(data(NAMING)).expect("open");
+        let f = FileWriter::create(&to).expect("create");
         f.copy_from(&from, key).expect("copy");
         f.finish().expect("finish");
         let there = baskets_as(&data(NAMING), key, read.clone());
@@ -791,14 +792,14 @@ fn trees_with_references_in_another_file_are_refused() {
     };
     follows(&from);
     let copy = |first: &str| {
-        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&to).expect("create");
         f.copy_from(&open(&data(FILES[0])), first).expect("copy");
         f.copy_from(&open(&from), "t")?;
         f.finish()
     };
     for refused in [
-        rhizoid_io::compact(&from, &to, CompactOptions::new()).map(drop),
-        rhizoid_io::merge([&from], &to, MergeOptions::new()).map(drop),
+        rhizoid_io::compact(&from, &to).map(drop),
+        rhizoid_io::merge([&from], &to).map(drop),
         copy("obj1"),
     ] {
         let e = refused.expect_err("refused");
@@ -808,15 +809,15 @@ fn trees_with_references_in_another_file_are_refused() {
         assert!(e.to_string().contains(why), "{e}");
     }
 
-    let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&from).expect("update");
     f.copy_from(&open(&beside), "ProcessID0").expect("copy");
     f.finish().expect("finish");
     copy("plain1").expect("no process there");
     follows(&to);
     copy("obj1").expect_err("another there");
-    rhizoid_io::merge([&from], &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&from], &to).expect("merge");
     follows(&to);
-    rhizoid_io::compact(&from, &to, CompactOptions::new()).expect("compact");
+    rhizoid_io::compact(&from, &to).expect("compact");
     std::fs::remove_file(&beside).expect("alone");
     follows(&to);
 }
@@ -839,12 +840,12 @@ fn undecoded_objects_that_name_places_are_refused_where_they_move() {
     let dir = Dir::new("pairs");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["pairs"]).expect("copy");
-    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("nothing moves");
+    rhizoid_io::merge([&one], &to).expect("nothing moves");
     let is_pair = |v: &Value| matches!(v, Value::Opaque { class, .. } if class == "CoPair");
     let items = user_info(&to, "pairs");
     assert!(is_pair(&items[0]) && items.len() == 2);
     assert_eq!(items[0], user_info(&one, "pairs")[0]);
-    let e = rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect_err("it moves");
+    let e = rhizoid_io::merge([&one, &one], &to).expect_err("it moves");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     let why = "a tree with an object of class CoPair that is not decoded (in its `fUserInfo`) \
                and names a TObjString by its place in the tree's key";
@@ -859,7 +860,7 @@ fn undecoded_objects_that_would_name_another_are_refused() {
     let dir = Dir::new("strings");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["strings"]).expect("copy");
-    let e = rhizoid_io::merge([&one; 3], &to, MergeOptions::new()).expect_err("it moves");
+    let e = rhizoid_io::merge([&one; 3], &to).expect_err("it moves");
     assert!(
         e.to_string().contains("names a TObjString by its place"),
         "{e}"
@@ -872,8 +873,8 @@ fn undecoded_objects_that_point_to_their_owner_are_refused_where_they_move() {
     let dir = Dir::new("owner");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["owner"]).expect("copy");
-    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("nothing moves");
-    let e = rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect_err("it moves");
+    rhizoid_io::merge([&one], &to).expect("nothing moves");
+    let e = rhizoid_io::merge([&one, &one], &to).expect_err("it moves");
     assert!(
         e.to_string().contains("names a CoKeeper by its place"),
         "{e}"
@@ -886,7 +887,7 @@ fn undecoded_tables_of_integers_are_merged() {
     let dir = Dir::new("table");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["table"]).expect("copy");
-    rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&one, &one], &to).expect("merge");
     let items = user_info(&to, "table");
     assert!(matches!(&items[0], Value::Opaque { class, .. } if class == "CoTable"));
     assert_eq!(items, user_info(&one, "table"));
@@ -899,7 +900,7 @@ fn collections_without_references_are_copied_among_others() {
     let dir = Dir::new("no-references");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["no_references"]).expect("copy");
-    let f = FileWriter::update(&one, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&one).expect("update");
     f.remove("ProcessID0").expect("remove");
     f.finish().expect("finish");
     let says = |path: &Path| {
@@ -910,13 +911,13 @@ fn collections_without_references_are_copied_among_others() {
              printf(\"\\nSAYS %lld %d\\n\", t->GetEntries(), t->GetBranch(n)->GetEntry(2));",
         )
     };
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&to).expect("create");
     f.copy_from(&open(&data(FILES[0])), "obj1").expect("copy");
     f.copy_from(&open(&one), "no_references").expect("copy");
     f.finish().expect("finish");
     assert_eq!(says(&to), says(&one));
     let files = [data(FILES[0]), one.clone()];
-    rhizoid_io::merge(&files, &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge(&files, &to).expect("merge");
     assert_eq!(says(&to), says(&one));
 }
 
@@ -926,7 +927,7 @@ fn user_info_of_known_classes_is_merged() {
     let dir = Dir::new("known");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["known"]).expect("copy");
-    rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&one, &one], &to).expect("merge");
     let classes = |path: &Path| -> Vec<String> {
         let items = user_info(path, "known");
         let class = |v: &Value| v.as_object().expect("decoded").class().to_owned();
@@ -948,22 +949,22 @@ fn trees_with_references_of_lost_processes_are_refused_among_others() {
     let dir = Dir::new("lost-baskets");
     let [lost, to] = ["lost.root", "out.root"].map(|n| dir.path(n));
     copied(&lost, &[], &["referring_alone"]).expect("copy");
-    let f = FileWriter::update(&lost, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&lost).expect("update");
     f.remove("ProcessID0").expect("remove");
     f.finish().expect("finish");
     let copy = |first: &str| {
-        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&to).expect("create");
         f.copy_from(&open(&data(FILES[0])), first).expect("copy");
         f.copy_from(&open(&lost), "referring_alone")?;
         f.finish()
     };
     copy("plain1").expect("no process there");
-    rhizoid_io::merge([&lost], &to, MergeOptions::new()).expect("alone");
+    rhizoid_io::merge([&lost], &to).expect("alone");
     let other = data(FILES[0]);
     for refused in [
         copy("obj1"),
-        rhizoid_io::merge([&other, &lost], &to, MergeOptions::new()).map(drop),
-        rhizoid_io::merge([&lost, &other], &to, MergeOptions::new()).map(drop),
+        rhizoid_io::merge([&other, &lost], &to).map(drop),
+        rhizoid_io::merge([&lost, &other], &to).map(drop),
     ] {
         let e = refused.expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
@@ -975,11 +976,11 @@ fn trees_with_references_of_lost_processes_are_refused_among_others() {
     let [away, beside] = ["root_branch_ref_away.root", "root_branch_ref_away_e.root"];
     std::fs::copy(data(away), dir.path(away)).expect("copy");
     std::fs::copy(data(beside), dir.path(beside)).expect("copy");
-    let f = FileWriter::update(dir.path(beside), UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(dir.path(beside)).expect("update");
     f.remove("ProcessID0").expect("remove");
     f.finish().expect("finish");
     let from = [other, dir.path(away)];
-    let e = rhizoid_io::merge(&from, &to, MergeOptions::new()).expect_err("refused");
+    let e = rhizoid_io::merge(&from, &to).expect_err("refused");
     assert!(
         e.to_string().contains("whose baskets hold references"),
         "{e}"

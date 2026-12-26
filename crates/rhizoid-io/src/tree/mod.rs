@@ -7,9 +7,9 @@
 //! tables and clusters, and decodes baskets into [`Column`]s.
 //!
 //! ```
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-//! let file = File::open(path, ReadOptions::new())?;
+//! let file = File::open(path)?;
 //! let tree = file.tree("events")?;
 //! assert_eq!(tree.len(), 1001);
 //!
@@ -1872,9 +1872,9 @@ impl Tree {
     /// as they are here.
     ///
     /// ```
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-    /// let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// let tree = File::open(path)?.tree("events")?;
     /// let counters = tree.counters(["f32", "jet_pt"])?;
     /// assert_eq!(counters, [("jet_pt".to_owned(), "njet_pt".to_owned())]);
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -4285,7 +4285,6 @@ fn nearest<'b>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ReadOptions;
 
     /// A basket of 8 entries from `start`, of `data` bytes and offsets.
     fn held(start: u64, data: usize) -> (BasketRef, Arc<basket::Basket>) {
@@ -4407,7 +4406,7 @@ mod tests {
     fn a_basket_is_kept_if_the_next_batch_may_need_it() {
         let data =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-        let file = File::open(data, ReadOptions::new()).expect("open");
+        let file = File::open(data).expect("open");
         let tree = file.tree("events").expect("tree");
         let (at, one) = held(0, 1);
         let embedded = BasketRef {
@@ -4475,10 +4474,7 @@ mod tests {
     /// `change` before any is looked up.
     pub(crate) fn reshaped(fixture: &str, name: &str, change: impl FnOnce(&mut [Branch])) -> Tree {
         let path = format!("{}/tests/data/{fixture}.root", env!("CARGO_MANIFEST_DIR"));
-        let mut tree = File::open(path, ReadOptions::new())
-            .expect("open")
-            .tree(name)
-            .expect("tree");
+        let mut tree = File::open(path).expect("open").tree(name).expect("tree");
         let inner = Arc::get_mut(&mut tree.inner).expect("the only handle");
         change(&mut inner.branches);
         tree
@@ -6050,7 +6046,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-counted-rows-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("rows.root");
-        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let f = crate::FileWriter::create(&path).expect("write");
         let options = TreeOptions::new().column_names(["v"]);
         let mut t = f.tree::<(Vec<[f32; 3]>,)>("t", options).expect("write");
         t.extend([
@@ -6060,10 +6056,7 @@ mod tests {
         .expect("write");
         t.finish().expect("write");
         f.finish().expect("write");
-        let tree = File::open(&path, ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("tree");
+        let tree = File::open(&path).expect("open").tree("t").expect("tree");
         let branch = tree.find_branch("v").expect("v");
         let interp = branch.interpretation().expect("interpretation").clone();
         assert_eq!(
@@ -6098,10 +6091,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_counter_64.root"
         );
-        let tree = File::open(path, ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("tree");
+        let tree = File::open(path).expect("open").tree("t").expect("tree");
         // `a` counts 1 then 2 floats (by `nl/L`); `b` 2 then 1 (by `nu/l`).
         for (name, want) in [("a", vec![0, 4, 12]), ("b", vec![0, 8, 12])] {
             let branch = tree.find_branch(name).expect("branch");

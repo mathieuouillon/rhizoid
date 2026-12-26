@@ -8,15 +8,15 @@ Remote files are read in pieces, like local ones: opening a 10 GB file on a web
 server and reading one branch transfers that branch.
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 # fn main() -> rhizoid_io::Result<()> {
 // Feature `http`.
-let file = File::open_url("https://example.org/data/events.root", ReadOptions::new())?;
+let file = File::open_url("https://example.org/data/events.root")?;
 // Feature `xrootd`.
-let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root", ReadOptions::new())?;
+let file = File::open_url("root://eospublic.cern.ch//eos/opendata/some/file.root")?;
 // Feature `dcap`.
-let file = File::open_url("dcap://door.example.org/pnfs/example.org/data/file.root", ReadOptions::new())?;
+let file = File::open_url("dcap://door.example.org/pnfs/example.org/data/file.root")?;
 
 let met = file.tree("Events")?.column::<f32>("MET_pt")?.read(..)?;
 # drop(met);
@@ -29,9 +29,10 @@ It also takes `file://` URLs, the local file, and WebDAV's `dav://` and `davs://
 read as `http://` and `https://`, as ROOT reads them. Object stores (`s3://`,
 `gs://`, `az://`) are refused, naming [their crate](object-stores.md); so are
 `libdcap`'s tunnels and ROOT's old file daemon (`rootd://`), each naming what to use
-instead. Its `ReadOptions` say how: `ReadOptions::http`, `http_pool`, `xrootd`
-and `dcap` (credentials included), and `coalesce`, how reads are merged. The files
-a tree names are opened with the same options.
+instead. To say how, start from the options, `ReadOptions::open_url`: `ReadOptions::http`,
+`http_pool`, `xrootd` and `dcap` (credentials included; the default options have none),
+and `coalesce`, how reads are merged. The files a tree names are opened with the same
+options.
 
 The rest of this page is for when you want to change how that is done.
 
@@ -39,8 +40,8 @@ The rest of this page is for when you want to change how that is done.
 
 ```rust,no_run
 use std::time::Duration;
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::{HttpOptions, HttpPoolOptions};
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let http = HttpOptions::new()
@@ -52,7 +53,7 @@ let http = HttpOptions::new()
 let pool = HttpPoolOptions::new().max_in_flight(16).timeout(Duration::from_secs(20));
 
 let options = ReadOptions::new().http(http).http_pool(pool);
-let file = File::open_url("https://example.org/events.root", options)?;
+let file = options.open_url("https://example.org/events.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -96,18 +97,17 @@ The protocol is implemented here, in Rust, over TCP. There is no `libXrdCl`.
 
 ```rust,no_run
 use std::time::Duration;
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let xrootd = XrootdOptions::new()
     .timeout(Duration::from_secs(60))
     .retries(3)
     .max_redirects(16);
-let file = File::open_url(
-    "root://eospublic.cern.ch//eos/opendata/f.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("root://eospublic.cern.ch//eos/opendata/f.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -145,15 +145,14 @@ With the `xrootd-tls` feature, `roots://` URLs are read over TLS, and so is a
 protocol of WLCG and SciTokens) is logged in to with one, always over TLS:
 
 ```rust,no_run
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # #[cfg(feature = "xrootd-tls")] {
 let xrootd = XrootdOptions::new().token(std::env::var("MY_TOKEN")?);
-let file = File::open_url(
-    "roots://storage.example.org//store/run.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("roots://storage.example.org//store/run.root")?;
 # let _ = file;
 # }
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -165,12 +164,13 @@ let file = File::open_url(
 it finds in the options (the `rhizoid` command does this):
 
 ```rust,no_run
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let file = File::open_url("roots://storage.example.org//store/run.root", ReadOptions::new()
-    .xrootd(XrootdOptions::from_env()?))?;
+let file = ReadOptions::new()
+    .xrootd(XrootdOptions::from_env()?)
+    .open_url("roots://storage.example.org//store/run.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -216,18 +216,17 @@ X.509 login) is logged in to with your proxy, or your certificate and key, in pu
 Rust (RustCrypto; no OpenSSL, no Globus):
 
 ```rust,no_run
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # #[cfg(feature = "xrootd-gsi")] {
 // voms-proxy-init --voms cms   (or grid-proxy-init) made the proxy.
 let xrootd = XrootdOptions::new()
     .x509_proxy("/tmp/x509up_u1000")
     .x509_cert_dir("/etc/grid-security/certificates");
-let file = File::open_url(
-    "root://storage.example.org//store/run.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("root://storage.example.org//store/run.root")?;
 # let _ = file;
 # }
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -322,8 +321,8 @@ dCache's own protocol, dcap, is implemented here too, in Rust, over TCP: there i
 
 ```rust,no_run
 use std::time::Duration;
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::DcapOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // A file staged from tape opens when it is on disk: give the door that time.
@@ -331,10 +330,9 @@ use rhizoid_io::{File, ReadOptions};
 let dcap = DcapOptions::new()
     .timeout(Duration::from_secs(600))
     .retries(1);
-let file = File::open_url(
-    "dcap://door.example.org:22125/pnfs/example.org/run.root",
-    ReadOptions::new().dcap(dcap),
-)?;
+let file = ReadOptions::new()
+    .dcap(dcap)
+    .open_url("dcap://door.example.org:22125/pnfs/example.org/run.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -380,15 +378,16 @@ With the `dcap-gsi` feature, a door that wants a grid certificate is read over
 `dccp` reads it:
 
 ```rust,no_run
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::DcapOptions;
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // The proxy in X509_USER_PROXY or /tmp/x509up_u<uid>, the authorities in
 // X509_CERT_DIR or /etc/grid-security/certificates.
 let options = DcapOptions::from_env()?;
-let file = File::open_url("gsidcap://door.example.org/pnfs/example.org/run.root", ReadOptions::new()
-    .dcap(options))?;
+let file = ReadOptions::new()
+    .dcap(options)
+    .open_url("gsidcap://door.example.org/pnfs/example.org/run.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -396,7 +395,7 @@ let file = File::open_url("gsidcap://door.example.org/pnfs/example.org/run.root"
 
 - `DcapOptions::new()` reads nothing of the environment and has no proxy:
   a `gsidcap://` URL needs `from_env()` or `x509_proxy` and `x509_cert_dir`.
-  `ReadOptions::dcap` gives them to `File::open_url`, and to the files a tree's
+  `ReadOptions::dcap` gives them to `ReadOptions::open_url`, and to the files a tree's
   baskets are in.
 - The door's line is TLS, as dCache's GSI door speaks it: the proxy's chain is
   the client's certificate, and every TLS record travels in a text line, as
@@ -424,21 +423,21 @@ can also be [updated in place](updating-files.md#files-on-a-server); one on an
 HTTP server cannot.
 
 ```rust,no_run
+use rhizoid_io::FileWriter;
 use rhizoid_io::io::{HttpOptions, HttpPool, HttpPoolOptions, HttpSink, XrootdOptions, XrootdSink};
 use rhizoid_io::objects::Named;
-use rhizoid_io::{FileWriter, WriteOptions};
 
 // XRootD: written as it is produced; closed when the writer is finished.
 let url = "root://storage.example.org//store/user/run.root";
 let sink = XrootdSink::new(url, XrootdOptions::from_env()?)?;
-let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "run.root")?;
 file.put("note", &Named::new("note", "over XRootD"))?;
 file.finish()?;
 
 // HTTP(S), WebDAV: kept in memory, then sent with one PUT.
 let url = "https://storage.example.org/store/user/run.root";
 let sink = HttpSink::new(url, HttpPool::new(HttpPoolOptions::new())?, HttpOptions::new());
-let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+let file = FileWriter::create_in(sink, "run.root")?;
 file.put("note", &Named::new("note", "over HTTP"))?;
 file.finish()?;      // sent here
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -455,7 +454,7 @@ file.finish()?;      // sent here
 | Logins | `unix`, a bearer token over TLS, or an X.509 proxy (`xrootd-gsi`) | what the pool's client carries ([a client of yours](#a-source-of-your-own)) |
 
 The name given to `FileWriter::create_in` is the one the file records as its own.
-`WriteOptions::replace_on_finish` is refused there (`Unsupported`). `HttpSink` and the
+`WriteOptions::create_in` refuses `replace_on_finish` (`Unsupported`). `HttpSink` and the
 object stores' sink need no such option: the server's file is as it was until `finish`
 sends the new one. With `XrootdSink`, to keep the server's file until the new one is
 complete, write the new one to a local disk, and send it once it is finished.
@@ -481,13 +480,13 @@ not one after another. A batch (`reader`, `rows`, `par_batches`, `par_rows`) and
 they decode any:
 
 ```rust
+use rhizoid_io::File;
 use rhizoid_io::io::Counted;
-use rhizoid_io::{File, ReadOptions};
 
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
 let source = Counted::new(std::fs::read(path)?);
 let stats = source.stats_handle();
-let tree = File::from_source(source, ReadOptions::new())?.tree("events")?;
+let tree = File::from_source(source)?.tree("events")?;
 
 let before = stats().calls;
 let (x, y) = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..)?;
@@ -518,12 +517,12 @@ thousands of requests. `Coalesce` merges two ranges only if the gap is small
 an HTTP source asks for at a time:
 
 ```rust
+use rhizoid_io::ReadOptions;
 use rhizoid_io::io::CoalesceOptions;
-use rhizoid_io::{File, ReadOptions};
 
 let default = CoalesceOptions::new();              // 64 KiB gaps, 1.25 × the bytes needed
 let generous = default.max_gap(1 << 20).max_over_read(2.0);  // a link where latency is everything
-let options = ReadOptions::new().coalesce(generous);  // for `File::open_url`
+let options = ReadOptions::new().coalesce(generous);  // then `options.open_url(url)`
 # let _ = options;
 ```
 
@@ -540,12 +539,12 @@ Wrap any source in `Counted` to see what it was asked for:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::File;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, Counted};
-use rhizoid_io::{File, ReadOptions};
 
 let source = Counted::new(std::fs::read("events.root")?);
 let stats = source.stats_handle();
-let file = File::from_source(Coalesce::new(source, CoalesceOptions::new()), ReadOptions::new())?;
+let file = File::from_source(Coalesce::new(source, CoalesceOptions::new()))?;
 
 let before = stats();
 file.tree("events")?.column::<f32>("f32")?.read(..)?;
@@ -567,8 +566,8 @@ location, so the files a tree names next to it (its baskets' or its friends') ca
 be opened.
 
 ```rust,no_run
+use rhizoid_io::File;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, HttpOptions, HttpPool, HttpSource, ReadCache};
-use rhizoid_io::{File, ReadOptions};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = HttpPool::client_builder()?
@@ -578,7 +577,7 @@ let pool = HttpPool::with_client(client, 16);              // shared by the file
 
 let source = HttpSource::new("https://example.org/events.root", pool, HttpOptions::new())?;
 let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 # drop(file);
 # Ok(())
 # }
@@ -600,8 +599,8 @@ use std::io;
 use std::ops::Range;
 use std::sync::Arc;
 
+use rhizoid_io::File;
 use rhizoid_io::io::{FileOffset, ReadAt};
-use rhizoid_io::{File, ReadOptions};
 
 /// A source made of two halves of a file.
 struct Halves { first: Vec<u8>, second: Vec<u8> }
@@ -623,7 +622,7 @@ impl ReadAt for Halves {
 # let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"))?;
 let (a, b) = data.split_at(data.len() / 2);
 let source = Halves { first: a.to_vec(), second: b.to_vec() };
-let file = File::from_source(source, ReadOptions::new())?;
+let file = File::from_source(source)?;
 assert_eq!(file.tree("events")?.len(), 1001);
 # let _ = Arc::new(0);
 # Ok::<(), Box<dyn std::error::Error>>(())

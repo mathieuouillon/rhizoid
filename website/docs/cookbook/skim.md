@@ -11,7 +11,7 @@ Keep the events that pass a cut, with some of their branches.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 /// What the skim keeps. The same type reads and writes.
 #[derive(Root)]
@@ -22,9 +22,9 @@ struct Event {
     jet_pt: Vec<f32>,
 }
 
-let input = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let input = File::open("events.root")?.tree("events")?;
 
-let f = FileWriter::create("skim.root", WriteOptions::new())?;
+let f = FileWriter::create("skim.root")?;
 let mut out = f.tree::<Event>("events", TreeOptions::new())?;
 for event in input.rows::<Event>()? {
     let event = event?;
@@ -37,7 +37,7 @@ out.finish()?;
 f.finish()?;
 
 assert_eq!(kept, 500);
-assert_eq!(File::open("skim.root", ReadOptions::new())?.tree("events")?.len(), 500);
+assert_eq!(File::open("skim.root")?.tree("events")?.len(), 500);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -54,16 +54,16 @@ only the events that pass. Baskets without any of them are not read:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::read::EntrySelection;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event { i32: i32, f64: f64, xyz: [f32; 3] }
 
-let input = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let input = File::open("events.root")?.tree("events")?;
 let x = input.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&x).filter(|(_, x)| **x >= 245.0).map(|(i, _)| i).collect();
 
-let f = FileWriter::create("skim.root", WriteOptions::new())?;
+let f = FileWriter::create("skim.root")?;
 let mut out = f.tree::<Event>("events", TreeOptions::new())?;
 let rows = input.reader().selection(EntrySelection::from_entry_list(&passing)).rows::<Event>()?;
 for event in rows {
@@ -73,7 +73,7 @@ out.finish()?;
 f.finish()?;
 
 println!("{} events, {} baskets read", passing.len(), input.read_stats().baskets);
-assert_eq!(File::open("skim.root", ReadOptions::new())?.tree("events")?.len(), passing.len() as u64);
+assert_eq!(File::open("skim.root")?.tree("events")?.len(), passing.len() as u64);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -92,9 +92,9 @@ all that `nMuon` counts still says that it is of one collection:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rhizoid_io::read::EntrySelection;
-use rhizoid_io::{File, FileWriter, ReadOptions, Result, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Result, TreeOptions};
 
-let input = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let input = File::open("events.root")?.tree("events")?;
 let x = input.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&x).filter(|(_, x)| **x >= 245.0).map(|(i, _)| i).collect();
 
@@ -102,7 +102,7 @@ let branches = input.readable_branches();
 let fields = branches.iter().map(|b| Ok((b.unique_name(), b.field_type()?))).collect::<Result<Vec<_>>>()?;
 let counters = input.counters(fields.iter().map(|(name, _)| name))?;
 
-let f = FileWriter::create("skim.root", WriteOptions::new())?;
+let f = FileWriter::create("skim.root")?;
 let mut out = f.tree_columns("events", &fields, TreeOptions::new().counters(counters))?;
 for batch in input.reader().selection(EntrySelection::from_entry_list(&passing)).build()? {
     out.write(&batch?)?;
@@ -110,7 +110,7 @@ for batch in input.reader().selection(EntrySelection::from_entry_list(&passing))
 out.finish()?;
 f.finish()?;
 
-let skim = File::open("skim.root", ReadOptions::new())?.tree("events")?;
+let skim = File::open("skim.root")?.tree("events")?;
 assert_eq!(skim.branches().len(), input.branches().len());
 assert_eq!(skim.find_branch("jet_pt").map(|b| b.title()), Some("jet_pt[njet_pt]/F"));
 # std::env::set_current_dir(std::env::temp_dir())?;

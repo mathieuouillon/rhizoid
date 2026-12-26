@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter, Root, Value};
 
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
@@ -71,7 +71,7 @@ struct Nested {
 fn collections_kept_whole_have_their_classes_checksums() {
     let dir = TempDir::new("tree-write-checksums");
     let path = dir.path("checksums.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Nested>("t", TreeOptions::new()).expect("write");
     t.fill(Nested {
         vb: vec![vec![true, false]],
@@ -91,7 +91,7 @@ fn collections_kept_whole_have_their_classes_checksums() {
     .expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree: DynObject = file.get("t").expect("tree object");
     let wanted: [(&str, i64); 13] = [
         ("vb", 723_642_738),
@@ -134,7 +134,7 @@ struct Whole {
 fn collections_kept_whole_have_no_type_of_their_own() {
     let dir = TempDir::new("tree-write-whole");
     let path = dir.path("whole.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Whole>("t", TreeOptions::new()).expect("write");
     t.fill(Whole {
         names: vec!["a".to_owned()],
@@ -146,7 +146,7 @@ fn collections_kept_whole_have_no_type_of_their_own() {
     .expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree: DynObject = file.get("t").expect("tree object");
     for name in ["names", "counted"] {
         let b = branch(&tree, name);
@@ -166,14 +166,14 @@ struct MapRow {
 fn maps_of_objects_not_split_are_kept_whole() {
     let dir = TempDir::new("tree-write-map");
     let path = dir.path("map.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let t = f
         .tree::<MapRow>("t", TreeOptions::new())
         .expect("a map kept whole");
     assert!(t.is_empty());
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     assert!(tree.find_branch("m").is_some());
 }
@@ -204,7 +204,7 @@ fn one_cluster_of_split_baskets_records_its_size() {
             },
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f
         .tree::<Placed>("t", TreeOptions::new().basket_bytes(100))
         .expect("write");
@@ -213,7 +213,7 @@ fn one_cluster_of_split_baskets_records_its_size() {
     assert!(!t.is_empty());
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let object: DynObject = file.get("t").expect("tree object");
     assert_eq!(int(&object, "fAutoFlush"), 100);
     let tree = file.tree("t").expect("tree");
@@ -260,14 +260,14 @@ fn two_shared_counters_are_checked_apart() {
             y: vec![7.5],
         },
     ];
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f
         .tree::<TwoCounters>("t", TreeOptions::new())
         .expect("write");
     t.extend(&rows).expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     let back: Vec<TwoCounters> = tree
         .rows::<TwoCounters>()

@@ -6,7 +6,7 @@
 //! use std::sync::Arc;
 //! use object_store::local::LocalFileSystem;
 //! use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //! use rhizoid_object_store::{ObjectStoreSource, Runtime};
 //! # let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rhizoid-io/tests/data");
 //!
@@ -16,7 +16,7 @@
 //! let source = ObjectStoreSource::new(&rt, store, "uproot_trees.root")?;
 //! // Coalesced and cached, as remote files are best read.
 //! let source = ReadCache::new(Coalesce::new(source, CoalesceOptions::new()));
-//! let file = File::from_source(source, ReadOptions::new())?;
+//! let file = File::from_source(source)?;
 //! assert_eq!(file.tree("events")?.len(), 1001);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -493,18 +493,18 @@ impl AsyncReadAt for AsyncObjectStoreSource {
 /// use std::sync::Arc;
 /// use object_store::memory::InMemory;
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter};
 /// use rhizoid_object_store::{ObjectStoreSink, ObjectStoreSource, Runtime};
 ///
 /// let rt = Runtime::start()?;
 /// let store = Arc::new(InMemory::new());
 /// let sink = ObjectStoreSink::new(&rt, store.clone(), "out/run.root");
-/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+/// let file = FileWriter::create_in(sink, "run.root")?;
 /// file.put("note", &Named::new("note", "written to a store"))?;
 /// file.finish()?; // uploaded here, on `rt`
 ///
 /// let source = ObjectStoreSource::new(&rt, store, "out/run.root")?;
-/// let back: Named = File::from_source(source, ReadOptions::new())?.get("note")?;
+/// let back: Named = File::from_source(source)?.get("note")?;
 /// assert_eq!(back.title(), "written to a store");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```

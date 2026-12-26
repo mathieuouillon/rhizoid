@@ -23,7 +23,7 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
+use rhizoid_io::{Compression, File, Root, Value, WriteOptions};
 
 /// Entries in the generated files.
 const ENTRIES: u64 = 1_000_000;
@@ -79,7 +79,9 @@ fn files() -> [(&'static str, PathBuf); 3] {
         } else {
             Compression::zlib::<1>()
         };
-        let f = FileWriter::create(path, WriteOptions::default().compression(compression))
+        let f = WriteOptions::default()
+            .compression(compression)
+            .create(path)
             .expect("open");
         if *name == "rntuple" {
             let mut w = f
@@ -110,7 +112,7 @@ fn open(c: &mut Criterion) {
     for (name, path) in &files {
         g.bench_function(*name, |b| {
             b.iter(|| {
-                let f = File::open(path, ReadOptions::new()).expect("open");
+                let f = File::open(path).expect("open");
                 black_box(f.keys().count())
             });
         });
@@ -124,7 +126,7 @@ fn read(c: &mut Criterion) {
     g.throughput(Throughput::Elements(ENTRIES));
     g.sample_size(20);
     for (name, path) in &files {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         if *name == "rntuple" {
             let nt = file.rntuple("events").expect("rntuple");
             g.bench_function(BenchmarkId::new("f32", name), |b| {
@@ -189,7 +191,7 @@ fn wide_files() -> [(&'static str, PathBuf); 2] {
         let path = dir.join(format!("wide_{name}.root"));
         if !path.exists() {
             let options = WriteOptions::default().compression(compression);
-            let f = FileWriter::create(&path, options).expect("open");
+            let f = options.create(&path).expect("open");
             // Baskets that hold a branch's whole part of a cluster, as there.
             let options = TreeOptions::new()
                 .cluster_entries(WIDE_CLUSTER)
@@ -219,7 +221,7 @@ fn read_wide(c: &mut Criterion) {
     for (name, path) in &files {
         g.bench_function(BenchmarkId::new("wide", name), |b| {
             b.iter(|| {
-                let file = File::open(path, ReadOptions::new()).expect("open");
+                let file = File::open(path).expect("open");
                 let tree = file.tree("Events").expect("tree");
                 for batch in tree.reader().build().expect("reader") {
                     black_box(batch.expect("read"));
@@ -241,7 +243,7 @@ fn read_batches(c: &mut Criterion) {
         ("tree_zlib", zlib, "events", BATCHED, [100, 1_000]),
         ("wide_zstd", wide, "Events", WIDE_CLUSTER, [100, 1_000]),
     ] {
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let tree = file.tree(tree).expect("tree");
         g.throughput(Throughput::Elements(entries));
         for size in sizes {
@@ -272,7 +274,7 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("tree", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = FileWriter::create_in(Vec::new(), "bench.root", options).expect("create");
+                let f = options.create_in(Vec::new(), "bench.root").expect("create");
                 let mut w = f.tree::<Event>("events", TreeOptions::new()).expect("tree");
                 w.extend(&rows).expect("fill");
                 w.finish().expect("finish");
@@ -282,7 +284,7 @@ fn write(c: &mut Criterion) {
         g.bench_function(BenchmarkId::new("rntuple", name), |b| {
             b.iter(|| {
                 let options = WriteOptions::default().compression(compression);
-                let f = FileWriter::create_in(Vec::new(), "bench.root", options).expect("create");
+                let f = options.create_in(Vec::new(), "bench.root").expect("create");
                 let mut w = f
                     .rntuple::<Event>("events", RNTupleOptions::new())
                     .expect("rntuple");

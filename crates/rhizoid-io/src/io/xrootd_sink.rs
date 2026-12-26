@@ -39,11 +39,11 @@ const MAX_WRITE: usize = 8 << 20;
 /// ```no_run
 /// use rhizoid_io::io::{XrootdOptions, XrootdSink};
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{FileWriter, WriteOptions};
+/// use rhizoid_io::FileWriter;
 ///
 /// let url = "root://storage.example.org//store/user/run.root";
 /// let sink = XrootdSink::new(url, XrootdOptions::new())?;
-/// let file = FileWriter::create_in(sink, "run.root", WriteOptions::new())?;
+/// let file = FileWriter::create_in(sink, "run.root")?;
 /// file.put("note", &Named::new("note", "written over XRootD"))?;
 /// file.finish()?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())

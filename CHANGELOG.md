@@ -7,12 +7,12 @@ All notable changes, per release.
 ### Added
 
 - **A failed rerun can keep the earlier output.** With
-  `WriteOptions::replace_on_finish(true)`, `FileWriter::create` writes
+  `WriteOptions::replace_on_finish(true)`, `WriteOptions::create` writes
   `.NAME.rhizoid-new` beside the file, and `finish` renames it over the
   file, which is as it was until then, and after an error, an `abort`, a
   drop or a panic. The default is unchanged: `create` empties the file at
   once, which the quick start and the README now say.
-  `FileWriter::create_in` refuses the option (`Unsupported`).
+  `WriteOptions::create_in` refuses the option (`Unsupported`).
 - **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
   struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
   their record type that is on disk, and sub-fields a schema extension adds
@@ -53,6 +53,18 @@ All notable changes, per release.
 
 ### Changed
 
+- **Files open without options.** `File::open("a.root")`, and
+  `ReadOptions::new().limits(l).open("a.root")` when something is set, as
+  `std::fs::File` and `OpenOptions` do. The same for `open_url`,
+  `from_source` (`ReadOptions::open_source`), `open_async`,
+  `open_local_async`, `Chain::open` and `glob` (`ReadOptions::open_chain`,
+  `glob_chain`), `FileWriter::create`, `create_in`, `update`, `update_in`
+  and `update_xrootd`, `merge` and `compact`. 2.0.0 made options an
+  argument of these, and most calls in the docs gave only `new()`. Trees,
+  `RNTuple`s, sources and sinks take theirs as before.
+  **Do not take the compiler's advice to remove the argument where it sets
+  something**: a file would be read with the default limits. Start from the
+  options instead.
 - **The columns of a batch are read in parallel** with the `rayon` feature:
   by `reader().build()`, `rows`, `read_columns` and the async streams, of
   trees, `RNTuple`s and chains. Only the baskets of one branch were

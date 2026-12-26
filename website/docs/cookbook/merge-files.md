@@ -12,20 +12,20 @@ are copied as they are stored, so it takes the time of a copy.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, Repeated, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, MergeOptions, Repeated, TreeOptions};
 
 for job in 0..4 {
-    let f = FileWriter::create(format!("job{job}.root"), WriteOptions::new())?;
+    let f = FileWriter::create(format!("job{job}.root"))?;
     f.put_tree("Events", [("job", vec![job; 25].into())], TreeOptions::new())?;
     f.finish()?;
 }
 let jobs = (0..4).map(|job| format!("job{job}.root"));
-rhizoid_io::merge(jobs, "all.root", MergeOptions::new())?;
-assert_eq!(File::open("all.root", ReadOptions::new())?.tree("Events")?.len(), 100);
+rhizoid_io::merge(jobs, "all.root")?;
+assert_eq!(File::open("all.root")?.tree("Events")?.len(), 100);
 
 // What to do about the other objects that several files have.
 let options = MergeOptions::new().repeated(Repeated::Cycles);
-rhizoid_io::merge(["job0.root", "job1.root"], "two.root", options)?;
+options.merge(["job0.root", "job1.root"], "two.root")?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -107,13 +107,13 @@ From a shell: `rhizoid merge all.root job*.root`.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-# let f = FileWriter::create("all.root", WriteOptions::new())?;
+# let f = FileWriter::create("all.root")?;
 # f.put_tree("Events", [("x", vec![1, 2].into())], TreeOptions::new())?;
 # f.finish()?;
-use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, TreeOptions};
 
-let all = File::open("all.root", ReadOptions::new())?;
-let f = FileWriter::create("events.root", WriteOptions::new())?;
+let all = File::open("all.root")?;
+let f = FileWriter::create("events.root")?;
 f.copy_from(&all, "Events")?;
 f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;

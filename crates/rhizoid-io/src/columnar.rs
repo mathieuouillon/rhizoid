@@ -89,7 +89,7 @@ pub enum FieldType {
 ///
 /// ```
 /// use std::sync::atomic::AtomicU32;
-/// use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, RNTupleOptions, Root};
 /// use rhizoid_io::columnar::{Bitset, Owned};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-bitset-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
@@ -105,13 +105,13 @@ pub enum FieldType {
 ///
 /// let mut wires = [false; 70];
 /// wires[69] = true;
-/// let f = FileWriter::create(&path, WriteOptions::new())?;
+/// let f = FileWriter::create(&path)?;
 /// let mut w = f.rntuple::<Hit>("hits", RNTupleOptions::new())?;
 /// w.fill(Hit { seen: AtomicU32::new(2), wires: Bitset(wires), time: Owned(None) })?;
 /// w.finish()?;
 /// f.finish()?;
 ///
-/// let ntuple = File::open(&path, ReadOptions::new())?.rntuple("hits")?;
+/// let ntuple = File::open(&path)?.rntuple("hits")?;
 /// let hit = ntuple.rows::<Hit>()?.next().expect("one hit")?;
 /// assert_eq!((hit.wires, hit.time), (Bitset(wires), Owned(None)));
 /// # std::fs::remove_dir_all(&dir).ok();

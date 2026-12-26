@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, File, FileWriter, ReadLimits, ReadOptions, WriteOptions};
+use rhizoid_io::{Compression, ReadLimits, ReadOptions, WriteOptions};
 
 const MIB: u64 = 1 << 20;
 /// The entries of a basket, and of a cluster.
@@ -37,7 +37,7 @@ type Row = (X, X, X, X, X, X, X, X);
 
 fn write(path: &Path) {
     let options = WriteOptions::new().compression(Compression::zlib::<1>());
-    let f = FileWriter::create(path, options).expect("create");
+    let f = options.create(path).expect("create");
     let options = TreeOptions::new()
         .column_names(["a", "b", "c", "d", "e", "g", "h", "i"])
         .cluster_entries(ENTRIES)
@@ -66,7 +66,7 @@ fn batches_hold_what_the_limits_say() {
     let read = |threads: usize, limit: u64, clusters: u64| {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
         let limits = ReadLimits::new().max_object_bytes(limit);
-        let file = File::open(&path, ReadOptions::new().limits(limits)).expect("open");
+        let file = ReadOptions::new().limits(limits).open(&path).expect("open");
         let tree = file.tree("t").expect("tree");
         let entries: Vec<u64> = (0..clusters).map(|c| c * ENTRIES).collect();
         let reader = tree

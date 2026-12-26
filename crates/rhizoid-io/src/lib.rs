@@ -69,7 +69,7 @@
 //!
 //! ```
 //! use rhizoid_io::objects::{Axis, Hist1};
-//! use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+//! use rhizoid_io::{File, FileWriter};
 //! # let dir = std::env::temp_dir().join(format!("rhizoid-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&dir)?;
 //! # let path = dir.join("h.root");
@@ -79,11 +79,11 @@
 //! let h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
 //!     .with_values_flow(cells)?
 //!     .with_entries(1.0);
-//! let f = FileWriter::create(&path, WriteOptions::new())?;
+//! let f = FileWriter::create(&path)?;
 //! f.put("h", &h)?;
 //! f.finish()?;
 //!
-//! let file = File::open(&path, ReadOptions::new())?;
+//! let file = File::open(&path)?;
 //! let back: Hist1<f64> = file.get("h")?;
 //! assert_eq!(back.values()[2], 1.0);
 //! assert_eq!(file.get_dyn("h")?.f64("fEntries")?, 1.0);
@@ -91,6 +91,11 @@
 //! # std::fs::remove_dir_all(&dir).ok();
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! A call that opens or makes a file takes no options. To set something,
+//! start from them: [`ReadOptions::open`], [`WriteOptions::create`],
+//! [`UpdateOptions::update`], [`MergeOptions::merge`],
+//! [`CompactOptions::compact`].
 //!
 //! # Untrusted input
 //!

@@ -35,7 +35,9 @@ use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 /// The member of a branch that names its baskets.
 const BASKET_SEEKS: &str = "fBasketSeek";
 
-/// Options for [`compact`].
+/// Options for compacting a file: set some, then
+/// [`compact`](Self::compact) with them. The function [`compact`] uses the
+/// default ones.
 #[derive(Clone, Debug, Default)]
 pub struct CompactOptions {
     read: ReadOptions,
@@ -62,12 +64,34 @@ impl CompactOptions {
         self.read = options;
         self
     }
+
+    /// Copies the file at `from` to `to` without its free space, with these
+    /// options, as [`compact`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`compact`].
+    pub fn compact(self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        // It would take the place of the file being read.
+        if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
+            && a == b
+        {
+            return Err(Error::invalid_input(
+                "a file is compacted into another file, not into itself",
+            ));
+        }
+        let deep = Deep::compact(self.read.deep().threads());
+        let file = File::open_local(from, PathUse::CopyFrom, self.read.with_deep(deep))?;
+        let in_file = |e: Error| e.with_context(Context::file(from));
+        super::replace(to, |create| copy(&file, create).map_err(in_file))
+    }
 }
 
-/// Copies the file at `from` to `to` without its free space, with
-/// `options` ([`CompactOptions::new`] for the default ones): the gaps that
-/// removed and replaced objects left, and the records nothing refers to
-/// any more. Returns the length of the new file.
+/// Copies the file at `from` to `to` without its free space, with the
+/// default options ([`CompactOptions::compact`] does it with others): the
+/// gaps that removed and replaced objects left, and the records nothing
+/// refers to any more. Returns the length of the new file.
 ///
 /// Objects, trees and `RNTuple`s (with their attribute sets) keep their
 /// names, cycles, titles, times and bytes: the baskets and pages are not
@@ -83,24 +107,24 @@ impl CompactOptions {
 ///
 /// ```
 /// use rhizoid_io::objects::Named;
-/// use rhizoid_io::{CompactOptions, File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-compact-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # std::env::set_current_dir(&dir)?;
 ///
-/// let f = FileWriter::create("run.root", WriteOptions::new())?;
+/// let f = FileWriter::create("run.root")?;
 /// f.put("note", &Named::new("note", "first"))?;
 /// f.finish()?;
 /// for i in 0..20 {
-///     let f = FileWriter::update("run.root", UpdateOptions::new())?;
+///     let f = FileWriter::update("run.root")?;
 ///     f.put("note", &Named::new("note", format!("draft {i}")))?;
 ///     f.finish()?;
 /// }
 /// let before = std::fs::metadata("run.root")?.len();
-/// let after = rhizoid_io::compact("run.root", "small.root", CompactOptions::new())?;
+/// let after = rhizoid_io::compact("run.root", "small.root")?;
 /// assert!(after <= before);
 ///
-/// let note: Named = File::open("small.root", ReadOptions::new())?.get("note")?;
+/// let note: Named = File::open("small.root")?.get("note")?;
 /// assert_eq!(note.title(), "draft 19");
 /// # std::env::set_current_dir(std::env::temp_dir())?;
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -127,24 +151,8 @@ impl CompactOptions {
 /// error `to` is as it was, unless the error says that the new file is in
 /// place (its directory could not be synced). If only the last rename fails,
 /// the new file, whole, is kept beside it, and the error says where.
-pub fn compact(
-    from: impl AsRef<Path>,
-    to: impl AsRef<Path>,
-    options: CompactOptions,
-) -> Result<u64> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    // It would take the place of the file being read.
-    if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
-        && a == b
-    {
-        return Err(Error::invalid_input(
-            "a file is compacted into another file, not into itself",
-        ));
-    }
-    let deep = Deep::compact(options.read.deep().threads());
-    let file = File::open_local(from, PathUse::CopyFrom, options.read.with_deep(deep))?;
-    let in_file = |e: Error| e.with_context(Context::file(from));
-    super::replace(to, |create| copy(&file, create).map_err(in_file))
+pub fn compact(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
+    CompactOptions::new().compact(from, to)
 }
 
 /// Copies `file` into the file `create` makes with the options given to
@@ -1643,7 +1651,10 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 1 << 20;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mover = Mover::new(&file).expect("mover");
         // Nothing is stored there: of the length allowed, it cannot be
         // decompressed; of one more, it is not tried.
@@ -1665,7 +1676,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_in_memory.root"
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         for key in file.keys() {
             let Ok(mut tree) = file.get_dyn(key.name()) else {
                 continue;
@@ -1945,7 +1956,7 @@ mod tests {
         let mut out = WritableFile::create(&path, WriteOptions::default()).expect("create");
         out.register_infos(&infos);
         out.close().expect("close");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let mover = Mover::new(&file).expect("mover");
         for tree in ["TTree", "TNtuple", "C0", "C1", "C8", "C39", "Second"] {
             assert!(mover.is_tree(tree), "{tree}");
@@ -1961,7 +1972,7 @@ mod tests {
     #[test]
     fn offsets_past_a_record_are_in_none() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         let (start, nbytes) = *mover.records.last().expect("a record");
         let end = start + u64::from(nbytes);
@@ -1982,7 +1993,10 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 4096;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mover = Mover::new(&file).expect("mover");
         let page = |nbytes, len| {
             let page = format::Page {
@@ -2009,7 +2023,10 @@ mod tests {
         );
         let most = 1 << 20;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         let mut out = in_memory();
         // `nt`'s own anchor, which is the object of a key, and is not
@@ -2047,7 +2064,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rhizoid-no-bytes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let to = dir.join("empty_page.root");
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let root = file.root();
         let key = root.raw_keys().iter().find(|k| k.name == "nt").expect("nt");
         let object = file.read_object(key, "nt").expect("anchor");
@@ -2075,7 +2092,7 @@ mod tests {
         bytes.extend_from_slice(&list);
         std::fs::write(&to, bytes).expect("write");
 
-        let file = File::open(&to, ReadOptions::new()).expect("open");
+        let file = File::open(&to).expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         mover.max_key = anchor.max_key_size;
         let link = format::EnvLink {

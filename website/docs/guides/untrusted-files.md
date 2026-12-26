@@ -13,13 +13,13 @@ length field claims.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "upload.root")?;
-use rhizoid_io::{ErrorKind, File, ReadLimits, ReadOptions, Strictness};
+use rhizoid_io::{ErrorKind, ReadLimits, ReadOptions, Strictness};
 
 let options = ReadOptions::new()
     .limits(ReadLimits::untrusted())          // 64 MiB per object
     .strictness(Strictness::Strict);
 
-match File::open("upload.root", options) {
+match options.open("upload.root") {
     Ok(file) => println!("{} keys", file.keys().count()),
     Err(e) if e.kind() == ErrorKind::LimitExceeded => println!("too large: {e}"),
     Err(e) => println!("refused: {e}"),

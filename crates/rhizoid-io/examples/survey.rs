@@ -412,12 +412,12 @@ fn open(url: &str) -> rhizoid_io::Result<File> {
             .backoff(Duration::from_millis(500))
             .timeout(Duration::from_secs(30));
         let source = XrootdSource::new(url, options)?;
-        File::from_source(
-            ReadCache::new(Coalesce::new(source, CoalesceOptions::new())),
-            read,
-        )
+        read.open_source(ReadCache::new(Coalesce::new(
+            source,
+            CoalesceOptions::new(),
+        )))
     } else {
-        File::open_url(url, read)
+        read.open_url(url)
     }
 }
 

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{Compression, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{Compression, File, FileWriter};
 
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
@@ -26,7 +26,7 @@ fn data(name: &str) -> PathBuf {
 fn leaves_say_their_name_title_class_and_whether_they_count() {
     let dir = TempDir::new("branches-leaves");
     let path = dir.path("leaves.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let mut t = f
         .tree::<(f64, Vec<i32>)>("t", TreeOptions::new().column_names(["x", "v"]))
         .expect("tree");
@@ -35,7 +35,7 @@ fn leaves_say_their_name_title_class_and_whether_they_count() {
     t.finish().expect("finish");
     f.finish().expect("finish");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.is_empty());
     assert_eq!(
         file.len(),
@@ -91,7 +91,7 @@ fn leaves_say_their_name_title_class_and_whether_they_count() {
 fn a_split_object_takes_a_compression_of_its_own_by_its_name() {
     let dir = TempDir::new("branches-split-compression");
     let path = dir.path("split.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let options = TreeOptions::new()
         .column_names(["pr"])
         .branch_compression("pr", Compression::NONE);
@@ -101,10 +101,7 @@ fn a_split_object_takes_a_compression_of_its_own_by_its_name() {
     t.extend([((1, 0.5_f32),), ((2, 1.5),)]).expect("write");
     t.finish().expect("finish");
     f.finish().expect("finish");
-    let tree = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("tree");
+    let tree = File::open(&path).expect("open").tree("t").expect("tree");
     assert!(tree.find_branch("pr.").is_some());
 }
 
@@ -112,7 +109,7 @@ fn a_split_object_takes_a_compression_of_its_own_by_its_name() {
 /// records as entries asked for.
 #[test]
 fn a_split_object_read_from_the_middle_has_the_entries_asked_for() {
-    let file = File::open(data("root_user_tree.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("root_user_tree.root")).expect("open");
     let tree = file.tree("t").expect("tree");
     match tree.read("event.", 2..4).expect("read") {
         Column::Struct { len, fields, .. } => {

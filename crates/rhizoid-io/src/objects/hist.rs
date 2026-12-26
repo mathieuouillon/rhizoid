@@ -716,17 +716,17 @@ impl<T: Cell> Hist3<T> {
 ///
 /// ```
 /// use rhizoid_io::objects::{Axis, Hist2, Histogram};
-/// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-any-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("h.root");
 /// # let axis = || Axis::uniform(2, 0.0, 1.0);
 /// # let h = Hist2::<f32>::new("h", "any", axis()?, axis()?);
-/// # let f = FileWriter::create(&path, WriteOptions::new())?;
+/// # let f = FileWriter::create(&path)?;
 /// # f.put("h", &h)?;
 /// # f.finish()?;
 ///
-/// let h: Box<dyn Histogram> = File::open(&path, ReadOptions::new())?.get("h")?;
+/// let h: Box<dyn Histogram> = File::open(&path)?.get("h")?;
 /// assert_eq!((h.class_name(), h.dimension()), ("TH2F", 2));
 /// assert_eq!(h.values_flow_f64().len(), 16);
 /// # std::fs::remove_dir_all(&dir).ok();

@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use rhizoid_io::io::Counted;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, FileWriter, RNTupleChain, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleChain, ReadOptions, Root};
 
 #[derive(Root, Clone)]
 struct Event {
@@ -32,14 +32,14 @@ fn event(i: u16) -> Event {
 #[test]
 fn batches_are_what_their_entries_are() {
     let path = std::env::temp_dir().join(format!("rhizoid-cut-{}.root", std::process::id()));
-    let out = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let out = FileWriter::create(&path).expect("create");
     // Small clusters and pages, so that batches end in them.
     let options = RNTupleOptions::new().cluster_bytes(9000).page_bytes(700);
     let mut writer = out.rntuple::<Event>("n", options).expect("write");
     writer.extend((0..1000).map(event)).expect("write");
     writer.finish().expect("write");
     out.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let ntuple = file.rntuple("n").expect("ntuple");
     assert!(ntuple.clusters().len() > 2);
     let names = ["run", "ok", "pt", "tags", "at"];
@@ -72,7 +72,7 @@ fn batches_are_what_their_entries_are() {
 /// is kept of one is not the other.
 #[test]
 fn pages_stored_once_are_not_one_another() {
-    let file = File::open("tests/data/root_ntuple_merged.root", ReadOptions::new()).expect("open");
+    let file = File::open("tests/data/root_ntuple_merged.root").expect("open");
     let ntuple = file.rntuple("n").expect("ntuple");
     for size in 1..140 {
         let size_of = BatchSize::Entries(NonZeroU64::new(size).expect("some"));
@@ -100,7 +100,7 @@ struct Point {
 /// Writes `n` points in small pages to a file of its own.
 fn points(name: &str, n: u16) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("rhizoid-{name}-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let options = RNTupleOptions::new().cluster_bytes(9000).page_bytes(700);
     let mut w = f.rntuple::<Point>("points", options).expect("write");
     w.extend((0..n).map(|i| Point {
@@ -117,7 +117,7 @@ fn points(name: &str, n: u16) -> std::path::PathBuf {
 #[test]
 fn floats_read_wider_from_inside_pages() {
     let path = points("wider", 1000);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let ntuple = file.rntuple("points").expect("ntuple");
     for range in [0..1000_u16, 333..777, 1..2, 998..1000] {
         let entries = u64::from(range.start)..u64::from(range.end);
@@ -136,7 +136,7 @@ fn floats_read_wider_from_inside_pages() {
 #[test]
 fn errors_name_the_ntuple() {
     let path = points("names", 10);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let ntuple = file.rntuple("points").expect("ntuple");
     let e = ntuple
         .column::<String>("x")
@@ -154,7 +154,7 @@ fn pages_cut_by_batches_are_read_once() {
     let read_with = |size: BatchSize| {
         let source = Counted::new(bytes.clone());
         let stats = source.stats_handle();
-        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let file = File::from_source(source).expect("open");
         let ntuple = file.rntuple("points").expect("ntuple");
         let before = stats().bytes;
         let mut n = 0;
@@ -191,7 +191,7 @@ struct Flat {
 #[test]
 fn parts_of_pages_are_their_entries() {
     let path = std::env::temp_dir().join(format!("rhizoid-parts-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     // 100 values a page.
     let options = RNTupleOptions::new().cluster_bytes(9000).page_bytes(400);
     let mut w = f.rntuple::<Flat>("n", options).expect("write");
@@ -199,7 +199,7 @@ fn parts_of_pages_are_their_entries() {
         .expect("write");
     w.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let ntuple = file.rntuple("n").expect("ntuple");
     let wide = ntuple
         .column::<f64>("x")
@@ -259,7 +259,7 @@ fn scattered_entries_read_within_the_limits() {
     use rhizoid_io::read::EntrySelection;
 
     let path = std::env::temp_dir().join(format!("rhizoid-scattered-{}.root", std::process::id()));
-    let out = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let out = FileWriter::create(&path).expect("create");
     let mut tree = out
         .tree::<Track>("t", rhizoid_io::TreeOptions::new())
         .expect("tree");
@@ -273,7 +273,7 @@ fn scattered_entries_read_within_the_limits() {
     out.finish().expect("write");
 
     let options = || ReadOptions::new().limits(ReadLimits::new().max_object_bytes(500_000));
-    let file = File::open(&path, options()).expect("open");
+    let file = options().open(&path).expect("open");
     for step in [3, 10] {
         let ids = || (0..60_000).step_by(step);
         let list: Vec<u64> = ids().map(u64::from).collect();
@@ -312,7 +312,7 @@ fn scattered_entries_read_within_the_limits() {
                     {
                         let source = std::fs::read(&path).expect("read");
                         let read = async {
-                            let file = File::open_async(Counted::new(source), options()).await?;
+                            let file = options().open_async(Counted::new(source)).await?;
                             file.$open($path).await?.read(name, &picked).await
                         };
                         assert!(now(read).expect("async") == some, "{name} by {step}");
@@ -323,7 +323,9 @@ fn scattered_entries_read_within_the_limits() {
         check!(file.tree("t").expect("tree"), "t", tree, "hit.");
         check!(file.rntuple("n").expect("ntuple"), "n", rntuple, "hit");
         let ids: Vec<u32> = ids().collect();
-        let chain = rhizoid_io::Chain::open([&path], "t", options()).expect("chain");
+        let chain = options()
+            .open_chain::<rhizoid_io::Tree>([&path], "t")
+            .expect("chain");
         let read = chain.column::<u32>("id").expect("id").read(&picked);
         assert!(read.expect("chain") == ids, "chain by {step}");
     }
@@ -348,7 +350,7 @@ fn scattered_entries_fetch_each_page_once() {
     let path = points("each-once", 1000);
     let source = Counted::new(std::fs::read(&path).expect("read"));
     let stats = source.stats_handle();
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     let ntuple = file.rntuple("points").expect("ntuple");
     for name in ["x", "hits"] {
         let bytes = |picked: &rhizoid_io::read::EntrySelection| {

@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_source::{FileOffset, WriteAt};
 
 use super::used::garbage;
-use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
+use super::{Classes, DIRECTORY_CLASS, DirState, FileWriter, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
@@ -45,9 +45,8 @@ use crate::url_hint::{PathUse, hint_url};
 /// inside one.
 const SECTOR: u64 = 512;
 
-/// Options for [`FileWriter::update`](super::FileWriter::update),
-/// [`update_in`](super::FileWriter::update_in) and
-/// [`update_xrootd`](super::FileWriter::update_xrootd).
+/// Options for adding to a file: set some, then [`update`](Self::update) it
+/// with them. [`FileWriter::update`] and the like use the default ones.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UpdateOptions {
     copy_on_write: bool,
@@ -70,7 +69,7 @@ impl UpdateOptions {
     /// The default is `false`.
     ///
     /// The copy is `.NAME.rhizoid-update`, next to the file `NAME`. `finish`
-    /// renames it over the file, and [`abort`](super::FileWriter::abort)
+    /// renames it over the file, and [`abort`](FileWriter::abort)
     /// removes it. An update dropped without either (or ended by a panic)
     /// leaves it there, and the file as it was: remove it, or let the next
     /// `copy_on_write` update of the file remove it, and make a new one.
@@ -119,6 +118,46 @@ impl UpdateOptions {
     pub fn deep_threads(mut self, yes: bool) -> Self {
         self.deep_threads = yes;
         self
+    }
+
+    /// Opens an existing file to add to it with these options, as
+    /// [`FileWriter::update`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update`]. With [`copy_on_write`](Self::copy_on_write),
+    /// a file whose layout an update in place cannot commit atomically is
+    /// updated too.
+    pub fn update(self, path: impl AsRef<Path>) -> Result<FileWriter> {
+        WritableFile::update(path.as_ref(), self).map(FileWriter::from_file)
+    }
+
+    /// Updates a file read through `source` and written through `sink` with
+    /// these options, as [`FileWriter::update_in`] does with the default
+    /// ones. [`copy_on_write`](Self::copy_on_write) does not apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update_in`].
+    pub fn update_in(
+        self,
+        source: impl rhizoid_source::ReadAt + 'static,
+        sink: impl WriteAt + 'static,
+    ) -> Result<FileWriter> {
+        WritableFile::update_in(source, Box::new(sink), self).map(FileWriter::from_file)
+    }
+
+    /// Opens the file at `url` on an XRootD server to add to it with these
+    /// options, as [`FileWriter::update_xrootd`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update_xrootd`]; `Unsupported` with
+    /// [`copy_on_write`](Self::copy_on_write): the server has no copy of a
+    /// file to make.
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    pub fn update_xrootd(self, url: &str, xrootd: crate::io::XrootdOptions) -> Result<FileWriter> {
+        open_xrootd(url, xrootd, self).map(FileWriter::from_file)
     }
 }
 
@@ -505,14 +544,15 @@ pub(super) fn reader(
     source: impl rhizoid_source::ReadAt + 'static,
     deep_threads: bool,
 ) -> Result<crate::File> {
-    crate::File::from_source(source, strict().with_deep(Deep::update_read(deep_threads))).map_err(
-        |e| {
+    strict()
+        .with_deep(Deep::update_read(deep_threads))
+        .open_source(source)
+        .map_err(|e| {
             if e.kind() == ErrorKind::Strict {
                 return super::not_closed().with_source(e);
             }
             e
-        },
-    )
+        })
 }
 
 /// Whether the records bear a free segment out: it lies inside one of
@@ -1572,7 +1612,7 @@ mod tests {
     /// A file named `name`: an object at the top and one in `d`.
     fn base(name: &str) -> Vec<u8> {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), name, WriteOptions::new()).expect("create");
+        let w = FileWriter::create_in(sink.clone(), name).expect("create");
         w.put("n", &Named::new("n", "top")).expect("put");
         let d = w.mkdir("d").expect("mkdir");
         d.put("m", &Named::new("m", "in d")).expect("put");
@@ -1587,14 +1627,14 @@ mod tests {
         change: impl FnOnce(&FileWriter) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let sink = Shared::with(bytes);
-        let w = FileWriter::update_in(bytes.to_vec(), sink.clone(), options)?;
+        let w = options.update_in(bytes.to_vec(), sink.clone())?;
         change(&w)?;
         w.finish()?;
         Ok(sink.bytes())
     }
 
     fn open(bytes: Vec<u8>) -> File {
-        File::from_source(bytes, ReadOptions::new()).expect("open")
+        File::from_source(bytes).expect("open")
     }
 
     fn big() -> Hist1<f64> {
@@ -1625,11 +1665,7 @@ mod tests {
     fn a_damaged_file_is_not_updated() {
         // Never closed: its header does not describe it (it needs recovery).
         let sink = Shared::default();
-        drop(FileWriter::create_in(
-            sink.clone(),
-            "open.root",
-            WriteOptions::new(),
-        ));
+        drop(FileWriter::create_in(sink.clone(), "open.root"));
         let e = update(&sink.bytes(), UpdateOptions::default(), |_| Ok(())).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     }
@@ -1650,16 +1686,12 @@ mod tests {
         }
         let bytes = base("nosync.root");
         let sink = Shared::with(&bytes);
-        let e = FileWriter::update_in(
-            bytes.clone(),
-            Box::new(NoSync(sink.clone())),
-            UpdateOptions::new(),
-        )
-        .and_then(|w| {
-            w.put("k", &Named::new("k", "t"))?;
-            w.finish()
-        })
-        .expect_err("no durability barrier");
+        let e = FileWriter::update_in(bytes.clone(), Box::new(NoSync(sink.clone())))
+            .and_then(|w| {
+                w.put("k", &Named::new("k", "t"))?;
+                w.finish()
+            })
+            .expect_err("no durability barrier");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -1687,12 +1719,8 @@ mod tests {
         }
         let bytes = base("whole.root");
         let sink = Shared::with(&bytes);
-        let e = FileWriter::update_in(
-            bytes.clone(),
-            Box::new(Whole(sink.clone())),
-            UpdateOptions::new(),
-        )
-        .expect_err("refused");
+        let e = FileWriter::update_in(bytes.clone(), Box::new(Whole(sink.clone())))
+            .expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(
             e.to_string(),
@@ -2044,7 +2072,9 @@ mod tests {
     fn a_basket_of_no_size_is_not_freed() {
         let sink = Shared::default();
         let options = WriteOptions::new().compression(Compression::NONE);
-        let w = FileWriter::create_in(sink.clone(), "no-size.root", options).expect("create");
+        let w = options
+            .create_in(sink.clone(), "no-size.root")
+            .expect("create");
         let mut t = w
             .tree::<(i64,)>("t", crate::TreeOptions::new().column_names(["x"]))
             .expect("tree");
@@ -2105,8 +2135,7 @@ mod tests {
             [("x", crate::prelude::Column::from(x))]
         };
         let sink = Shared::default();
-        let options = WriteOptions::new();
-        let w = FileWriter::create_in(sink.clone(), "trees.root", options).expect("create");
+        let w = FileWriter::create_in(sink.clone(), "trees.root").expect("create");
         w.put_tree("t", column(), crate::TreeOptions::new())
             .expect("t");
         w.put("d/n", &Named::new("n", "in d")).expect("d/n");
@@ -2232,7 +2261,7 @@ mod tests {
     /// objects and a tree in each directory.
     fn with_directories() -> Vec<u8> {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), "dirs.root", WriteOptions::new());
+        let w = FileWriter::create_in(sink.clone(), "dirs.root");
         let w = w.expect("create");
         let x = || {
             let x = (0..500).collect::<Vec<i32>>();
@@ -2523,7 +2552,7 @@ mod tests {
     #[test]
     fn a_commit_reads_records_together() {
         let sink = Shared::default();
-        let w = FileWriter::create_in(sink.clone(), "many.root", WriteOptions::new());
+        let w = FileWriter::create_in(sink.clone(), "many.root");
         let w = w.expect("create");
         let x = || {
             let x = (0..500).collect::<Vec<i32>>();
@@ -2539,8 +2568,7 @@ mod tests {
         let reads = |change: &dyn Fn(&FileWriter) -> Result<()>| {
             let source = crate::io::Counted::new(bytes.clone());
             let stats = source.stats_handle();
-            let options = UpdateOptions::default();
-            let w = FileWriter::update_in(source, Shared::with(&bytes), options).expect("open");
+            let w = FileWriter::update_in(source, Shared::with(&bytes)).expect("open");
             let opened = stats().calls;
             change(&w).expect("change");
             let changed = stats().calls;
@@ -2596,7 +2624,7 @@ mod tests {
             let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let source = Fails(bytes.clone(), Arc::clone(&cut));
             let sink = Shared::with(&bytes);
-            let w = FileWriter::update_in(source, sink.clone(), UpdateOptions::default());
+            let w = FileWriter::update_in(source, sink.clone());
             let w = w.expect("open");
             w.put(name, &Named::new("n", "")).expect("put");
             if name == "other" {

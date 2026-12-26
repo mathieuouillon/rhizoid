@@ -223,7 +223,7 @@ mod tests {
             for entry in std::fs::read_dir(data).expect("fixtures") {
                 let path = entry.expect("an entry").path();
                 // Each its own diagnostics.
-                let open = || File::open(&path, ReadOptions::new()).ok();
+                let open = || File::open(&path).ok();
                 let Some(file) = open() else { continue };
                 for key in file.keys() {
                     let key = format!("{};{}", key.name(), key.cycle());
@@ -306,7 +306,7 @@ mod tests {
         let name = format!("rhizoid-{name}-{}.root", std::process::id());
         let path = std::env::temp_dir().join(name);
         let options = WriteOptions::new().compression(compression);
-        let f = FileWriter::create(&path, options).expect("create");
+        let f = options.create(&path).expect("create");
         write(&f).expect("write");
         f.finish().expect("write");
         let bytes = std::fs::read(&path).expect("read");
@@ -332,7 +332,7 @@ mod tests {
             let at = bytes.windows(7).position(|w| w == string);
             bytes[at.expect("the string")] = 200;
         }
-        let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+        let file = File::from_source(bytes).expect("open");
         let tree = file.tree("t").expect("tree");
         let wanted = tree.read("b", ..).expect_err("damaged").to_string();
         assert_ne!(tree.read("c", ..).expect_err("damaged").to_string(), wanted);
@@ -362,7 +362,7 @@ mod tests {
             came: Condvar::new(),
         }));
         // As from a disk: each column asks for its bytes.
-        let file = File::from_source(meeting, ReadOptions::new()).expect("open");
+        let file = File::from_source(meeting).expect("open");
         let tree = file.on_disk().tree("t").expect("tree");
         *meeting.calls.lock().expect("lock") = (2, 0);
         let batch = pool(2).install(|| {
@@ -378,9 +378,9 @@ mod tests {
     #[test]
     fn a_column_beside_others_stays_on_its_thread() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-        let file = File::open(data, ReadOptions::new()).expect("open");
+        let file = File::open(data).expect("open");
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_rntuple.root");
-        let ntuples = File::open(data, ReadOptions::new()).expect("open");
+        let ntuples = File::open(data).expect("open");
         let mut keys = ntuples.keys().map(|k| k.name().to_owned());
         let ntuple = keys.find_map(|k| ntuples.rntuple(&k).ok());
         let ntuple = ntuple.expect("an RNTuple");
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn a_column_keeps_its_diagnostics() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-        let file = File::open(data, ReadOptions::new()).expect("open");
+        let file = File::open(data).expect("open");
         let one = file.apart(Some(&Beside::default()));
         let d = Diagnostic::new(DiagnosticKind::Irregular, "odd", None);
         one.add_diagnostics(vec![d.clone()]);
@@ -428,7 +428,7 @@ mod tests {
     fn columns_beside_others_share_their_room() {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
         let limits = crate::ReadLimits::new().max_object_bytes(100);
-        let file = File::open(data, ReadOptions::new().limits(limits)).expect("open");
+        let file = ReadOptions::new().limits(limits).open(data).expect("open");
         let beside = Beside::default();
         let [a, b, c] = [(); 3].map(|()| file.apart(Some(&beside)));
         let held = a.room(60).expect("room");
@@ -458,7 +458,7 @@ mod tests {
         let open = |limit| {
             let limits = crate::ReadLimits::new().max_object_bytes(limit);
             let options = ReadOptions::new().limits(limits);
-            let file = File::from_source(bytes.clone(), options).expect("open");
+            let file = options.open_source(bytes.clone()).expect("open");
             file.tree("t").expect("tree")
         };
         let largest = |tree: &crate::tree::Tree| {
@@ -538,7 +538,7 @@ mod tests {
         });
         let reading = Arc::new(Batches::default());
         let source = Begun(bytes, Arc::clone(&reading));
-        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let file = File::from_source(source).expect("open");
         let tree = file.tree("t").expect("tree");
         pool(4).install(|| {
             for batches in 4..=16 {

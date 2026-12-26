@@ -12,7 +12,7 @@ use rhizoid_io::io::{Counted, FileOffset, ReadAt};
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::tree::{Tree, TreeOptions};
 use rhizoid_io::{
-    Chain, Compression, ErrorKind, File, FileWriter, ReadLimits, ReadOptions, Root, WriteOptions,
+    Chain, Compression, ErrorKind, File, ReadLimits, ReadOptions, Root, WriteOptions,
 };
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -47,7 +47,7 @@ fn path(name: &str) -> PathBuf {
 fn write(name: &str, compression: Compression, entries: u16) -> PathBuf {
     let path = path(name);
     let options = WriteOptions::new().compression(compression);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     let options = TreeOptions::new().cluster_entries(u64::from(entries).div_ceil(CLUSTERS));
     let mut t = f.tree::<Event>("t", options).expect("tree");
     t.extend((0..entries).map(event)).expect("write");
@@ -65,7 +65,7 @@ fn file(name: &str, compression: Compression) -> Vec<u8> {
 }
 
 fn in_memory(bytes: &[u8], options: ReadOptions) -> Tree {
-    let file = File::from_source(bytes.to_vec(), options).expect("open");
+    let file = options.open_source(bytes.to_vec()).expect("open");
     file.tree("t").expect("tree")
 }
 
@@ -89,7 +89,7 @@ fn baskets_cut_by_batches_are_read_once() {
             fetching.dedup();
             let fetching = u64::try_from(fetching.len()).expect("few");
             // From a disk, a column at a time.
-            let file = File::open(&path, ReadOptions::new()).expect("open");
+            let file = File::open(&path).expect("open");
             let tree = file.tree("t").expect("tree");
             for batch in tree
                 .reader()
@@ -107,7 +107,7 @@ fn baskets_cut_by_batches_are_read_once() {
             // inside the baskets kept.
             let source = Counted::new(bytes.clone());
             let count = source.stats_handle();
-            let file = File::from_source(source, ReadOptions::new()).expect("open");
+            let file = File::from_source(source).expect("open");
             let tree = file.tree("t").expect("tree");
             let before = count();
             assert_eq!(events(&tree, size), wanted, "batches of {size}");
@@ -170,7 +170,7 @@ fn streams_fetch_each_basket_once() {
     let sync = in_memory(&bytes, ReadOptions::new());
     let source = Counted::new(bytes);
     let count = source.stats_handle();
-    let file = ready(File::open_async(source, ReadOptions::new())).expect("open");
+    let file = ready(File::open_async(source)).expect("open");
     let tree = ready(file.tree("t")).expect("tree");
     let size = BatchSize::entries(64);
     let wanted = || {
@@ -217,7 +217,7 @@ fn batches_of_every_kind_of_branch_are_their_entries() {
         };
         let source = Counted::new(bytes);
         let count = source.stats_handle();
-        let Ok(file) = File::from_source(source, ReadOptions::new()) else {
+        let Ok(file) = File::from_source(source) else {
             continue;
         };
         let keys: Vec<String> = file
@@ -383,7 +383,7 @@ fn what_came_with_a_kept_basket_is_not_kept() {
         bytes: file("buffers", Compression::NONE),
         held: Arc::clone(&held),
     };
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     let tree = file.tree("t").expect("tree");
     let reader = tree.reader().batch_size(BatchSize::entries(100));
     for batch in reader.build().expect("reader") {

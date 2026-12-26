@@ -12,7 +12,7 @@ use object_store::local::LocalFileSystem;
 use object_store::memory::InMemory;
 use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadAt, ReadCache};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileOffset, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileOffset, FileWriter};
 use rhizoid_object_store::{AsyncObjectStoreSource, ObjectStoreSource, Runtime};
 
 const FIXTURES: [&str; 2] = ["uproot_trees.root", "uproot_hists.root"];
@@ -81,7 +81,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::new()).expect("open")
+    File::from_source(source).expect("open")
 }
 
 #[test]
@@ -89,8 +89,7 @@ fn local_store_reads_like_a_local_file() {
     let rt = Runtime::start().expect("runtime");
     let store = Arc::new(LocalFileSystem::new_with_prefix(data_dir()).expect("store"));
     for name in FIXTURES {
-        let local =
-            fingerprint(&File::open(data_dir().join(name), ReadOptions::new()).expect("local"));
+        let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
         let direct = open(ObjectStoreSource::new(&rt, store.clone(), name).expect("source"));
         assert_eq!(fingerprint(&direct), local, "{name}");
         let wrapped = open(ReadCache::new(Coalesce::new(
@@ -123,8 +122,7 @@ fn async_reads_match_sync_reads() {
     let memory = Arc::new(InMemory::new());
     let rt = runtime();
     for name in FIXTURES {
-        let local =
-            fingerprint(&File::open(data_dir().join(name), ReadOptions::new()).expect("local"));
+        let local = fingerprint(&File::open(data_dir().join(name)).expect("local"));
         let bytes = std::fs::read(data_dir().join(name)).expect("read");
         rt.block_on(memory.put(&object_store::path::Path::from(name), bytes.into()))
             .expect("put");
@@ -145,9 +143,7 @@ fn async_reads_match_sync_reads() {
                         .expect("source"),
                     CoalesceOptions::new(),
                 );
-                let file = File::open_async(source, ReadOptions::new())
-                    .await
-                    .expect("open");
+                let file = File::open_async(source).await.expect("open");
                 fingerprint_async(&file).await
             });
             assert_eq!(got, local, "{name} through {label}");
@@ -230,7 +226,6 @@ fn the_sync_api_works_from_async_code() {
                     "runs/out.root",
                 )),
                 "out.root",
-                WriteOptions::new(),
             )?;
             file.put("note", &Named::new("note", "from a task"))?;
             file.finish()
@@ -241,7 +236,7 @@ fn the_sync_api_works_from_async_code() {
         ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
         CoalesceOptions::new(),
     ));
-    let note: Named = File::from_source(source, ReadOptions::new())
+    let note: Named = File::from_source(source)
         .expect("open")
         .get("note")
         .expect("note");
@@ -284,7 +279,6 @@ fn the_runtime_is_the_callers() {
     let file = FileWriter::create_in(
         Box::new(ObjectStoreSink::new(&rt, memory.clone(), "runs/late.root")),
         "late.root",
-        WriteOptions::new(),
     )
     .expect("create");
     drop(rt);
@@ -295,11 +289,7 @@ fn the_runtime_is_the_callers() {
         ObjectStoreSource::new(&rt, memory, "runs/late.root").expect("source"),
         CoalesceOptions::new(),
     ));
-    assert!(
-        File::from_source(source, ReadOptions::new())
-            .expect("open")
-            .contains("note")
-    );
+    assert!(File::from_source(source).expect("open").contains("note"));
     drop(rt);
 
     // Dropped inside an async runtime, the last clone stops its threads
@@ -345,7 +335,7 @@ fn files_are_written_to_a_store() {
     // A file `runs/NAME` of the store.
     let start = |name: &str| {
         let sink = ObjectStoreSink::new(&rt, store.clone(), format!("runs/{name}"));
-        FileWriter::create_in(sink, name, WriteOptions::new()).expect("create")
+        FileWriter::create_in(sink, name).expect("create")
     };
 
     let file = start("out.root");
@@ -370,7 +360,7 @@ fn files_are_written_to_a_store() {
         ObjectStoreSource::new(&rt, store.clone(), "runs/out.root").expect("source"),
         CoalesceOptions::new(),
     ));
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(
         file.get::<Named>("note").expect("note").title(),

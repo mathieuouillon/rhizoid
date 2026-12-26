@@ -162,15 +162,19 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
 #[test]
 fn every_file_reads_the_same_async() {
     for path in files() {
-        let sync = File::open(&path, ReadOptions::new().deep_threads(true)).expect("sync");
+        let sync = ReadOptions::new()
+            .deep_threads(true)
+            .open(&path)
+            .expect("sync");
         let expected = fingerprint(&sync);
         let bytes = std::fs::read(&path).expect("read");
         let name = path.display();
 
-        let file = block_on(File::open_async(
-            bytes.clone(),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_async(bytes.clone()),
+        )
         .expect("Vec<u8>");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -183,13 +187,14 @@ fn every_file_reads_the_same_async() {
             "{name}: diagnostics"
         );
 
-        let file = block_on(File::open_async(
-            Coalesce::new(
-                Inline(std::fs::File::open(&path).expect("file")),
-                CoalesceOptions::new(),
-            ),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_async(Coalesce::new(
+                    Inline(std::fs::File::open(&path).expect("file")),
+                    CoalesceOptions::new(),
+                )),
+        )
         .expect("Coalesce<Inline<File>>");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -197,10 +202,11 @@ fn every_file_reads_the_same_async() {
             "{name}: Coalesce<Inline<File>>"
         );
 
-        let file = block_on(File::open_local_async(
-            Inline(bytes),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_local_async(Inline(bytes)),
+        )
         .expect("local");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -222,7 +228,7 @@ struct Jets {
 fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     let path = std::env::temp_dir().join(format!("rhizoid-async-{}.root", std::process::id()));
     let options = WriteOptions::default().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("open");
+    let f = options.create(&path).expect("open");
     let mut w = f.tree::<Jets>("t", TreeOptions::new()).expect("write");
     w.extend(&[
         Jets { pt: vec![1.0, 2.0] },
@@ -233,10 +239,7 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     w.finish().expect("write");
     f.finish().expect("write");
     let mut bytes = std::fs::read(&path).expect("read");
-    let tree: rhizoid_io::DynObject = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .get("t")
-        .expect("t");
+    let tree: rhizoid_io::DynObject = File::open(&path).expect("open").get("t").expect("t");
     std::fs::remove_file(&path).expect("remove");
     // The counter's `fBasketSeek[0]`, in the tree object (after the basket,
     // whose key holds it too).
@@ -258,7 +261,7 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
         .expect("in the tree object");
     bytes[at..at + 8].copy_from_slice(&1_000_000_i64.to_be_bytes());
 
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let sync = File::from_source(bytes.clone()).expect("open");
     let t = sync.tree("t").expect("tree");
     let want = t
         .column::<Vec<f32>>("pt")
@@ -266,7 +269,7 @@ fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
         .read(..)
         .expect("sync");
     let counter = t.read("n", ..).expect_err("the counter").kind();
-    let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(bytes)).expect("open");
     let t = block_on(file.tree("t")).expect("tree");
     let got = block_on(t.column::<Vec<f32>>("pt").expect("pt").read(..)).expect("async");
     assert_eq!(got, want);
@@ -289,10 +292,10 @@ fn recovery_takes_few_requests() {
     // The first record, then 20000 gaps of one byte.
     let mut bytes = whole[..first].to_vec();
     bytes.resize(first + 20_000, 0xFF);
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("sync");
+    let sync = File::from_source(bytes.clone()).expect("sync");
     let source = Counted::new(bytes);
     let stats = source.stats_handle();
-    let file = block_on(File::open_async(source, ReadOptions::new())).expect("async");
+    let file = block_on(File::open_async(source)).expect("async");
     assert_eq!(file.keys().count(), sync.keys().count());
     assert_eq!(file.diagnostics().len(), sync.diagnostics().len());
     let calls = stats().calls;
@@ -307,7 +310,7 @@ fn a_column_is_one_request() {
     for path in files() {
         let source = Counted::new(std::fs::read(&path).expect("read"));
         let stats = source.stats_handle();
-        let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+        let file = block_on(File::open_async(source)).expect("open");
         let name = path.display();
         for k in file
             .keys()
@@ -376,11 +379,11 @@ fn a_part_of_a_column_is_one_request() {
         ("root_odd_objects.root", "pointers"),
     ] {
         let bytes = std::fs::read(data(name)).expect("read");
-        let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+        let sync = File::from_source(bytes.clone()).expect("open");
         let sync = sync.tree(tree).expect("tree");
         let source = Counted::new(bytes);
         let stats = source.stats_handle();
-        let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+        let file = block_on(File::open_async(source)).expect("open");
         let tree = block_on(file.tree(tree)).expect("tree");
         for b in tree.readable_branches() {
             let name = b.unique_name();
@@ -423,11 +426,11 @@ fn rows_of_objects_are_one_request_a_batch() {
         hits: Vec<Hit>,
     }
     let bytes = std::fs::read(data("root_user_tree.root")).expect("read");
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let sync = File::from_source(bytes.clone()).expect("open");
     let sync = sync.tree("t").expect("tree");
     let source = Counted::new(bytes);
     let stats = source.stats_handle();
-    let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(source)).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
 
     let before = stats().calls;
@@ -467,7 +470,7 @@ fn pages_cut_by_batches_are_fetched_once() {
         y: f64,
     }
     let path = std::env::temp_dir().join(format!("rhizoid-async-cut-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let mut n = f
         .rntuple::<Point>("n", rhizoid_io::ntuple::RNTupleOptions::new())
         .expect("rntuple");
@@ -481,7 +484,7 @@ fn pages_cut_by_batches_are_fetched_once() {
     let source = Counted::new(std::fs::read(&path).expect("read"));
     std::fs::remove_file(&path).ok();
     let stats = source.stats_handle();
-    let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(source)).expect("open");
     let ntuple = block_on(file.rntuple("n")).expect("rntuple");
     let bytes = |size: BatchSize| {
         let before = stats().bytes;
@@ -511,7 +514,7 @@ fn what_a_later_column_misses_does_not_hide_an_error() {
     let name = format!("rhizoid-async-misses-{}.root", std::process::id());
     let path = std::env::temp_dir().join(name);
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     // The pages of `b` are in several keys: only reading them says so.
     let options = rhizoid_io::ntuple::RNTupleOptions::new().max_key_size(150_000);
     let mut n = f.rntuple::<Event>("n", options).expect("rntuple");
@@ -533,7 +536,7 @@ fn what_a_later_column_misses_does_not_hide_an_error() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
         let source = Counted::new(bytes.clone());
         let stats = source.stats_handle();
-        let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+        let file = block_on(File::open_async(source)).expect("open");
         let ntuple = block_on(file.rntuple("n")).expect("rntuple");
         let size = BatchSize::entries(70_000);
         let mut batches = ntuple.reader().batch_size(size).build().expect("reader");
@@ -559,9 +562,9 @@ fn what_a_later_column_misses_does_not_hide_an_error() {
 #[test]
 fn streams_match_the_sync_reader() {
     for path in files() {
-        let sync = File::open(&path, ReadOptions::new()).expect("sync");
+        let sync = File::open(&path).expect("sync");
         let bytes = std::fs::read(&path).expect("read");
-        let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+        let file = block_on(File::open_async(bytes)).expect("open");
         let name = path.display();
         let keys: Vec<(String, String)> = sync
             .keys()
@@ -662,12 +665,9 @@ fn every_async_accessor_matches_sync() {
         "uproot_trees.root",
         "uproot_rntuple.root",
     ] {
-        let sync = File::open(data(name), ReadOptions::new()).expect("open");
-        let file = block_on(File::open_async(
-            std::fs::read(data(name)).expect("read"),
-            ReadOptions::new(),
-        ))
-        .expect("open async");
+        let sync = File::open(data(name)).expect("open");
+        let file = block_on(File::open_async(std::fs::read(data(name)).expect("read")))
+            .expect("open async");
         assert_eq!(
             format!("{:?}", file.header()),
             format!("{:?}", sync.header()),
@@ -807,7 +807,7 @@ fn async_handles_are_send() {
     is::<rhizoid_io::AsyncTree>();
     is::<rhizoid_io::AsyncRNTuple>();
     let bytes = std::fs::read(data("uproot_trees.root")).expect("read");
-    let open = File::open_async(bytes, ReadOptions::new());
+    let open = File::open_async(bytes);
     send(&open);
     let file = block_on(open).expect("open");
     let get = file.tree("events");
@@ -841,9 +841,9 @@ fn rows_match_the_sync_ones() {
         absent: Option<String>,
     }
     let bytes = std::fs::read(data("uproot_trees.root")).expect("read");
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let sync = File::from_source(bytes.clone()).expect("open");
     let sync = sync.tree("events").expect("tree");
-    let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(bytes)).expect("open");
     let tree = block_on(file.tree("events")).expect("tree");
     let mut stream = tree.rows::<Event>().expect("rows");
     let mut seen = 0;
@@ -875,9 +875,9 @@ fn rows_match_the_sync_ones() {
     assert_eq!(wrong.kind(), rhizoid_io::ErrorKind::TypeMismatch);
 
     let bytes = std::fs::read(data("root_ntuple_types.root")).expect("read");
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let sync = File::from_source(bytes.clone()).expect("open");
     let sync = sync.rntuple("nt").expect("rntuple");
-    let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(bytes)).expect("open");
     let nt = block_on(file.rntuple("nt")).expect("rntuple");
     let names = ["point.n", "vp._0.n", "vs"];
     let mut stream = nt.rows_of::<Row>(names).expect("rows");
@@ -919,9 +919,9 @@ mod broken {
             bytes.truncate(bytes.len().saturating_sub(cut));
             let name = format!("broken file, cut {cut}, flips {flips:x?}");
             let (r#async, sync) = on_small_stack(name, move || {
-                let sync = File::from_source(bytes.clone(), small_stack::options())
+                let sync = small_stack::options().open_source(bytes.clone())
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
-                let r#async = block_on(File::open_async(bytes, small_stack::options()))
+                let r#async = block_on(small_stack::options().open_async(bytes))
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
                 (summary(r#async), summary(sync))
             });
@@ -994,30 +994,27 @@ mod http {
         let server = server(&paths);
         let rt = runtime();
         for path in &paths {
-            let expected = fingerprint(&File::open(path, ReadOptions::new()).expect("sync"));
+            let expected = fingerprint(&File::open(path).expect("sync"));
             let url = server.url(&path.file_name().expect("name").to_string_lossy());
             let name = path.display();
             rt.block_on(async {
-                let file = File::open_async(source(&url, fast()).await, ReadOptions::new())
+                let file = File::open_async(source(&url, fast()).await)
                     .await
                     .expect("open");
                 assert_eq!(fingerprint_async(&file).await, expected, "{name}");
-                let file = File::open_async(
-                    Coalesce::new(
-                        AsyncHttpSource::new(
-                            url.clone(),
-                            AsyncHttpSource::client_builder()
-                                .expect("client")
-                                .build()
-                                .expect("client"),
-                            HttpOptions::new(),
-                        )
-                        .await
-                        .expect("open"),
-                        CoalesceOptions::new(),
-                    ),
-                    ReadOptions::new(),
-                )
+                let file = File::open_async(Coalesce::new(
+                    AsyncHttpSource::new(
+                        url.clone(),
+                        AsyncHttpSource::client_builder()
+                            .expect("client")
+                            .build()
+                            .expect("client"),
+                        HttpOptions::new(),
+                    )
+                    .await
+                    .expect("open"),
+                    CoalesceOptions::new(),
+                ))
                 .await
                 .expect("open");
                 assert_eq!(
@@ -1029,11 +1026,11 @@ mod http {
         }
         let b = &server.behaviour;
         for path in &paths[..FIXTURES.len()] {
-            let expected = fingerprint(&File::open(path, ReadOptions::new()).expect("sync"));
+            let expected = fingerprint(&File::open(path).expect("sync"));
             let url = server.url(&path.file_name().expect("name").to_string_lossy());
             rt.block_on(async {
                 b.multipart.store(false, Ordering::Relaxed);
-                let file = File::open_async(source(&url, fast()).await, ReadOptions::new())
+                let file = File::open_async(source(&url, fast()).await)
                     .await
                     .expect("open");
                 assert_eq!(fingerprint_async(&file).await, expected, "single ranges");
@@ -1041,10 +1038,9 @@ mod http {
                 for status in [501, 416, 400] {
                     b.refuse_multi_range.store(status, Ordering::Relaxed);
                     b.multi_range_refused.store(0, Ordering::Relaxed);
-                    let file =
-                        File::open_async(source(&url, fast().retries(0)).await, ReadOptions::new())
-                            .await
-                            .expect("open");
+                    let file = File::open_async(source(&url, fast().retries(0)).await)
+                        .await
+                        .expect("open");
                     assert_eq!(
                         fingerprint_async(&file).await,
                         expected,
@@ -1057,7 +1053,7 @@ mod http {
                     b.refuse_multi_range.store(0, Ordering::Relaxed);
                 }
                 b.no_head.store(true, Ordering::Relaxed);
-                let file = File::open_async(source(&url, fast()).await, ReadOptions::new())
+                let file = File::open_async(source(&url, fast()).await)
                     .await
                     .expect("open");
                 assert_eq!(fingerprint_async(&file).await, expected, "HEAD refused");
@@ -1102,7 +1098,7 @@ mod http {
         runtime().block_on(async {
             // Two 503s, then success.
             b.fail_next.store(2, Ordering::Relaxed);
-            let file = File::open_async(source(&url, fast()).await, ReadOptions::new())
+            let file = File::open_async(source(&url, fast()).await)
                 .await
                 .expect("retried");
             assert!(file.keys().count() > 0);
@@ -1165,9 +1161,7 @@ mod http {
             let fetched = inner.stats_handle();
             let outer = Counted::new(Coalesce::new(inner, CoalesceOptions::new()));
             let needed = outer.stats_handle();
-            let file = File::open_async(outer, ReadOptions::new())
-                .await
-                .expect("open");
+            let file = File::open_async(outer).await.expect("open");
             let tree = file.tree("events").await.expect("tree");
             for name in ["f32", "jet_pt", "u64", "xyz"] {
                 tree.read(name, ..).await.expect("read");
@@ -1193,13 +1187,13 @@ mod http {
 #[test]
 fn async_errors_name_what_holds_the_column() {
     let bytes = std::fs::read(data("root_unread_elsewhere.root")).expect("read");
-    let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(bytes)).expect("open");
     let tree = block_on(file.tree("elsewhere")).expect("tree");
     let e = tree.column::<String>("y").map(drop).expect_err("numbers");
     assert!(e.to_string().contains("in key `elsewhere`"), "{e}");
 
     let bytes = std::fs::read(data("root_ntuple_types.root")).expect("read");
-    let file = block_on(File::open_async(bytes, ReadOptions::new())).expect("open");
+    let file = block_on(File::open_async(bytes)).expect("open");
     let nt = block_on(file.rntuple("nt")).expect("rntuple");
     let e = nt
         .column::<String>("var._0")
@@ -1214,7 +1208,7 @@ fn async_errors_name_what_holds_the_column() {
 #[test]
 fn undescribed_objects_are_kept_async() {
     let path = std::env::temp_dir().join(format!("rhizoid-async-kept-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("s", &rhizoid_io::objects::StringObject::new("kept"))
         .expect("write");
     f.finish().expect("write");
@@ -1225,8 +1219,8 @@ fn undescribed_objects_are_kept_async() {
         }
     }
     std::fs::remove_file(&path).ok();
-    let sync = File::from_source(bytes.clone(), ReadOptions::new()).expect("sync");
-    let file = block_on(File::open_local_async(Inline(bytes), ReadOptions::new())).expect("async");
+    let sync = File::from_source(bytes.clone()).expect("sync");
+    let file = block_on(File::open_local_async(Inline(bytes))).expect("async");
     let kept = block_on(file.get::<Value>("s")).expect("kept");
     assert!(matches!(&kept, Value::Opaque { class, .. } if class == "XObjString"));
     assert_eq!(kept, sync.get::<Value>("s").expect("kept"));

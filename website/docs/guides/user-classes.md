@@ -15,7 +15,7 @@ an older version beside a newer one may then be misread:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root};
 
 /// class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) };
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -56,10 +56,10 @@ let run = Run {
     hit: Hit { object: Object::default(), id: 42, e: [1.0, 2.0, 3.0] },
 };
 
-let f = FileWriter::create("run.root", WriteOptions::new())?;
+let f = FileWriter::create("run.root")?;
 f.put("run", &run)?;
 f.finish()?;
-let back: Run = File::open("run.root", ReadOptions::new())?.get("run")?;
+let back: Run = File::open("run.root")?.get("run")?;
 assert_eq!(back.hit, run.hit);
 assert_eq!(back.pt, run.pt);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -111,7 +111,7 @@ a file that has the old ones, is refused.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 #[derive(Root, Debug, PartialEq)]
 #[root(class = "Hit")]
@@ -126,20 +126,20 @@ struct Forgot { id: i32, e: f32 }
 #[root(class = "Hit", version = 2)]
 struct HitV2 { id: i32, e: f32 }
 
-let f = FileWriter::create("hits.root", WriteOptions::new())?;
+let f = FileWriter::create("hits.root")?;
 f.put("old", &Hit { id: 1 })?;
 f.finish()?;
 
-let f = FileWriter::update("hits.root", UpdateOptions::new())?;
+let f = FileWriter::update("hits.root")?;
 let e = f.put("new", &Forgot { id: 2, e: 0.5 }).unwrap_err();
 f.abort()?;
 assert_eq!(e.kind(), ErrorKind::Unsupported);
 println!("{e}");      // … has two layouts, with no such member in one and `e: float` in the other …
 
-let f = FileWriter::update("hits.root", UpdateOptions::new())?;
+let f = FileWriter::update("hits.root")?;
 f.put("new", &HitV2 { id: 2, e: 0.5 })?;
 f.finish()?;
-let file = File::open("hits.root", ReadOptions::new())?;
+let file = File::open("hits.root")?;
 assert_eq!(file.get::<Hit>("old")?, Hit { id: 1 });
 assert_eq!(file.get::<HitV2>("new")?, HitV2 { id: 2, e: 0.5 });
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -184,7 +184,7 @@ A struct reads *any* version of its class. Members are matched by name:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root};
 
 #[derive(Root)]
 #[root(class = "Config", version = 1)]
@@ -199,11 +199,11 @@ struct Config {
     comment: String,          // new
 }
 
-let f = FileWriter::create("old.root", WriteOptions::new())?;
+let f = FileWriter::create("old.root")?;
 f.put("config", &ConfigV1 { threshold: 12.5, channels: 64, obsolete: true })?;
 f.finish()?;
 
-let new: Config = File::open("old.root", ReadOptions::new())?.get("config")?;
+let new: Config = File::open("old.root")?.get("config")?;
 assert_eq!((new.cut, new.channels, new.comment.as_str()), (12.5, 64, ""));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -253,7 +253,7 @@ and read back whole:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Object;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -271,14 +271,14 @@ struct Event {
 }
 
 let hit = |id| Hit { object: Object::default(), id, e: [0.5, 1.0, 1.5] };
-let f = FileWriter::create("hits.root", WriteOptions::new())?;
+let f = FileWriter::create("hits.root")?;
 let mut t = f.tree::<Event>("events", TreeOptions::new())?;
 t.fill(&Event { run: 1, hits: vec![hit(1), hit(2)] })?;
 t.fill(&Event { run: 1, hits: vec![] })?;
 t.finish()?;
 f.finish()?;
 
-let tree = File::open("hits.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("hits.root")?.tree("events")?;
 
 // Whole objects.
 let first = tree.rows::<Event>()?.next().expect("an entry")?;
@@ -302,7 +302,7 @@ objects is a collection of records:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -322,13 +322,13 @@ struct Event {
 
 let hit = |id| Hit { id, e: [0.5, 1.0, 1.5], layer: "inner".into() };
 let event = Event { run: 1, best: hit(7), hits: vec![hit(1), hit(2)] };
-let f = FileWriter::create("hits.root", WriteOptions::new())?;
+let f = FileWriter::create("hits.root")?;
 let mut nt = f.rntuple::<Event>("events", RNTupleOptions::new())?;
 nt.fill(&event)?;
 nt.finish()?;
 f.finish()?;
 
-let nt = File::open("hits.root", ReadOptions::new())?.rntuple("events")?;
+let nt = File::open("hits.root")?.rntuple("events")?;
 assert_eq!(nt.rows::<Event>()?.next().expect("an entry")?, event);
 
 // One member, without reading the others.
@@ -361,7 +361,7 @@ alternatives, in order, and each holds one value, of any type a field may have.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, Value, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, Root, Value};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -388,13 +388,13 @@ let events = [
     Event { run: 1, seed: Seed::Hit(Hit { id: 7 }) },
     Event { run: 2, seed: Seed::Label("none".into()) },
 ];
-let f = FileWriter::create("seeds.root", WriteOptions::new())?;
+let f = FileWriter::create("seeds.root")?;
 let mut nt = f.rntuple::<Event>("events", RNTupleOptions::new())?;
 nt.extend(&events)?;
 nt.finish()?;
 f.finish()?;
 
-let nt = File::open("seeds.root", ReadOptions::new())?.rntuple("events")?;
+let nt = File::open("seeds.root")?.rntuple("events")?;
 let back = nt.rows::<Event>()?.collect::<rhizoid_io::Result<Vec<_>>>()?;
 assert_eq!(back, events);
 

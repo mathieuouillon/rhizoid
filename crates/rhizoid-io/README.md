@@ -19,7 +19,7 @@ hold what the file stores.
 
 ```rust
 use rhizoid_io::objects::{Axis, Hist1};
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("hists.root");
@@ -28,11 +28,11 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 let h = Hist1::<f64>::new("pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
     .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?
     .with_entries(15.0);
-let f = FileWriter::create(&path, WriteOptions::new())?;
+let f = FileWriter::create(&path)?;
 f.put("pt", &h)?;
 f.finish()?;
 
-let file = File::open(&path, ReadOptions::new())?;
+let file = File::open(&path)?;
 let back: Hist1<f64> = file.get("pt")?;
 assert_eq!(back.values(), [4.0, 9.0, 2.0]);
 // Any object, through its class description.
@@ -52,7 +52,7 @@ Typed rows write and read trees and `RNTuple`s; columns read typed or
 untyped, over any entry selection.
 
 ```rust
-use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, Root, TreeOptions};
 # let dir = std::env::temp_dir().join(format!("rhizoid-readme-rows-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # let path = dir.join("events.root");
@@ -64,7 +64,7 @@ struct Event {
     muon_pt: Vec<f32>,
 }
 
-let f = FileWriter::create(&path, WriteOptions::new())?;
+let f = FileWriter::create(&path)?;
 let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
 tree.fill(&Event { run: 1, muon_pt: vec![41.5, 20.25] })?;
 tree.fill(&Event { run: 2, muon_pt: vec![] })?;
@@ -74,7 +74,7 @@ ntuple.fill(&Event { run: 3, muon_pt: vec![7.0] })?;
 ntuple.finish()?;
 f.finish()?;
 
-let file = File::open(&path, ReadOptions::new())?;
+let file = File::open(&path)?;
 let tree = file.tree("Events")?;
 let runs: Vec<i32> = tree.column::<i32>("run")?.read(..)?;
 assert_eq!(runs, [1, 2]);

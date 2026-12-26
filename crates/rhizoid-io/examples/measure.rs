@@ -243,7 +243,7 @@ impl Reader {
     /// Opens the file again: its diagnostics start from none, so that the
     /// misreads of what follows are all seen.
     fn reopen(&mut self) -> Option<File> {
-        let file = File::open(&self.path, options()).ok()?;
+        let file = options().open(&self.path).ok()?;
         self.file = Some(file.clone());
         self.seen = 0;
         Some(file)
@@ -610,7 +610,7 @@ fn child(path: &str, skip: usize) {
         skip,
     };
     let mut file = None;
-    c.item("file", "", || match File::open(path, options()) {
+    c.item("file", "", || match options().open(path) {
         Ok(f) => {
             file = Some(f);
             Outcome::Ok
@@ -1372,10 +1372,7 @@ mod tests {
     }
 
     fn tree_of(path: &Path) -> Tree {
-        File::open(path, ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("t")
+        File::open(path).expect("open").tree("t").expect("t")
     }
 
     /// The references of a tree with a table are followed, its friends'
@@ -1431,7 +1428,7 @@ mod tests {
             .position(|w| w == entry.as_slice())
             .expect("entry 0 of the table");
         bytes[at + 20..at + 24].copy_from_slice(&127_i32.to_be_bytes());
-        let tree = File::from_source(bytes, ReadOptions::new())
+        let tree = File::from_source(bytes)
             .expect("open")
             .tree("t")
             .expect("t");

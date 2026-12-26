@@ -104,7 +104,7 @@ Not with this crate: [histograms are data here](../guides/histograms.md). The
 
 ### How do I read a `TChain`?
 
-With a [chain](../guides/reading-trees.md#chains): `Chain::glob("run*.root", "Events", ReadOptions::new())`.
+With a [chain](../guides/reading-trees.md#chains): `Chain::glob("run*.root", "Events")`.
 
 ### How do I read many entries that are far apart?
 
