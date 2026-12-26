@@ -157,6 +157,11 @@ All notable changes, per release.
 
 ### Fixed
 
+- **The key of a list has the title ROOT gives it.** A `TList`, a `THashList`
+  or a `TObjArray` that is put has no title of its own: ROOT titles its key
+  with its class's (`Doubly linked list`), and rhizoid left it empty, so that a
+  list put back under its own name was 18 bytes nearer to its key's start than
+  ROOT had it.
 - **References in copied objects name the object they did.** `merge` and
   `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
   `TRefArray` or an object referred to as it was in its file, where another

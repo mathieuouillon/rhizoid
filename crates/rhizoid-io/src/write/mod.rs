@@ -577,6 +577,19 @@ fn open_or_make(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// The title ROOT gives the key of a list, which has none of its own: that of
+/// its class (`TObject::GetTitle`), the comment after its `ClassDef`. Of the
+/// lists that are written; the keys of other objects have their own title or
+/// none.
+fn title_of_class(class: &str) -> &'static str {
+    match class {
+        "TList" => "Doubly linked list",
+        "THashList" => "Doubly linked list with hashtable for lookup",
+        "TObjArray" => "An array of objects",
+        _ => "",
+    }
+}
+
 impl WritableFile {
     /// Whether objects nested deep are written on threads of rhizoid's
     /// own: the `deep_threads` of the write, the update, the merge.
@@ -1789,10 +1802,8 @@ impl WritableFile {
         }
         let cycle = cycle_after(newest)?;
         let class = object.class();
-        let title = object
-            .get("fTitle")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let title = object.get("fTitle").and_then(Value::as_str);
+        let title = title.unwrap_or_else(|| title_of_class(class));
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
         let key_len = u32::try_from(key_len)
             .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
