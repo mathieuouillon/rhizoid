@@ -136,8 +136,9 @@
 //! - `derive` (default): `#[derive(Root)]` (crate `rhizoid-derive`).
 //! - `rayon`: `read::ReaderBuilder::par_batches`, batches read in
 //!   parallel on the caller's rayon pool; and, on the pool a read or write
-//!   runs in, tree baskets and `RNTuple` pages decompressed and decoded in
-//!   parallel when read, and compressed in parallel when written.
+//!   runs in, the columns of a batch, tree baskets and `RNTuple` pages
+//!   decompressed and decoded in parallel when read, and compressed in
+//!   parallel when written.
 //! - `async`: async reading — `File::open_async`, `AsyncFile`,
 //!   `AsyncTree`, `AsyncRNTuple` and streams of batches, over any
 //!   `AsyncReadAt` (or `LocalAsyncReadAt`, for the browser).

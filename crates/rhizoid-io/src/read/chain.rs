@@ -680,9 +680,12 @@ impl<H: Part> ChainReaderBuilder<H> {
                     .map(|runs| (part.clone(), Arc::clone(&columns), runs, start)),
             );
         }
-        Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
-            super::fetch_batch(&part, &columns, runs).map(|b| b.starting(start))
-        }))
+        let left = super::threads_left(batches.len());
+        Ok(batches
+            .into_par_iter()
+            .map(move |(part, columns, runs, start)| {
+                super::fetch_beside(&part, &columns, runs, left).map(|b| b.starting(start))
+            }))
     }
 
     /// Typed rows, read in parallel on the current rayon pool, a batch at a
@@ -736,10 +739,11 @@ impl<H: Part> ChainReaderBuilder<H> {
                 )
             }));
         }
+        let left = super::threads_left(batches.len());
         Ok(batches
             .into_par_iter()
-            .flat_map_iter(|(part, columns, absent, runs)| {
-                super::rows_in(super::fetch_batch(&part, &columns, runs), &absent)
+            .flat_map_iter(move |(part, columns, absent, runs)| {
+                super::rows_in(super::fetch_beside(&part, &columns, runs, left), &absent)
             }))
     }
 }

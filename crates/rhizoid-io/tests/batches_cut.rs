@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use rhizoid_io::io::Counted;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleChain, ReadOptions, Root, WriteOptions};
 
 #[derive(Root, Clone)]
 struct Event {
@@ -162,7 +162,16 @@ fn pages_cut_by_batches_are_read_once() {
             n += batch.expect("batch").len();
         }
         assert_eq!(n, 1000);
-        stats().bytes - before
+        let alone = stats().bytes - before;
+        // Of a chain too, those of each part.
+        let chain = RNTupleChain::new([ntuple.clone(), ntuple]).expect("chain");
+        let before = stats().bytes;
+        for batch in chain.reader().batch_size(size).build().expect("reader") {
+            n += batch.expect("batch").len();
+        }
+        assert_eq!(n, 3000);
+        assert_eq!(stats().bytes - before, 2 * alone);
+        alone
     };
     let whole = read_with(BatchSize::Cluster);
     for size in [7, 64, 333] {
