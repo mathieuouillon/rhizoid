@@ -416,6 +416,21 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.remove("t").expect("remove");
     assert_eq!(f.finish_reported().expect("update"), None);
+    // Nor for an object alone, however long its key is: its space is free.
+    for len in [10, 5000, 30_000] {
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        for name in ["a", "b"] {
+            f.put(name, &Named::new(name, "x".repeat(len)))
+                .expect("put");
+        }
+        f.finish().expect("finish");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        f.remove("a").expect("remove");
+        assert_eq!(f.finish_reported().expect("update"), None, "{len}");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let free = file.check().expect("check").gap_bytes;
+        assert!(free > u64::try_from(len).expect("small"), "{len}: {free}");
+    }
     let says = |f: FileWriter, why: &str| {
         let kept = f.finish_reported().expect("update").expect("kept");
         assert_eq!(kept.kind(), DiagnosticKind::SpaceKept);

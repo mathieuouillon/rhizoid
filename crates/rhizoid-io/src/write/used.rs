@@ -360,8 +360,8 @@ fn if_read<T>(read: Result<T>) -> Result<Result<T>> {
 /// that is not of a basket, a blob or an anchor.
 fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
     let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
-    // As much of each as the longest of keys takes, but for one whose title
-    // is a text: that is left unused.
+    // As much of each as most keys take: more is read of one whose title is
+    // a text.
     let head = |c: &Candidate| {
         let len = c.place.last.get() - c.place.first.get();
         (c.place.first, u32::try_from(len.min(4095)).unwrap_or(0) + 1)
@@ -371,7 +371,13 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
         let reader = holding(&u.reader, batch, head)?;
         for c in batch {
             let (at, n) = head(c);
-            let bytes = reader.stored_record(at, n)?;
+            let mut bytes = reader.stored_record(at, n)?;
+            let key_len = key_len(&bytes);
+            if key_len > n {
+                let len = c.place.last.get().saturating_sub(at.get());
+                let len = u32::try_from(len).unwrap_or(u32::MAX).saturating_add(1);
+                bytes = reader.stored_record(at, key_len.min(len))?;
+            }
             let key = KeyHeader::decode(&mut RBuffer::new(&bytes, 0).at(at));
             let is_key = key.is_ok_and(|key| {
                 !matches!(
@@ -384,6 +390,13 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
         }
     }
     Ok(out)
+}
+
+/// The length a key says it has, after `Nbytes`, the version, `ObjLen` and
+/// the date; 0 if it is not there.
+fn key_len(key: &[u8]) -> u32 {
+    let len = key.get(14..16).and_then(|b| <[u8; 2]>::try_from(b).ok());
+    len.map_or(0, |b| u32::from(u16::from_be_bytes(b)))
 }
 
 /// What a key says of its record, but for names: keys on one record are read

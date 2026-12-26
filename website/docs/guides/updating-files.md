@@ -355,9 +355,7 @@ To know what is shared, finishing an update that removed a tree or an `RNTuple` 
 and decompresses every object left in the file, but not the baskets, nor the pages: in a
 file of many gigabytes of histograms, this takes a while. Any other update reads the
 directories only. When it cannot tell, the bytes
-stay in the file, unused ([`compact`](#compacting) gets them back), and
-`finish_reported`, in place of `finish`, says how many at most, and what could not be
-read:
+stay in the file, unused ([`compact`](#compacting) gets them back):
 
 - no basket and no page is freed if an object cannot be read, or may hold a tree and is
   of a class that is not decoded;
@@ -365,6 +363,9 @@ read:
 - a branch that keeps its baskets in another file gives only their places there, and that
   file may be this one: while the tree stays, what is at these places here is not freed.
   When it is removed, its baskets are left alone, in whichever file they are.
+
+In the first two cases, `finish_reported`, in place of `finish`, says how many bytes were
+kept at most, and what could not be read.
 
 A directory this update has written to cannot be removed by it. One
 that it removed is made again by a path into it; a `DirWriter` of it from before is
