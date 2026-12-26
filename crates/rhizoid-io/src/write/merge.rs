@@ -29,6 +29,7 @@ use crate::streamer::{Deep, DynObject, Scalars, Value, deeper};
 use crate::tree::stored::{
     StoredBasket, basket_tables, cluster_ranges, int, items, stored_baskets, stored_ranges, text,
 };
+use crate::url_hint::PathUse;
 
 /// What to do about an object, not a tree or an `RNTuple`, that several files
 /// have under one name.
@@ -209,7 +210,7 @@ pub fn merge<P: AsRef<Path>>(
         let mut merge: Option<Merge> = None;
         for path in &from {
             let in_file = |e: Error| e.with_context(Context::file(path));
-            let file = File::open(path, read.clone())?;
+            let file = File::open_local(path, PathUse::CopyFrom, read.clone())?;
             let merge = match &mut merge {
                 Some(merge) => merge,
                 None => merge.insert(Merge::new(

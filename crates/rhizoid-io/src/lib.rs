@@ -56,9 +56,11 @@
 //!
 //! # Usage
 //!
+//! Not on crates.io yet: depend on the tag of a release.
+//!
 //! ```toml
 //! [dependencies]
-//! rhizoid-io = "2.0"
+//! rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 //! ```
 //!
 //! # Examples
@@ -206,6 +208,7 @@ pub mod read;
 mod references;
 pub mod streamer;
 pub mod tree;
+mod url_hint;
 mod write;
 
 #[cfg(feature = "_fuzz")]

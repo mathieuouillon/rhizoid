@@ -184,13 +184,23 @@ Nothing is on crates.io yet, and release-plz needs a published version to
 compare with, so for now it runs only by hand and releases are tagged by
 hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
 `CITATION.cff`, `SECURITY.md` and the READMEs, and the tag in the `git`
-install lines of `README.md` and the website (`installation.md`, `wasm.md`,
-`command-line.md`), commit, then an annotated `git tag -a vX.Y.Z`.
+install lines of `README.md`, of the website (`installation.md`, `wasm.md`,
+`command-line.md`) and of the crates (`README.md` of `rhizoid-io` and
+`rhizoid-cli`, `src/lib.rs` of `rhizoid-io` and `rhizoid-source`), commit,
+then an annotated `git tag -a vX.Y.Z`. This lists the install lines:
+
+```text
+git grep -nE 'tag = "v|--tag v' -- '*.md' '*.rs'
+```
 
 The first publication, which cannot be taken back (a version of a crate can be
 yanked, not replaced):
 
-1. Release as above, from a clean checkout of the tag.
+1. Release as above, from a clean checkout of the tag. In its commit, the
+   install lines of the crates' own pages (the four files above) already say
+   `rhizoid-io = "X.Y"`, `rhizoid-source = "X.Y"` and
+   `cargo install rhizoid-cli`, without "not on crates.io yet": they are
+   published with the crates.
 2. `cargo publish --workspace --dry-run` packages and builds every crate as it
    will be published. CI runs the same.
 3. `cargo login`, then `cargo publish --workspace`: cargo publishes the crates

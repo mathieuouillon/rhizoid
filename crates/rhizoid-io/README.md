@@ -5,9 +5,11 @@ ROOT installed: objects and histograms, `TTree`s and `RNTuple`s, local or
 remote, synchronous or async. Decoding is driven by the class descriptions
 stored in each file, so classes the crate has never seen still read.
 
+rhizoid is not on crates.io yet. Depend on the tag of a release:
+
 ```toml
 [dependencies]
-rhizoid-io = "2.0"
+rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 ```
 
 ## Histograms and other objects

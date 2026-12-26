@@ -23,9 +23,9 @@ fn main() -> rhizoid_io::Result<()> {
     let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;
     println!("{} events, the first with MET {:?}", met.len(), met.first());
 
-    // One slice of muons per event, for the first thousand.
-    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
-    for pts in &muons {
+    // One slice of muons per event; the first ten are printed.
+    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(..)?;
+    for pts in muons.iter().take(10) {
         println!("{pts:?}");
     }
     Ok(())

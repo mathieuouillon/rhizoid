@@ -37,6 +37,7 @@ use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::walk::{Step, walk};
 use crate::file::{ReadOptions, Strictness};
 use crate::streamer::{self, Deep, StreamerInfo};
+use crate::url_hint::{PathUse, hint_url};
 
 /// The size of a sector written atomically: each commit write must lie
 /// inside one.
@@ -389,7 +390,7 @@ pub(super) fn open_xrootd(
 pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> {
     // The original is locked for the whole session, whichever file is
     // written.
-    let original = lock(path).map_err(|e| not_a_url(path, e))?;
+    let original = lock(path).map_err(|e| hint_url(path, PathUse::Update, e))?;
     let in_file = |e: Error| e.with_context(Context::file(path));
     if options.copy_on_write {
         let name = path
@@ -434,19 +435,6 @@ pub(super) fn open(path: &Path, options: UpdateOptions) -> Result<WritableFile> 
         u.lock = Some(original);
     }
     Ok(file)
-}
-
-/// The error of a path that cannot be opened, which says what to do when
-/// it is a URL.
-fn not_a_url(path: &Path, e: Error) -> Error {
-    if path.to_str().is_some_and(|p| p.contains("://")) {
-        return e.hinting(
-            "a URL is not a path: a file on an XRootD server (`root://`) is updated with \
-             `FileWriter::update_xrootd`; one on an HTTP server cannot be, as HTTP has no standard way \
-             to write part of a file (copy it here, update it, and send it back)",
-        );
-    }
-    e
 }
 
 fn strict() -> ReadOptions {
