@@ -11,8 +11,8 @@ use rhizoid_io::{Compression, File, FileWriter, ReadLimits, ReadOptions, WriteOp
 
 const MIB: u64 = 1 << 20;
 /// The entries of a basket, and of a cluster.
-const ENTRIES: u64 = 8;
-/// The values of an entry: a basket is 4 MiB.
+const ENTRIES: u64 = 16;
+/// The values of an entry: a basket is 8 MiB.
 const VALUES: usize = 1 << 16;
 
 /// A field of `/proc/self/status`, in bytes.
@@ -23,7 +23,8 @@ fn status(field: &str) -> u64 {
     kib.expect("the field").parse::<u64>().expect("a number") << 10
 }
 
-/// The most memory `f` takes, beside what is taken when it begins.
+/// The most memory `f` takes, beside what is taken when it begins: what was
+/// freed before, but is still the process's, hides as much of it.
 fn peak(f: impl FnOnce()) -> u64 {
     std::fs::write("/proc/self/clear_refs", "5").expect("the peak forgotten");
     let before = status("VmRSS:");
@@ -40,13 +41,14 @@ fn write(path: &Path) {
     let options = TreeOptions::new()
         .column_names(["a", "b", "c", "d", "e", "g", "h", "i"])
         .cluster_entries(ENTRIES)
-        .basket_bytes(5 << 20);
+        .basket_bytes(9 << 20);
     // Mostly zeros: small in the file, but not too small to share.
     let one: Vec<f64> = (0..VALUES)
         .map(|k| f64::from(u32::from(k % 64 == 0)) * f64::from(u32::try_from(k).expect("small")))
         .collect();
     let mut t = f.tree::<Row>("t", options).expect("tree");
-    t.extend((0..3 * ENTRIES).map(|_| {
+    // Three clusters, the last of one entry.
+    t.extend((0..=2 * ENTRIES).map(|_| {
         let x = || one.clone();
         (x(), x(), x(), x(), x(), x(), x(), x())
     }))
@@ -79,17 +81,15 @@ fn batches_hold_what_the_limits_say() {
             }
         });
     };
-    // What the first read sets up once is not counted.
-    read(1, 1 << 30, 1);
-    // A batch is 4 MiB of values, an unpacked basket 4 MiB.
+    // A batch is 4 MiB of values, an unpacked basket 8 MiB.
     let one = peak(|| read(1, 1 << 30, 1));
-    assert!(one < 16 * MIB, "{one}: baskets were kept for no batch");
+    assert!(one < 32 * MIB, "{one}: baskets were kept for no batch");
     // Columns read together keep to the limit of one.
-    let together = peak(|| read(8, 5 * MIB, 1));
-    assert!(together < 20 * MIB, "{together}: the limit is 5 MiB");
-    // Baskets kept from the batch before are 32 MiB, and those for the next
+    let together = peak(|| read(8, 9 * MIB, 1));
+    assert!(together < 32 * MIB, "{together}: the limit is 9 MiB");
+    // Baskets kept from the batch before are 64 MiB, and those for the next
     // as many: together within the limit.
-    let kept = peak(|| read(1, 36 * MIB, 3));
-    assert!(kept < 52 * MIB, "{kept}: the limit is 36 MiB");
+    let kept = peak(|| read(1, 68 * MIB, 3));
+    assert!(kept < 92 * MIB, "{kept}: the limit is 68 MiB");
     std::fs::remove_file(&path).ok();
 }
