@@ -65,6 +65,30 @@ All notable changes, per release.
   **Do not take the compiler's advice to remove the argument where it sets
   something**: a file would be read with the default limits. Start from the
   options instead.
+- **The columns of a batch are read in parallel** with the `rayon` feature:
+  by `reader().build()`, `rows`, `read_columns` and the async streams, of
+  trees, `RNTuple`s and chains. Only the baskets of one branch were
+  unpacked together, which is of no use in files that have one for each
+  branch and cluster, as CMS's. On 8 threads of a Ryzen 7 9700X, 200
+  branches of 32,000 events of a CMS file take 0.19 s instead of 0.69 s,
+  26 of 1.2 million of an LHCb file 84 ms instead of 350 ms, and all 863 of
+  an ATLAS file 2.6 s instead of 4.8 s, with a peak of 590 MB of memory
+  instead of 230 MB. Values and errors are the same. Each thread holds the
+  stored bytes and an unpacked basket of its column, the baskets no more
+  than `ReadLimits::max_object_bytes` together. `par_batches` does so when
+  there are fewer batches than threads.
+- **Small batches of a tree read each basket once.** A reader of a tree
+  (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
+  the basket of each branch that a batch ends inside of for the next one,
+  as that of an `RNTuple` keeps its pages. It unpacked it again, and
+  fetched it again, for each batch that held part of it. 200 branches of
+  32,000 events of a CMS file, in batches of 1,000, take 1.0 s instead of
+  3.1 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
+  The cost is the memory of one unpacked basket for each branch read, and
+  two while a batch goes from one to the next, of no more than
+  `ReadLimits::max_object_bytes` together, until the last batch.
+  `par_batches` and `par_rows` keep none. The async streams of an `RNTuple`,
+  and the readers of a chain of them, now keep their pages too.
 - **A column of lists is a `Vec<T>`**, as in a row:
   `tree.column::<Vec<f32>>("Muon_pt")` in place of `Jagged<f32>`, which is
   gone. It still gives a `JaggedVec<f32>`. Listings, errors and the command
@@ -97,10 +121,9 @@ All notable changes, per release.
   is decoded. An `RNTuple`'s cluster read in part takes one more request
   for each level of collections. Files on a local disk are read as before.
 - The HTTP sources ask for at most 8 MiB at a time, in one request or in
-  several single ranges, so that a long read is not cut by the timeout of
-  one request (30 s by default) on a link of 280 kB/s or more. `Coalesce`
-  merges up to that size, and object stores make a request for each 8 MiB
-  of a range.
+  several single ranges, so that a long read that fails is made again in
+  part. `Coalesce` merges up to that size, and object stores make a request
+  for each 8 MiB of a range.
 - `ReadStats::requests` counts such a batch as the one request it is, sync
   and async: it counted one for each branch.
 - `read_columns` of a chain opens each file once, not once for each column.
@@ -134,6 +157,86 @@ All notable changes, per release.
 
 ### Fixed
 
+- **References in copied objects name the object they did.** `merge` and
+  `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
+  `TRefArray` or an object referred to as it was in its file, where another
+  file's process may have it in the new one: of two files with an object and a
+  reference each, both references gave one object. The number is now
+  rewritten, and the process brought, once, if the file has it not, as `hadd`
+  does. An object not all decoded is refused (`Unsupported`) if its file's
+  processes have other numbers there, and so is a tree that holds one in its
+  user info. A reference to an object of a process that its file has not still
+  names nothing. A reference to a merged tree, or to what its user info holds,
+  still names it if it is of the first file, whose tree is the one kept. A
+  tree with references is copied by `copy_from` with its processes, or refused
+  where they have other numbers, as ROOT takes those in a basket as they are;
+  and `merge` gives the processes of the first tree the first numbers,
+  whatever comes before it. `copy_from` copies a `ProcessID` key under the
+  next free number, or not at all if the file has that process.
+- **`compact`, `copy_from` and `merge` copy the baskets of a tree in a list**,
+  or in another object, and `compact` and `copy_from` those of a tree in
+  another tree's user info. The copy named the places the baskets had in the
+  old file, where the new one has something else, and nothing said so. Refused
+  (`Unsupported`): merging a tree with another in its user info, a tree in a
+  list with baskets in another file, and an object with a part that is not
+  decoded and refers to a class of branches. Objects are now unpacked to be
+  looked into; baskets and pages are still not. One past
+  `ReadLimits::max_object_bytes` is then refused; the command line has
+  `--max-object-bytes` to allow it. A list copied within the file it is in no
+  longer shares its tree's baskets with it.
+- `compact`, `copy_from` and `merge` refuse a tree whose branches keep baskets
+  with references in another file (`TBranch::SetFile`), if that file has
+  processes (`TProcessID`s) that the tree's has not: the references were lost,
+  or named other objects. So is a tree with a branch of `TRef`s or
+  `TRefArray`s whose process no file has any more, where there are others:
+  `copy_from` and `merge` left it naming their objects. A tree with
+  collections of them, which may be empty, is copied. Only a tree with a table
+  of references was refused, and that even if both files had the same
+  processes.
+- `merge` refuses a tree with an object that is not decoded in its user info,
+  if that object names a class or another object by its place in the tree's
+  key and the place changes: of two pointers to objects of one class, ROOT
+  read the second as null. `compact` and `copy_from` do so for a tree they
+  write again, one with baskets in another file. A pointer to a branch, a leaf
+  or the user info list of the tree is not noticed.
+- A list with an object that is not decoded, and after it one whose class was
+  first named inside that object, is read: it was an error (`reference to
+  unknown class tag`).
+- `merge` refuses a branch that is signed in one file and unsigned in
+  another (`x/I` and `x/i`), as it does other branches that differ: it
+  joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still
+  joins them.
+- An update of a file with free space that has no marker (some of ATLAS's
+  files, and those of uproot) dropped that space, and all the free space
+  after it, from the file's list, and `File::check` could then refuse the
+  file. It stays in the list now, for ROOT to use; rhizoid still writes
+  nothing there, as it cannot check that it is free.
+  Space that still holds a whole old record is dropped as before.
+- An update of a file whose free list names the same space twice wrote two
+  objects there, one over the other, and `File::check` saw nothing. Such a
+  list is damaged, and is dropped.
+- **A file replaced on an HTTP server that ignores `If-Match` is an
+  error**, where the new file's bytes were read as the old one's. The HTTP
+  and object-store sources compare the `ETag` of every answer, or its date
+  where there is none, with the one seen at open, and the HTTP ones the
+  length of the file in an answer of several ranges as in one of a single
+  range. An `ETag` that differs with the same date is that of a mirror, and
+  is read; an answer that differs is asked for again before it is an error.
+  A server that refuses the condition (412) is an error at once, as before,
+  a mirror that knows only its own `ETag` too. A date of less than a minute
+  at open is not compared, as some servers give the present one in every
+  answer.
+- **A slow link no longer fails an HTTP read that goes on.** The timeout
+  (`HttpPoolOptions::timeout`, and that of `AsyncHttpSource::client_builder`),
+  30 s by default, was for a whole answer, and is for silence now. An
+  answer longer than what was asked for is no longer kept whole in memory.
+- Three faults of remote reads. An answer of several ranges over HTTP whose
+  `Content-Range` holds a number too large is an error, where it panicked.
+  `HttpSource` and `AsyncHttpSource` open a file whose server refuses `HEAD`
+  in any way, not only with 405 or 501, by asking for its first byte: a link
+  signed for `GET` may answer 403 to `HEAD`. `ObjectStoreSource` and
+  `AsyncObjectStoreSource` read an object whose `ETag` is weak: they sent it
+  in `If-Match`, which never matches a weak one, and now send the date.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come
@@ -376,6 +479,24 @@ All notable changes, per release.
   rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
   65 deep read through one source and refused through the next. The `crash`
   job also runs an update whose copy is interrupted (`strace`).
+- An update stores the description of a class in a layout the file does not
+  have yet, when it has two others at the same version (a class without a
+  `ClassDef`, whose objects say their layout by its checksum). Descriptions
+  were compared by name and version alone: an object of a third layout was
+  written without its description, and could not be read.
+- A tree that an update extends (`IfExists::Extend`) keeps its title, weight,
+  aliases, friends, user information, table of references and settings, such
+  as its colours. They were lost without a word: the title was empty and the
+  weight 1. `TreeOptions::title` gives it another title. The entries of a
+  cluster (`fAutoFlush`) and the compression of its branches become those of
+  the new entries. Given no entries, the tree is left as it is. Its index
+  (`TTree::BuildIndex`) is still dropped, which the documentation now says:
+  it does not have the new entries. The table of references has a row for each
+  new entry, which names no branch.
+  A tree that holds an object rhizoid does not write (a `TMap`, a
+  `TClonesArray` or a `TRefArray` in its user information) cannot be
+  extended: it is refused at once, before any row is taken, as it now is too
+  when it is given branches (`IfExists::AddBranches`).
 
 ## 2.0.0 — 2026-12-11
 

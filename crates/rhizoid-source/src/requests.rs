@@ -1,14 +1,16 @@
-//! How the sources that make a request for each read bound its size: for
+//! How the sources that make a request for each read bound its size, and
+//! tell whether its answer is of the version of the file they opened: for
 //! rhizoid's own crates, and no part of the API.
 
 use std::io;
 use std::ops::Range;
+use std::time::Duration;
 
 use bytes::Bytes;
 
 /// The most bytes one request asks for, and that a source over HTTP asks for
-/// at a time: a request has a timeout, its answer included, and requests made
-/// together share the link.
+/// at a time: what is retried when one fails, and what an object store's
+/// timeout, which is for a whole answer, must be enough for.
 pub const MAX_REQUEST: u64 = 8 << 20;
 
 /// Ranges of a file, cut in pieces of at most [`MAX_REQUEST`] bytes.
@@ -90,9 +92,102 @@ pub fn together(pieces: &[Range<u64>], most: usize) -> (&[Range<u64>], &[Range<u
     pieces.split_at(n)
 }
 
+/// What a server says of the version of a file: its `ETag` and its date, as
+/// text, either of which may be missing.
+#[derive(Clone, Debug, Default)]
+pub struct Version {
+    /// The `ETag`, as given.
+    pub e_tag: Option<String>,
+    /// The date of the last change.
+    pub date: Option<String>,
+}
+
+/// How old the date of a file must be to tell a version by (RFC 7232, 2.2.2,
+/// had the same minute).
+const SETTLED: Duration = Duration::from_secs(60);
+
+impl Version {
+    /// This version, as seen at open in an answer made `age` after its date,
+    /// if that is known. A date of less than a minute is left out, as is one
+    /// of unknown age: the server may give the present one in every answer,
+    /// and another would then not say that the file changed.
+    #[must_use]
+    pub fn at_open(mut self, age: Option<Duration>) -> Self {
+        if age.is_none_or(|age| age < SETTLED) {
+            self.date = None;
+        }
+        self
+    }
+
+    /// Why an answer that says `now` is of another version than this one, or
+    /// `None` if it may be of the same.
+    ///
+    /// Two `ETag`s are compared as weak ones (RFC 9110, 8.8.3.2): the bytes
+    /// may be those seen at open although a proxy made the `ETag` weak. When
+    /// they differ, the same date says that the file is the same, served by
+    /// mirrors that make an `ETag` each. Without two `ETag`s, the dates are
+    /// compared; without two dates, there is nothing to tell by.
+    #[must_use]
+    pub fn differs(&self, now: &Self) -> Option<String> {
+        let opaque = |tag: &str| tag.strip_prefix("W/").unwrap_or(tag).to_owned();
+        let dates = self.date.as_ref().zip(now.date.as_ref());
+        match (self.e_tag.as_ref().zip(now.e_tag.as_ref()), dates) {
+            (Some((was, is)), _) if opaque(was) == opaque(is) => None,
+            (_, Some((was, is))) if was == is => None,
+            (Some((was, is)), _) => Some(format!("its ETag is {is}, it was {was}")),
+            (None, Some((was, is))) => Some(format!("its date is {is}, it was {was}")),
+            (None, None) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reason names what differs, as the server gave it.
+    #[test]
+    fn a_version_that_differs_says_how() {
+        let version = |e_tag: &str, date: &str| {
+            let given = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+            Version {
+                e_tag: given(e_tag),
+                date: given(date),
+            }
+        };
+        let differs = |was: Version, is: Version| was.differs(&is);
+        assert_eq!(
+            differs(version("\"a\"", "1"), version("W/\"b\"", "2")).as_deref(),
+            Some("its ETag is W/\"b\", it was \"a\"")
+        );
+        assert_eq!(
+            differs(version("\"a\"", "1"), version("", "2")).as_deref(),
+            Some("its date is 2, it was 1")
+        );
+        assert_eq!(differs(version("\"a\"", "1"), version("\"b\"", "1")), None);
+        assert_eq!(
+            differs(version("W/\"a\"", "1"), version("\"a\"", "2")),
+            None
+        );
+        assert_eq!(differs(version("\"a\"", ""), version("", "2")), None);
+    }
+
+    /// Only a date a minute old is one to compare with; the `ETag` is kept.
+    #[test]
+    fn a_recent_date_is_left_out() {
+        let kept = |age| {
+            let version = Version {
+                e_tag: Some("\"a\"".to_owned()),
+                date: Some("1".to_owned()),
+            }
+            .at_open(age);
+            assert_eq!(version.e_tag.as_deref(), Some("\"a\""));
+            version.date.is_some()
+        };
+        assert!(!kept(None));
+        assert!(!kept(Some(Duration::from_millis(59_999))));
+        assert!(kept(Some(Duration::from_secs(60))));
+    }
 
     /// A range of the largest size is one piece, not copied; one byte more is
     /// two, joined; an empty range is none.

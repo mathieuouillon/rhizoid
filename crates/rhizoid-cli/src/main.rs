@@ -23,6 +23,11 @@ struct Cli {
     /// read.
     #[arg(long, global = true, value_name = "DIR_OR_URL")]
     other_files: Vec<String>,
+
+    /// The largest object that is read, in bytes, decompressed; without it,
+    /// 1 GiB.
+    #[arg(long, global = true, value_name = "BYTES")]
+    max_object_bytes: Option<u64>,
 }
 
 impl Cli {
@@ -51,6 +56,9 @@ impl Cli {
         // geometry's volumes and nodes) are read on threads of rhizoid's
         // own, not refused.
         let mut read = ReadOptions::new().other_files(places).deep_threads(true);
+        if let Some(most) = self.max_object_bytes {
+            read = read.limits(rhizoid_io::ReadLimits::new().max_object_bytes(most));
+        }
         if xrootd {
             read = read.xrootd(xrootd_options()?);
         }
@@ -179,6 +187,12 @@ fn main() -> ExitCode {
                     err,
                     "rhizoid: from the command line, allow a directory or a URL prefix with \
                      `--other-files DIR_OR_URL`"
+                );
+            }
+            if text.contains("`ReadLimits::max_object_bytes`") {
+                let _ = writeln!(
+                    err,
+                    "rhizoid: from the command line, allow more with `--max-object-bytes BYTES`"
                 );
             }
             // Nor is there a sink here.

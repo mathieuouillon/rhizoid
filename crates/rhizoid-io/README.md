@@ -113,7 +113,7 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
   TLS by rustls with graviola, as for `xrootd-tls`.
 - `async`: `File::open_async` and streams of batches; builds for WASM, where it
   also gives written files their date and UUID.
-- `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
+- `rayon`: batches, and the columns of each, read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 
 ## Untrusted input
 

@@ -521,8 +521,8 @@ fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
     }
 }
 
-/// A list with a tree, read from the file and written to it again, or copied
-/// as it is stored, keeps the tree's baskets.
+/// A list with a tree, read from the file and written to it again, keeps the
+/// tree's baskets; one copied has baskets of its own, and the old are freed.
 #[test]
 fn a_removed_tree_leaves_the_baskets_of_a_list_the_update_wrote() {
     let dir = Dir::new("lists");
@@ -547,9 +547,24 @@ fn a_removed_tree_leaves_the_baskets_of_a_list_the_update_wrote() {
         }
         f.finish().expect("update");
         free.push(gap_bytes(&path));
+        if how == 1 {
+            let file = File::open(&path).expect("open");
+            assert!(file.check().expect("check").is_ok());
+            let copy = format!("{:?}", file.get_dyn("d/list").expect("list"));
+            let places = copy
+                .split_once("(\"fBasketSeek\", Array(I64([")
+                .expect("places")
+                .1;
+            let first = places.split(',').next().and_then(|n| n.parse().ok());
+            assert!(
+                first.is_some_and(|at: usize| at >= TREES.len()),
+                "{first:?}"
+            );
+        }
     }
     assert!(free[0] + baskets <= free[2], "{free:?}");
-    assert!(free[1] + baskets <= free[2], "{free:?}");
+    // But for a few bytes: the keys of the directory.
+    assert!(free[1] + baskets > free[2], "{free:?}");
 }
 
 /// What a session's file holds under a name.

@@ -109,6 +109,11 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 
 - `other_files.rs`: a branch that keeps its baskets in another file, read next to the
   tree's file or from where `ReadOptions::other_files` allows, and refused elsewhere.
+- `kept_baskets.rs`: batches that end inside baskets, of every small tree of the test
+  data: each is what its entries are, each basket is fetched and unpacked once, and what
+  is kept stays within the limits.
+- `peak_memory.rs`: the most memory a batch takes, on one thread and on eight, against
+  the limit (Linux).
 - `switched_off.rs`, `unread.rs`: branches that hold none of their tree's entries;
   branches ROOT writes that rhizoid once could not read.
 - `chain.rs`, `reading.rs`, `tolerant.rs`, `bounds.rs`: chains of files; patterns,
@@ -225,6 +230,9 @@ whole objects.
   but for the baskets another tree is on; random sessions of updates keep all that is left;
   compacted and merged files hold what they did, of ROOT and uproot too; what does not go
   together is refused, and nothing written.
+- `copied_objects.rs`: what names a place or a process of its file still does once copied:
+  a tree in a list its baskets, a reference its object, as ROOT follows it; what cannot is
+  refused.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
@@ -245,7 +253,7 @@ The contract: paths and cycles; a directory listed inside itself walked once; mi
 output; handles shared across threads; a `Send + Sync` check of every public type; a
 directory handle of one file refused by another.
 
-### `sources.rs`, `one_request.rs`, `http_ranges.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
+### `sources.rs`, `one_request.rs`, `http_ranges.rs`, `http_answers.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
 
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
@@ -258,6 +266,11 @@ directory handle of one file refused by another.
 - `http_ranges.rs`: the ranges an HTTP source asks for, sync and async: reads that end at
   the end of the file, empty ranges not requested, one range never sent as a multi-range
   request, one part answering several ranges, a connection hung up on retried.
+- `http_answers.rs`: servers that are wrong, odd or slow, sync and async: a
+  `Content-Range` with a number too large, `HEAD` refused in five ways, an answer of
+  another version or size, dates too recent to tell, mirrors with an `ETag` each, an
+  answer slower than the timeout, one that stops, one longer than asked or without an
+  end, one that says it is of 2^63 bytes.
 - `asynchronous.rs`: everything the sync API reads, the async API reads the same; a column
   is one request; futures are `Send`; damage fails the same way.
 - `async_handles.rs`: what async handles say of themselves: the title and description,
@@ -299,7 +312,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | Crate | Tests |
 |---|---|
 | `rhizoid-cli` | 17: each command's output and exit code, directories inside themselves, the grid's credentials an XRootD or `gsidcap://` file takes from the environment |
-| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 44: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
+| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 46: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, with a weak `ETag` too, never one replaced meanwhile, from mirrors in turn, from a server that dates each answer, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; timeouts, and a disabled one; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
 | `rhizoid-derive` | In the crate, 7: a type that holds itself refused, by its name, as `Self` or in an array, and one that only names a path through itself (`Self::LEN`, `other::Node`) accepted; a count names an earlier member; skipped fields not bound to be elements; a variant holds one value; every error of an expansion given; `rename_all = "none"`. What the derived code does is tested in `rhizoid-io`'s `derive.rs` and `ui.rs` |
 
 ## Fixtures
@@ -322,7 +335,9 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
-| `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
+| `root_layouts.root`, `root_layout_once.root`, `root_layout_third.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), once (the first alone), and with the first layout and a third |
+| `root_described_tree.root` | ROOT, `root_described_tree.C` | a tree with a title, weight, alias, friend, index, user information, table of references and settings, which extending it keeps or drops |
+| `root_mapped_tree.root` | ROOT, `root_described_tree.C` | a tree with a `TMap` in its user information, which is not extended |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_counter_64.root` | ROOT, `root_counter_64.C` | arrays counted by 64-bit leaves, signed and unsigned |
 | `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |
@@ -344,7 +359,8 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `paths/trees/root_paths.root` | ROOT, `root_paths.C` | a branch whose baskets are in a file of a sibling directory, named with `..` |
 | `root_tuples.root` | ROOT 6.38 on Linux, `root_tuples.C` (ACLiC) | a class with a `std::tuple` and a vector of them, under a key and in a tree, split and kept whole: their members last first, as libstdc++ lays them out |
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
-| `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
+| `root_process_references_*.root`, `root_copied_objects.root` | ROOT, `root_process_references.C`, `root_copied_objects.C` | references to objects of two ROOT processes; trees that hold numbers of processes, are in a list, keep baskets elsewhere, are referred to, or hold an object that is not described; such an object that holds a tree, or a list |
+| `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees; references without a table, in another file |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
 | `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts (of x twice or thrice too, `gaus[x,x]`), linear parts, sampled points, `CONV`, powers in parentheses beside a comma or a `:` |
 | `root_rules.root` | ROOT, `root_rules.C` | a schema rule embedded in the class descriptions |

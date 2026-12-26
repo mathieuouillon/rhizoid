@@ -58,6 +58,17 @@ fn field_paths(field: &rhizoid_io::ntuple::Field<'_>, prefix: &str, out: &mut Ve
     out.push(path);
 }
 
+/// The text of an object without where the baskets are of a tree in it,
+/// which a copy has elsewhere.
+fn without_places(object: &str) -> String {
+    let mut parts = object.split("\"fBasketSeek\", Array(");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out += part.split_once(']').expect("the end of the places").1;
+    }
+    out
+}
+
 /// Everything a file holds, as text: its directories, its keys with their
 /// cycles, classes and titles, every object decoded, every branch of every
 /// tree and every field of every `RNTuple` read whole. What cannot be read
@@ -91,7 +102,7 @@ fn contents(file: &File) -> String {
                 }
             } else {
                 let object = dir.get_dyn(&path).map_err(|e| e.kind());
-                let _ = writeln!(out, "  {object:?}");
+                let _ = writeln!(out, "  {}", without_places(&format!("{object:?}")));
             }
         }
     }
@@ -333,6 +344,18 @@ fn files_of_other_writers_compact(part: usize) {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to) {
             Ok(len) => len,
+            // A list in it holds a tree whose baskets are in another file.
+            Err(e) if name == "root_copied_objects.root" => {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+                assert!(e.to_string().contains("in key `elsewhere`"), "{e}");
+                continue;
+            }
+            // Its references name processes of another file.
+            Err(e) if name == "root_branch_ref_away.root" => {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+                assert!(e.to_string().contains("a tree with references"), "{e}");
+                continue;
+            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
@@ -597,10 +620,10 @@ fn branches_in_one_other_file_are_copied() {
 }
 
 /// The processes (`TProcessID`) of a file that holds baskets only matter to
-/// a tree with a table of references, which is refused then; what else that
-/// file has does not.
+/// a tree with references, which is refused then, as one with a table of
+/// them is; what else that file has does not.
 #[test]
-fn processes_beside_a_tree_matter_to_its_table_only() {
+fn processes_beside_a_tree_matter_to_its_references_only() {
     let dir = Dir::new("processes");
     let to = dir.0.join("out.root");
     let refs = File::open(data("root_branch_ref.root")).expect("open");

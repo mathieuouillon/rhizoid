@@ -41,7 +41,7 @@ use crate::columnar::{Column, FieldType, Interpretation, Record, Strings, extend
 use crate::compress;
 use crate::core::error::{Context, Error, Result};
 use crate::core::names::instead;
-use crate::file::{Allowance, File};
+use crate::file::{Allowance, Beside, File};
 use crate::read::{
     EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, inside, sealed, touching,
 };
@@ -744,6 +744,9 @@ impl SyncReadable for RNTuple {
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
+    fn keeping(&self) -> Self {
+        RNTuple::keeping(self)
+    }
     fn plan(&self, name: &str, _: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         self.target(name)
             .map(|t| RNTuple::plan(self, &t, runs))
@@ -764,8 +767,14 @@ impl SyncReadable for RNTuple {
     fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
         self.file.batch_source()
     }
-    fn file_len(&self) -> u64 {
-        self.file.len()
+    fn file_(&self) -> &File {
+        &self.file
+    }
+    fn apart(&self, beside: Option<&Beside>) -> Self {
+        Self {
+            file: self.file.apart(beside),
+            ..self.clone()
+        }
     }
 }
 
@@ -1125,10 +1134,16 @@ impl RNTuple {
     /// A reader of every readable top-level field over every entry, one
     /// batch per cluster; narrow it with the builder's methods.
     pub fn reader(&self) -> ReaderBuilder<Self> {
-        ReaderBuilder::new(Self {
+        ReaderBuilder::new(self.keeping())
+    }
+
+    /// The same `RNTuple`, for a reader: it keeps the pages its batches end
+    /// in.
+    pub(crate) fn keeping(&self) -> Self {
+        Self {
             kept: Some(Arc::default()),
             ..self.clone()
-        })
+        }
     }
 
     /// Where a page's bytes are: its locator, and the checksum after it;
@@ -1891,7 +1906,9 @@ impl Reading<'_> {
             };
             jobs.push((at, page, rec.kind, left, work));
         }
-        let decoded = crate::par_map(&jobs, |(_, page, .., work)| decode_page(page, work));
+        let decoded = self
+            .file
+            .par_map(&jobs, |(_, page, .., work)| decode_page(page, work));
         let mut out = Vec::with_capacity(jobs.len());
         let mut last = None;
         for ((at, page, kind, left, _), data) in jobs.into_iter().zip(decoded) {

@@ -229,6 +229,10 @@ fn duration(options: &ClientOptions, key: Key) -> object_store::Result<Option<Du
     )
 }
 
+/// A year of silence. Not `Duration::MAX`, which added to the present
+/// overflows, a panic in tokio.
+const NO_TIMEOUT: Duration = Duration::from_hours(365 * 24);
+
 /// The reqwest client for `options`, made as `object_store`'s
 /// `ClientOptions::client` makes its own, from rhizoid-io's builder.
 fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
@@ -277,14 +281,14 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
         builder = builder.proxy(proxy);
     }
 
-    // rhizoid-io's builder has a 30 s timeout: removed when the options
-    // have none (`with_timeout_disabled`), as far as tokio's timers go.
-    builder = builder.timeout(duration(options, Key::Timeout)?.unwrap_or(Duration::MAX));
+    // The timeouts of the options only. rhizoid-io's builder has one of 30 s
+    // of silence, which cannot be unset: made as good as none.
+    if let Some(t) = duration(options, Key::Timeout)? {
+        builder = builder.timeout(t);
+    }
+    builder = builder.read_timeout(duration(options, Key::ReadTimeout)?.unwrap_or(NO_TIMEOUT));
     if let Some(t) = duration(options, Key::ConnectTimeout)? {
         builder = builder.connect_timeout(t);
-    }
-    if let Some(t) = duration(options, Key::ReadTimeout)? {
-        builder = builder.read_timeout(t);
     }
     if let Some(t) = duration(options, Key::PoolIdleTimeout)? {
         builder = builder.pool_idle_timeout(t);
@@ -656,6 +660,39 @@ mod tests {
         );
     }
 
+    /// The timeouts of the options are the client's: a server that never
+    /// answers is given up after either.
+    #[test]
+    fn the_timeouts_of_the_options_are_applied() {
+        // Connections are made by the system, and nothing answers them.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", silent.local_addr().expect("address"));
+        let short = Duration::from_millis(200);
+        let options = ClientOptions::new().with_allow_http(true);
+        for (name, options) in [
+            ("timeout", options.clone().with_timeout(short)),
+            (
+                "read_timeout",
+                options.with_timeout_disabled().with_read_timeout(short),
+            ),
+        ] {
+            let client = client(&options).expect("client");
+            let url = url.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // In a thread, as without its timeout it would not end.
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                let _ = tx.send(rt.block_on(async { client.get(url).send().await }));
+            });
+            let answer = rx.recv_timeout(Duration::from_secs(20)).expect(name);
+            let e = answer.expect_err("silence");
+            assert!(e.is_timeout(), "{name}: {e}");
+        }
+    }
+
     /// Without a timeout in the options (`with_timeout_disabled`), the
     /// client has none either: rhizoid-io's 30 s is lifted, and requests
     /// run.
@@ -666,6 +703,14 @@ mod tests {
             .with_timeout_disabled();
         assert_eq!(options.get_config_value(&Key::Timeout), None);
         let client = client(&options).expect("client");
+        // reqwest shows the timeouts that are set.
+        let shown = format!("{client:?}");
+        assert!(shown.contains(" read_timeout: 31536000s"), "{shown}");
+        assert!(!shown.contains("TotalTimeout"), "{shown}");
+        // So it shows a timeout of the whole answer, when there is one.
+        let whole = super::client(&ClientOptions::new().with_timeout(NO_TIMEOUT));
+        let shown = format!("{:?}", whole.expect("client"));
+        assert!(shown.contains("TotalTimeout"), "{shown}");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .expect("a free port")

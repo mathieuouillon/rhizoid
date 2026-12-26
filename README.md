@@ -91,7 +91,7 @@ that says so, and the rest works
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `dcap-gsi` | dcap with GSI authentication (`gsidcap://`), with an X.509 proxy |
 | `async` | `File::open_async` and streams of batches; builds for WASM, where it also gives written files their date and UUID |
-| `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
+| `rayon` | batches and their columns read, and baskets and pages (de)compressed, in parallel |
 
 Minimum supported Rust version: 1.92.
 

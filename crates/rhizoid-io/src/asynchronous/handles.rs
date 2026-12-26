@@ -33,7 +33,7 @@ async fn read_column<H: SyncReadable, S: AsyncSource>(
     // Whether a fetch came before the next run: before all but a first of
     // which nothing is planned.
     let mut fetched = !first.is_empty();
-    drive(source, handle.file_len(), first, |s| {
+    drive(source, handle.file_().len(), first, |s| {
         if core::mem::replace(&mut fetched, true) {
             handle.count_requests(1);
         }

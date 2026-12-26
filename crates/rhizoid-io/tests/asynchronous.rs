@@ -454,9 +454,108 @@ fn rows_of_objects_are_one_request_a_batch() {
         let batch = block_on(batches.next_cluster()).expect("fetch");
         let batch = batch.expect("a batch").decode().expect("decoded");
         assert_eq!(format!("{batch:?}"), format!("{:?}", wanted.expect("read")));
-        assert_eq!(stats().calls - before, 1, "batch {i}");
+        // The first ends inside baskets that hold every entry, and are kept.
+        let wanted = u64::from(i == 0);
+        assert_eq!(stats().calls - before, wanted, "batch {i}");
     }
     assert!(block_on(batches.next_cluster()).expect("fetch").is_none());
+}
+
+/// Batches of an `RNTuple` that end inside pages fetch each page once.
+#[test]
+fn pages_cut_by_batches_are_fetched_once() {
+    #[derive(Root)]
+    struct Point {
+        x: f32,
+        y: f64,
+    }
+    let path = std::env::temp_dir().join(format!("rhizoid-async-cut-{}.root", std::process::id()));
+    let f = FileWriter::create(&path).expect("create");
+    let mut n = f
+        .rntuple::<Point>("n", rhizoid_io::ntuple::RNTupleOptions::new())
+        .expect("rntuple");
+    n.extend((0..1000_u16).map(|i| Point {
+        x: i.into(),
+        y: i.into(),
+    }))
+    .expect("write");
+    n.finish().expect("write");
+    f.finish().expect("write");
+    let source = Counted::new(std::fs::read(&path).expect("read"));
+    std::fs::remove_file(&path).ok();
+    let stats = source.stats_handle();
+    let file = block_on(File::open_async(source)).expect("open");
+    let ntuple = block_on(file.rntuple("n")).expect("rntuple");
+    let bytes = |size: BatchSize| {
+        let before = stats().bytes;
+        let mut stream = ntuple.reader().batch_size(size).build().expect("reader");
+        let mut x = Vec::new();
+        while let Some(batch) = next(&mut stream) {
+            x.extend(batch.expect("read").get::<f32>("x").expect("x"));
+        }
+        assert!(x.into_iter().eq((0..1000_u16).map(f32::from)));
+        stats().bytes - before
+    };
+    assert_eq!(bytes(BatchSize::entries(64)), bytes(BatchSize::Cluster));
+}
+
+/// The error of a batch is that of its first damaged column, as when they
+/// are read in turn: what a later one misses, read at the same time, is
+/// neither fetched nor said.
+#[cfg(feature = "rayon")]
+#[test]
+fn what_a_later_column_misses_does_not_hide_an_error() {
+    #[derive(Root)]
+    struct Event {
+        a: u8,
+        c: u8,
+        b: Vec<f64>,
+    }
+    let name = format!("rhizoid-async-misses-{}.root", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let options = WriteOptions::new().compression(Compression::NONE);
+    let f = options.create(&path).expect("create");
+    // The pages of `b` are in several keys: only reading them says so.
+    let options = rhizoid_io::ntuple::RNTupleOptions::new().max_key_size(150_000);
+    let mut n = f.rntuple::<Event>("n", options).expect("rntuple");
+    n.extend((0..140_000_u32).map(|i| Event {
+        a: u8::try_from(i % 251).expect("small"),
+        c: 7,
+        b: vec![0.5],
+    }))
+    .expect("write");
+    n.finish().expect("write");
+    f.finish().expect("write");
+    let mut bytes = std::fs::read(&path).expect("read");
+    std::fs::remove_file(&path).ok();
+    let a: Vec<u8> = (0..=250).collect();
+    let at = bytes.windows(a.len()).position(|w| w == a);
+    bytes[at.expect("the first page of `a`") + 9] = 0;
+
+    let read = |threads: usize, stream: bool| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+        let source = Counted::new(bytes.clone());
+        let stats = source.stats_handle();
+        let file = block_on(File::open_async(source)).expect("open");
+        let ntuple = block_on(file.rntuple("n")).expect("rntuple");
+        let size = BatchSize::entries(70_000);
+        let mut batches = ntuple.reader().batch_size(size).build().expect("reader");
+        let before = stats().calls;
+        let e = pool.expect("a pool").install(|| {
+            if stream {
+                return next(&mut batches).expect("a batch").expect_err("damaged");
+            }
+            let batch = block_on(batches.next_cluster()).expect("fetch");
+            batch.expect("a batch").decode().expect_err("damaged")
+        });
+        (e.to_string(), e.kind(), stats().calls - before)
+    };
+    for stream in [true, false] {
+        let in_turn = read(1, stream);
+        assert!(in_turn.0.contains("column `a`"), "{}", in_turn.0);
+        assert_eq!(in_turn.2, 1);
+        assert_eq!(read(8, stream), in_turn);
+    }
 }
 
 /// Streams give the sync reader's batches, and so do the cluster readers.

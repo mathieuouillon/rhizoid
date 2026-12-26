@@ -181,7 +181,11 @@ So is the object of a key of a class the file does not describe, or of a
 hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
 gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
 there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
-out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
+out for its key: `copy_from`, `compact` and `merge` copy the key as it is. All
+three refuse it if it may hold a tree (it names a class of branches), whose
+baskets would stay behind; `copy_from` and `merge`, if its file has processes
+(`TProcessID`s) that have other numbers in the new file, as a reference in it
+may name one. Copied first, into a new file, it brings them with their numbers.
 
 ## Classes with hand-written streamers
 
@@ -279,7 +283,8 @@ member for either.
 Objects a decoder read cannot be written, nor objects that hold one: what
 rhizoid would write is the file's description of their class, which is not what
 their streamer reads. Writing one is an `Unsupported` error; copy its key whole
-instead, with `copy_from`, `compact` or `merge`. Nor can an object built anew of
+instead, with `copy_from`, `compact` or `merge` ([what they
+refuse](#opaque-members)). Nor can an object built anew of
 a class a built-in decoder reads be written. `TQObject` streams as nothing and no
 decoder reads it, so a `TPad` (or a canvas's `TPad` part, taken out of it) is
 written as its description says, edited or not. An object you build of a class

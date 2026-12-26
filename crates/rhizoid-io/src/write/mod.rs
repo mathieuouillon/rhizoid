@@ -172,6 +172,24 @@ pub enum IfExists {
     /// branches or fields, and have been there when the update began: what
     /// the update itself wrote is not extended (`AlreadyExists`). One that
     /// is not there is written as new.
+    ///
+    /// A tree that holds an object of a class that is read but not written
+    /// here (a `TMap`, a `TClonesArray` or a `TRefArray` in its user
+    /// information) cannot be extended (`Unsupported`).
+    ///
+    /// A tree keeps its title, unless [`TreeOptions::title`] gives another,
+    /// and its weight, aliases, friends, user information and settings, but
+    /// two: the entries of a cluster (`fAutoFlush`) and the compression of
+    /// its branches (`fCompress`) become those of the new entries, which
+    /// ROOT follows if it fills the tree further. Given no entries, the tree
+    /// is left as it is, its title and index too.
+    ///
+    /// Its index (`TTree::BuildIndex`) is dropped, as it does not have the
+    /// new entries: build it again with ROOT. Its table of references
+    /// (`TTree::BranchRef`) is kept, and says of the new entries that their
+    /// references name no branch.
+    ///
+    /// [`TreeOptions::title`]: crate::TreeOptions::title
     Extend,
     /// Add these branches to it, for the entries it has: as many must be
     /// written. It must have been there when the update began (`NotFound`,
@@ -1745,6 +1763,19 @@ impl WritableFile {
     }
 
     pub(crate) fn put_dyn(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.put_encoded(dir, name, object, None)
+    }
+
+    /// [`put_dyn`](Self::put_dyn); with `again`, of a tree written again, that
+    /// has the numbers the processes of its references have in this file, and
+    /// whose undecoded parts have these pointers.
+    pub(super) fn put_encoded(
+        &mut self,
+        dir: usize,
+        name: &str,
+        object: &DynObject,
+        again: Option<&used::Pointers>,
+    ) -> Result<()> {
         check_name(name)?;
         self.check_dir(dir)?;
         self.check_open(dir, name)?;
@@ -1765,7 +1796,7 @@ impl WritableFile {
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
         let key_len = u32::try_from(key_len)
             .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
-        let encoded = self.encode_dyn(dir, name, object, key_len)?;
+        let encoded = self.encode_dyn(dir, name, object, (key_len, again))?;
         let compression = self.options.compression;
         let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
         self.dirs[dir].list(key);
@@ -1782,7 +1813,7 @@ impl WritableFile {
         if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
             let baskets = match object.class() {
                 "ROOT::RNTuple" => None,
-                _ => used::baskets_in(object).ok(),
+                _ => used::baskets_in(object, None).ok(),
             };
             if baskets.as_ref().is_none_or(|b| !b.is_empty()) {
                 u.put_as_objects.push((at, baskets));
@@ -1793,22 +1824,15 @@ impl WritableFile {
 
     /// Encodes `object`, the object of a key `key_len` bytes long to be
     /// named `name` in directory `dir`, and takes the class descriptions
-    /// it uses.
+    /// it uses; `again` as in [`put_encoded`](Self::put_encoded).
     pub(crate) fn encode_dyn(
         &mut self,
         dir: usize,
         name: &str,
         object: &DynObject,
-        key_len: u32,
+        (key_len, again): (u32, Option<&used::Pointers>),
     ) -> Result<Vec<u8>> {
-        let mut w = WBuffer::with_origin(key_len);
-        let mut encoder = Encoder::new(streamer::builtin()).deep(self.options.deep);
-        encoder
-            .top(&mut w, object)
-            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
-        let used = encoder.into_used();
-        self.check_infos(&used.infos, false, Some(&used))
-            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        let (bytes, used) = self.encoded(dir, name, object, (key_len, again))?;
         // Those whose every object here says its layout.
         let silent = identities(&used.unsaid);
         let (there, said) = (identities(&self.infos), identities(&self.said));
@@ -1829,7 +1853,38 @@ impl WritableFile {
         {
             self.sources.push(s);
         }
-        Ok(w.into_inner())
+        Ok(bytes)
+    }
+
+    /// The same, but nothing is taken: whether `object` can be written.
+    pub(crate) fn check_dyn(&self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.encoded(dir, name, object, (0, None)).map(drop)
+    }
+
+    fn encoded(
+        &self,
+        dir: usize,
+        name: &str,
+        object: &DynObject,
+        (key_len, again): (u32, Option<&used::Pointers>),
+    ) -> Result<(Vec<u8>, streamer::Used)> {
+        let mut w = WBuffer::with_origin(key_len);
+        let mut encoder = Encoder::new(streamer::builtin())
+            .deep(self.options.deep)
+            .keeping_references(again.is_some());
+        encoder
+            .top(&mut w, object)
+            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        let used = encoder.into_used();
+        self.check_infos(&used.infos, false, Some(&used))
+            .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        let bytes = w.into_inner();
+        if let Some(pointers) = again {
+            pointers
+                .check(&bytes, key_len)
+                .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        }
+        Ok((bytes, used))
     }
 
     /// Writes a record and returns its key: at the end of the file or, in

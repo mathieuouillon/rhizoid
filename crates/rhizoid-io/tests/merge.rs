@@ -336,6 +336,8 @@ fn what_does_not_go_together_is_refused() {
     tree("floats.root", vec![0.5_f32].into());
     tree("doubles.root", vec![0.5_f64].into());
     tree("lists.root", vec![vec![0.5_f32]].into());
+    tree("signed.root", vec![-1_i32].into());
+    tree("unsigned.root", vec![4_000_000_000_u32].into());
     let f = FileWriter::create(path("two.root")).expect("write");
     f.put_tree(
         "t",
@@ -358,6 +360,21 @@ fn what_does_not_go_together_is_refused() {
         assert_eq!(e.kind(), wanted, "{e}");
         assert!(e.to_string().contains(other), "{e}");
     }
+    // Of one leaf class, in one order and in the other.
+    for (first, second, here, before) in [
+        ("signed.root", "unsigned.root", 1, 0),
+        ("unsigned.root", "signed.root", 0, 1),
+    ] {
+        let merged = rhizoid_io::merge([path(first), path(second)], &to);
+        let e = merged.expect_err("an int and an unsigned int");
+        assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+        let said = format!(
+            "`x` (TLeafI) has the `fIsUnsigned` `{here}` here, and `{before}` in the files before"
+        );
+        assert!(e.to_string().contains(&said), "{e}");
+    }
+    let twice = rhizoid_io::merge(["unsigned.root"; 2].map(path), &to);
+    twice.expect("the same type");
     for (name, column) in [
         ("a.root", Column::from(vec![1_i32])),
         ("b.root", vec![1.5_f64].into()),
@@ -1037,16 +1054,13 @@ fn trees_with_tables_of_references_merge() {
     let tree = file.tree("t").expect("tree");
     let es = tree.column::<i32>("e").expect("e").read(..).expect("e");
     assert_eq!(es, (0..400).chain(0..400).collect::<Vec<_>>());
-    // Each tree brings its file's process, as ROOT's `hadd` writes it:
-    // again, of the same file.
+    // Each tree brings its file's process, unless it is there (ROOT's
+    // `hadd` writes it again).
     let keys: Vec<String> = file
         .keys()
         .map(|k| format!("{} {}", k.class_name(), k.name()))
         .collect();
-    assert_eq!(
-        keys,
-        ["TProcessID ProcessID0", "TProcessID ProcessID1", "TTree t"]
-    );
+    assert_eq!(keys, ["TProcessID ProcessID0", "TTree t"]);
     let mut want = named(2, 400);
     want.extend(named(2, 400));
     if let Some(found) = root_follows(&dir, &to) {

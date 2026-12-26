@@ -104,6 +104,23 @@ unless the options say what to do about it. `IfExists::Extend` continues it, wit
 same row type. The old baskets are not touched; a new cycle of the tree describes old
 and new entries together.
 
+The tree keeps its title (unless `TreeOptions::title` gives another), weight, aliases,
+friends, user information and settings, but two: the entries of a cluster
+(`TTree::SetAutoFlush`) and the compression of its branches become those of the new
+entries, from the `TreeOptions` or the file. ROOT follows them if it fills the tree
+further: set them again there first if they do not suit it (a tree extended by one entry
+has clusters of one). Given no entries, the tree is left as it is, its title and index
+too.
+
+A tree that holds an object rhizoid reads but does not write (a `TMap`, a `TClonesArray`
+or a `TRefArray` in its user information) cannot be extended: `tree` says so
+(`Unsupported`), before any row is taken.
+
+Its index (`TTree::BuildIndex`) is dropped: it does not have the new entries, and ROOT,
+which keeps it, does not find them by it. Build it again with ROOT. Its table of references (`TTree::BranchRef`) keeps its rows,
+and has one for each new entry, whose references it says name no branch. A table that has
+fewer rows than the tree has entries (merged with a tree without one) stays as it is.
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
@@ -406,10 +423,11 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 
 - The old file is only read. The new one is whole when `compact` returns; rename
   it over the old one to replace it.
-- Nothing is decompressed: records are copied as they are stored, so it takes
-  the time of a copy, and every object, basket and page keeps its bytes. Only what names a place in
-  the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor, footer
-  and page lists.
+- Baskets and pages are not decompressed: records are copied as they are stored, so it
+  takes the time of a copy, and every object, basket and page keeps its bytes. Only what
+  names a place in the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor,
+  footer and page lists. An object is unpacked to see whether it holds a tree, as a list
+  may, whose baskets are copied too.
 - Objects keep their names, cycles, titles and times, and the file its class
   descriptions. Records that no key refers to any more are left behind, with the
   free space.
@@ -419,9 +437,13 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
   the other file is read as `CompactOptions::read` allows
   ([files a tree names](untrusted-files.md#files-a-tree-names)). An `RNTuple`
   blob in several keys is written again in as many. Refused (`Unsupported`): a
-  branch with more entries than its tree, and a tree with a table of references
-  (`TBranchRef`) whose baskets are in another file that has processes
-  (`TProcessID`s). From a shell, `--other-files DIR_OR_URL` allows other places.
+  branch with more entries than its tree; a tree with references (`TRef`)
+  whose baskets are in another file, if that file has processes (`TProcessID`s) that the
+  tree's has not; a tree in a list, or in another tree, whose baskets are in another
+  file; and an object with a part that is not decoded and may hold a tree. An object larger than
+  `ReadLimits::max_object_bytes` is refused too (`LimitExceeded`), as it is not looked
+  into. From a shell, `--other-files DIR_OR_URL` allows other places, and
+  `--max-object-bytes BYTES` larger objects.
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 
