@@ -1,10 +1,11 @@
 //! The columns of a batch read several at once, with the `rayon` feature.
 //!
 //! Work is shared between threads in one of two ways, never both: columns of
-//! many baskets (or pages) are read one after the other, their baskets
-//! unpacked in parallel; the others are read in parallel, each on one
-//! thread. A thread that waited inside a column for its baskets could be
-//! given another column to read meanwhile, on the same stack, and so on.
+//! several baskets (or pages) that are a large part of the batch are read one
+//! after the other, their baskets unpacked in parallel; the others are read
+//! in parallel, each on one thread. A thread that waited inside a column for
+//! its baskets could be given another column to read meanwhile, on the same
+//! stack, and so on.
 
 use core::ops::Range;
 
@@ -48,15 +49,17 @@ fn cost_of(plan: Vec<Range<FileOffset>>, len: u64) -> Cost {
 }
 
 /// Which columns are read each on one thread, by what they cost: those that
-/// are not a large part of the whole, or that several threads could not
-/// share. `None` if that is of no use: all are then read in turn.
+/// are not a large part of the whole, or that have so few pieces that all
+/// the columns take no longer together than one of them. `None` if that is
+/// of no use: all are then read in turn.
 fn on_one_thread(costs: &[Cost], threads: usize) -> Option<Vec<bool>> {
     let total = costs.iter().fold(0_u64, |n, c| n.saturating_add(c.bytes));
     if threads < 2 || total < WORTH {
         return None;
     }
     let share = total / u64::try_from(threads).unwrap_or(u64::MAX) / 2;
-    let one = |c: &Cost| c.pieces < threads || c.bytes <= share;
+    let all = |c: &Cost| u64::try_from(c.pieces).map_or(u64::MAX, |n| n.saturating_mul(c.bytes));
+    let one = |c: &Cost| c.bytes <= share || all(c) < total;
     let ones: Vec<bool> = costs.iter().map(one).collect();
     let several = costs.iter().filter(|c| c.bytes > 0 && one(c)).count() > 1;
     several.then_some(ones)
@@ -363,12 +366,22 @@ mod tests {
         // A basket each: together, however large one is.
         assert_eq!(ones(&[(100, 1); 3], 8), Some(vec![true; 3]));
         assert_eq!(ones(&[(900, 1), (1, 1)], 8), Some(vec![true; 2]));
-        // One with baskets for every thread, and most of the bytes, alone.
+        // One of several baskets, and most of the bytes, alone.
         assert_eq!(
             ones(&[(10, 1), (900, 8), (10, 1)], 8),
             Some(vec![true, false, true])
         );
-        assert_eq!(ones(&[(10, 1), (900, 7)], 8), Some(vec![true; 2]));
+        assert_eq!(
+            ones(&[(10, 1), (900, 2), (10, 1)], 8),
+            Some(vec![true, false, true])
+        );
+        // Alone too with fewer baskets than threads, with one other column
+        // or a few like it: they are read as soon as by a thread each.
+        assert_eq!(ones(&[(10, 1), (900, 7)], 8), None);
+        assert_eq!(ones(&[(100, 15); 4], 16), None);
+        // More columns than each has baskets: together.
+        assert_eq!(ones(&[(100, 2); 2], 8), None);
+        assert_eq!(ones(&[(100, 2); 3], 8), Some(vec![true; 3]));
         // Many columns of many baskets, none a large part: together.
         assert_eq!(ones(&[(100, 50); 16], 8), Some(vec![true; 16]));
         // A few of them: each alone.
