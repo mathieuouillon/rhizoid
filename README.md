@@ -90,7 +90,7 @@ that says so, and the rest works
 | `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy or a certificate and key |
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `dcap-gsi` | dcap with GSI authentication (`gsidcap://`), with an X.509 proxy |
-| `async` | `File::open_async` and streams of batches; builds for WASM |
+| `async` | `File::open_async` and streams of batches; builds for WASM, where it also gives written files their date and UUID |
 | `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
 
 Minimum supported Rust version: 1.92.
