@@ -518,6 +518,27 @@ fn urls_under_an_allowed_prefix_are_read() {
     );
 }
 
+/// The file a tree names by URL is opened with the options of the tree's:
+/// one that was not closed is recovered, or refused by a strict reader.
+#[cfg(feature = "http")]
+#[test]
+fn a_file_named_by_url_is_opened_with_the_same_options() {
+    let tree = std::fs::read(fixture().join("trees/root_paths.root")).expect("read");
+    let mut cut = std::fs::read(baskets()).expect("read");
+    cut.truncate(cut.len() - 1);
+    let server = support::server::Server::start(vec![
+        ("trees/root_paths.root".to_owned(), tree),
+        ("baskets/root_paths_baskets.root".to_owned(), cut),
+    ]);
+    let url = server.url("trees/root_paths.root");
+    let allowed =
+        || ReadOptions::new().other_files(OtherFiles::new().url_prefix(server.url("baskets")));
+    assert_eq!(read_url(allowed(), &url).expect("recovered"), want_x());
+    let strict = allowed().strictness(rhizoid_io::Strictness::Strict);
+    let e = read_url(strict, &url).expect_err("strict");
+    assert_eq!(e.kind(), ErrorKind::Strict, "{e}");
+}
+
 /// `x` of the tree at `url`, read with `options`.
 #[cfg(feature = "http")]
 fn read_url(options: ReadOptions, url: &str) -> rhizoid_io::Result<Vec<i32>> {

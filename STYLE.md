@@ -95,7 +95,9 @@ When two rules disagree, the earlier one wins.
     `File::open(path)` uses the default ones. When something is set, the
     options make the call, as `std::fs::File` and `OpenOptions` do:
     `ReadOptions::new().limits(l).open(path)`. The first is the second with
-    `new()`, in one line, and nothing else.
+    `new()`, in one line, and nothing else. `update_xrootd` still takes
+    its `XrootdOptions`, which say how to reach the server, not how to
+    update the file.
   - **Every other call takes them as its last argument**, set or not: what
     is made in an open file (`tree`, `put_rntuple`), and the parts of `io`
     a caller puts together (`XrootdSource::new`).

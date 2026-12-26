@@ -15,6 +15,8 @@ use rhizoid_io::{
     UpdateOptions, WriteOptions,
 };
 
+#[cfg(any(feature = "http", feature = "xrootd", feature = "dcap"))]
+mod support;
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
 
@@ -73,6 +75,120 @@ fn reading_options_reach_a_url() {
 
     is_recovered(File::open_url(&url));
     is_refused(strict().open_url(&url));
+}
+
+/// Each scheme has an arm of its own in `open_url`, and each must keep the
+/// options: how the file is read, and what only a remote one uses.
+#[cfg(any(feature = "http", feature = "xrootd", feature = "dcap"))]
+mod served {
+    use std::sync::atomic::Ordering;
+
+    use rhizoid_io::Compression;
+    use rhizoid_io::io::CoalesceOptions;
+
+    use super::*;
+
+    /// A file not closed, and one whose tree `t` has the baskets of `x` and
+    /// of the small `gap` in turn.
+    fn files() -> Vec<(String, Vec<u8>)> {
+        let sink = MemorySink::new();
+        let f = WriteOptions::new()
+            .compression(Compression::NONE)
+            .create_in(sink.clone(), "gaps.root")
+            .expect("create");
+        let columns = [
+            ("x", vec![0.5_f64; 3000].into()),
+            ("gap", vec![1_i8; 3000].into()),
+        ];
+        f.put_tree("t", columns, TreeOptions::new().cluster_entries(300))
+            .expect("tree");
+        f.finish().expect("finish");
+        vec![
+            ("cut.root".to_owned(), bytes(true)),
+            ("gaps.root".to_owned(), sink.to_vec()),
+        ]
+    }
+
+    fn strictness_reaches(url: &str) {
+        is_recovered(File::open_url(url));
+        is_refused(strict().open_url(url));
+    }
+
+    /// What reading `x` of `gaps.root` at `url` adds to `count`: with the
+    /// default options, which read over the gaps, and with none merged.
+    fn merged_and_not(url: &str, count: impl Fn() -> u64) -> (u64, u64) {
+        let added = |options: ReadOptions| {
+            let file = options.open_url(url).expect("open");
+            let tree = file.tree("t").expect("tree");
+            let x = tree.column::<f64>("x").expect("x");
+            let before = count();
+            assert_eq!(x.read(..).expect("read"), vec![0.5; 3000]);
+            count() - before
+        };
+        let apart = CoalesceOptions::new().max_gap(0);
+        (
+            added(ReadOptions::new()),
+            added(ReadOptions::new().coalesce(apart)),
+        )
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn reading_options_reach_http_and_dav_urls() {
+        use std::time::Duration;
+
+        use rhizoid_io::io::{HttpOptions, HttpPoolOptions};
+
+        let server = support::server::Server::start(files());
+        let b = &server.behaviour;
+        for scheme in ["http", "dav"] {
+            let url = |name| server.url(name).replacen("http", scheme, 1);
+            strictness_reaches(&url("cut.root"));
+
+            let gaps = url("gaps.root");
+            let (merged, apart) = merged_and_not(&gaps, || b.range_bytes.load(Ordering::Relaxed));
+            assert!(apart < merged, "{scheme}: {apart} bytes, {merged} merged");
+
+            // One failure: tried again by default, and not with no retries.
+            let once = || ReadOptions::new().http(HttpOptions::new().retries(0));
+            b.fail_next.store(1, Ordering::Relaxed);
+            File::open_url(&gaps).expect("tried again");
+            b.fail_next.store(1, Ordering::Relaxed);
+            let e = once().open_url(&gaps).expect_err("one failure");
+            assert!(e.to_string().contains("after 0 retries"), "{scheme}: {e}");
+            assert_eq!(b.fail_next.load(Ordering::Relaxed), 0);
+
+            // No server answers in a nanosecond.
+            let pool = HttpPoolOptions::new().timeout(Duration::from_nanos(1));
+            once().open_url(&gaps).expect("in time");
+            let e = once().http_pool(pool).open_url(&gaps);
+            assert_eq!(e.expect_err("too late").kind(), ErrorKind::Io, "{scheme}");
+        }
+    }
+
+    /// The ranges of one read that are not merged go in a vector read.
+    #[cfg(feature = "xrootd")]
+    #[test]
+    fn reading_options_reach_a_root_url() {
+        let server = support::xrootd_server::Server::start(files());
+        strictness_reaches(&server.url("cut.root"));
+        let readvs = || server.behaviour.readvs.load(Ordering::Relaxed);
+        assert_eq!(merged_and_not(&server.url("gaps.root"), readvs), (0, 1));
+    }
+
+    /// As over XRootD.
+    #[cfg(feature = "dcap")]
+    #[test]
+    fn reading_options_reach_a_dcap_url() {
+        let server = support::dcap_server::Server::start(files());
+        strictness_reaches(&server.url("cut.root"));
+        let readvs = || {
+            let n = server.behaviour.readvs.load(Ordering::Relaxed);
+            u64::try_from(n).expect("few")
+        };
+        assert_eq!(merged_and_not(&server.url("gaps.root"), readvs), (0, 1));
+        server.check();
+    }
 }
 
 /// The second file is the one not closed: each is opened with the options,

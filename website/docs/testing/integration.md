@@ -229,7 +229,7 @@ whole objects.
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
 - `options.rs`: each method of the options that opens or makes a file does what they
-  say, and the call without options what the default ones say.
+  say, over each URL scheme too, and the call without options what the default ones say.
 - `replace_on_finish.rs`: the file at the path is as it was until the new one is
   finished, and after an error, an abort, a drop, a panic or a second writer; a
   file made there meanwhile; links, permissions, what is not a file; jobs that race.

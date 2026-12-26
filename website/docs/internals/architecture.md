@@ -107,7 +107,8 @@ and scoped threads for `HttpPool`'s parallel reads. The runtime of two threads t
 (`File::open`, `Chain::glob`, `FileWriter::create`, `merge`) takes no options. When
 something is set, the options make the call: `ReadOptions::new().limits(l).open(path)`.
 The work is in the options' method, and the short form calls it with `new()`, so the
-two cannot differ. What is made inside an open file, and a source or a sink made by
+two cannot differ. `update_xrootd` still takes its `XrootdOptions`: they say how to
+reach the server, not how to update the file. What is made inside an open file, and a source or a sink made by
 hand, takes its options as the last argument.
 
 **No work in `Drop`.** Work that can fail is a call that returns a `Result`:

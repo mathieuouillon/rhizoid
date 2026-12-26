@@ -270,7 +270,7 @@ both. What becomes of it, and of the file at the path:
   two writers of one path apart, with or without it: run one at a time.
 - A symbolic link stays, and the file it names is replaced. A link to a file that is not
   there, a directory, a device or a pipe is refused (`InvalidInput`).
-- It is for files on a local or mounted disk. `FileWriter::create_in` refuses it
+- It is for files on a local or mounted disk. `WriteOptions::create_in` refuses it
   (`Unsupported`): on a server, [the sinks' table](remote-files.md#writing) says what a
   failure leaves.
 
