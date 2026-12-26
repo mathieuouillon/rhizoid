@@ -923,6 +923,138 @@ mod tests {
         assert_eq!(sizes(), [4 << 20, 8 << 20, 8 << 20]);
     }
 
+    /// An object whose `ETag` is weak is read: `If-Match` never matches
+    /// one, so the date pins the version, if there is one.
+    #[cfg(feature = "http")]
+    #[test]
+    fn an_object_with_a_weak_etag_is_read() {
+        use rhizoid_source::{AsyncReadAt as _, FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        "W/\"v1\"".clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        let open = || store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let part = FileOffset::new(2)..FileOffset::new(5);
+        for date in ["", "Tue, 01 Dec 2026 10:00:00 GMT"] {
+            date.clone_into(&mut server.behaviour.modified.lock().expect("lock"));
+            let (store, path) = open();
+            let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+            assert_eq!(source.read_at(part.clone()).expect("read")[..], b"234"[..]);
+            let since = server
+                .behaviour
+                .unmodified_since
+                .lock()
+                .expect("lock")
+                .take();
+            assert_eq!(since.as_deref(), (!date.is_empty()).then_some(date));
+
+            let (store, path) = open();
+            let read = rt.block_on(async {
+                let source = crate::AsyncObjectStoreSource::new(store, path).await?;
+                source.read_at(part.clone()).await
+            });
+            assert_eq!(read.expect("read")[..], b"234"[..]);
+        }
+    }
+
+    /// An answer whose `ETag` is another than at open is an error, where no
+    /// condition makes the server refuse: a weak one, without a date.
+    #[cfg(feature = "http")]
+    #[test]
+    fn an_answer_of_another_version_is_an_error() {
+        use std::sync::atomic::Ordering;
+
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        let tag = |tag: &str| tag.clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        tag("W/\"v1\"");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let (store, path) = store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        let part = FileOffset::new(2)..FileOffset::new(5);
+        assert_eq!(source.read_at(part.clone()).expect("read")[..], b"234"[..]);
+        tag("W/\"v2\"");
+        let requests = || server.behaviour.requests.load(Ordering::Relaxed);
+        let before = requests();
+        let e = source.read_at(part).expect_err("replaced");
+        assert_eq!(requests() - before, 4);
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            e.to_string(),
+            "the object changed in the store while it was read: its ETag is W/\"v2\", it was \
+             W/\"v1\""
+        );
+    }
+
+    /// Mirrors that answer in turn, with an `ETag` of each and no date: the
+    /// one seen at open is asked again.
+    #[cfg(feature = "http")]
+    #[test]
+    fn mirrors_in_turn_are_read_from_the_first() {
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        // Weak, so that no condition is sent.
+        "W/\"a\"".clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        *server.behaviour.etag_in_turn.lock().expect("lock") = Some("W/\"b\"".to_owned());
+        let runtime = crate::Runtime::start().expect("runtime");
+        let (store, path) = store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        for _ in 0..3 {
+            let read = source.read_at(FileOffset::new(2)..FileOffset::new(5));
+            assert_eq!(read.expect("read")[..], b"234"[..]);
+        }
+    }
+
+    /// Without an `ETag`, an answer of another date is of another version,
+    /// unless the date seen at open may be that of the answer: some servers
+    /// give the present one.
+    #[cfg(feature = "http")]
+    #[test]
+    fn a_date_of_the_answer_is_no_version() {
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        server.behaviour.etag.lock().expect("lock").clear();
+        let runtime = crate::Runtime::start().expect("runtime");
+        let read = |ago: u64, then: u64| {
+            let give = |ago| {
+                let date = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+                *server.behaviour.modified.lock().expect("lock") = http_date(date);
+            };
+            give(ago);
+            let (store, path) =
+                store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+            let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+            give(then);
+            source.read_at(FileOffset::new(2)..FileOffset::new(5))
+        };
+        assert_eq!(read(10, 0).expect("the present")[..], b"234"[..]);
+        let e = read(3600, 0).expect_err("replaced");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let said = "the object changed in the store while it was read: its date is ";
+        assert!(e.to_string().starts_with(said), "{e}");
+    }
+
+    /// `at` as an HTTP server writes it, by the dates of `object_store`.
+    #[cfg(feature = "http")]
+    fn http_date(at: std::time::SystemTime) -> String {
+        let date = object_store::ObjectMeta {
+            location: Path::default(),
+            last_modified: at.into(),
+            size: 0,
+            e_tag: None,
+            version: None,
+        }
+        .last_modified;
+        date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    }
+
     /// The options of `from_url` are the environment's variables of
     /// Unicode name and value, all of them, each with its value. Failures
     /// name keys and counts only: values may be secrets.

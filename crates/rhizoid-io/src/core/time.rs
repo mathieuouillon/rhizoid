@@ -73,7 +73,7 @@ impl Datime {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-use wasm::system_time;
+pub(crate) use wasm::system_time;
 
 /// The system's clock.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -81,7 +81,7 @@ use wasm::system_time;
     clippy::unnecessary_wraps,
     reason = "`wasm32-unknown-unknown` can have no clock"
 )]
-fn system_time() -> Option<SystemTime> {
+pub(crate) fn system_time() -> Option<SystemTime> {
     Some(SystemTime::now())
 }
 
@@ -92,14 +92,14 @@ mod wasm {
 
     /// JavaScript's.
     #[cfg(feature = "async")]
-    pub(super) fn system_time() -> Option<SystemTime> {
+    pub(crate) fn system_time() -> Option<SystemTime> {
         let since_1970 = std::time::Duration::try_from_secs_f64(js_sys::Date::now() / 1000.0);
         SystemTime::UNIX_EPOCH.checked_add(since_1970.ok()?)
     }
 
     /// None: only the `async` feature makes the module depend on JavaScript.
     #[cfg(not(feature = "async"))]
-    pub(super) fn system_time() -> Option<SystemTime> {
+    pub(crate) fn system_time() -> Option<SystemTime> {
         None
     }
 }

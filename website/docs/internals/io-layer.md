@@ -66,6 +66,10 @@ file's length before sending, so a 416 there is no range past the end. A 501 to 
 range is not retried. Every
 part's `Content-Range` is checked, and parts may come in any order.
 
+A file is opened with a `HEAD`. A server may refuse it and allow `GET`, as for a link
+signed for `GET`, so any refusal but 404, 410 and 429 is followed by a `GET` of the first
+byte, whose answer decides.
+
 The clients are reqwest's, built by rhizoid with its user agent, timeout and TLS. A
 client of the caller's starts from the same builder (`HttpPool::client_builder`,
 `AsyncHttpSource::client_builder`). reqwest is built with `rustls-no-provider`: it
@@ -79,11 +83,20 @@ a client of the caller's starts from these builders.
 what to use instead.
 
 A read asks for at most 8 MiB at a time, in one multi-range request or in single ranges
-made together, and goes on when they are answered: a request's timeout covers its whole
-answer, and requests made together share the link. A longer range is cut, and its pieces
-joined, the only bytes copied; `Coalesce` stops at the same size so that it is rare. Each
-request carries the validator seen at open and is retried alone. Object stores cut ranges
-at the same size, and make 10 requests at a time.
+made together, and goes on when they are answered, so that little is made again when one
+fails. The timeout is for silence, not for a whole answer: reqwest's `read_timeout` for
+the async client, and a body read piece by piece for the blocking one, whose `timeout`
+is then for each. So that a server cannot fill the memory in the meantime, no more is
+kept of an answer than was asked for, with some room for one part that spans several
+ranges. A longer range is cut, and its pieces joined, the only bytes copied; `Coalesce`
+stops at the same size so that it is rare. Each request carries the validator seen at
+open and is retried alone. As a server may ignore the validator, the `ETag` and date of
+each answer are compared with those seen at open: `ETag`s that agree but for `W/`, or
+else the same date, are the same version, and what is missing on either side is not
+compared. A date less than a minute old at open (by the server's `Date`, or by the local
+clock where there is none and for object stores) is left out: the server may make it
+anew for each answer. Object stores cut ranges at the same size, and make 10 requests at
+a time.
 
 ## XRootD
 
@@ -212,10 +225,11 @@ A URL of a store whose feature is off is `Unsupported`, naming the feature; erro
 URLs without their query or password. `https://` on a processor graviola cannot run on
 fails at once, where `object_store` would retry it.
 
-Each range is one `get`, ten at a time, each carrying the `ETag` seen at open so that
-a file replaced while it is read is an error. `object_store`'s own `get_ranges` is not
-used: it merges ranges across gaps of 1 MiB, which on interleaved baskets downloads
-most of a file. `Coalesce` merges within rhizoid's bounds instead.
+Each range is one `get`, ten at a time, each carrying the `ETag` seen at open (the date
+when it is weak, as `If-Match` never matches a weak one) so that a file replaced while it
+is read is an error. `object_store`'s own `get_ranges` is not used: it merges ranges
+across gaps of 1 MiB, which on interleaved baskets downloads most of a file. `Coalesce`
+merges within rhizoid's bounds instead.
 
 ## Async {#async}
 
