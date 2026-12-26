@@ -121,6 +121,15 @@ All notable changes, per release.
 
 ### Fixed
 
+- An update of a file with free space that has no marker (some of ATLAS's
+  files, and those of uproot) dropped that space, and all the free space
+  after it, from the file's list, and `File::check` could then refuse the
+  file. It stays in the list now, for ROOT to use; rhizoid still writes
+  nothing there, as it cannot check that it is free.
+  Space that still holds a whole old record is dropped as before.
+- An update of a file whose free list names the same space twice wrote two
+  objects there, one over the other, and `File::check` saw nothing. Such a
+  list is damaged, and is dropped.
 - **A file replaced on an HTTP server that ignores `If-Match` is an
   error**, where the new file's bytes were read as the old one's. The HTTP
   and object-store sources compare the `ETag` of every answer, or its date

@@ -136,6 +136,10 @@ pub(crate) struct UpdateState {
     /// The old free list's segments inside the file, checked against the
     /// records (the tail segment from `fEND` is rebuilt).
     pub(crate) free: Vec<FreeSegment>,
+    /// What the old free list names past where the walk of the records
+    /// stopped, in file order: whether it is free cannot be told. It is
+    /// neither written to nor marked, and stays in the list.
+    pub(crate) unproven: Vec<FreeSegment>,
     /// The old free list record.
     pub(crate) free_record: (FileOffset, u32),
     /// Records this session makes garbage: keys, key lists and what the
@@ -525,6 +529,14 @@ fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
         .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
 }
 
+/// Whether no byte is in two of the segments, which may be in any order.
+fn apart(segments: &[FreeSegment]) -> bool {
+    let mut sorted = segments.to_vec();
+    sorted.sort_by_key(|s| s.first);
+    let mut pairs = sorted.iter().zip(sorted.iter().skip(1));
+    pairs.all(|(a, b)| a.last < b.first)
+}
+
 /// Checks that a record is before the end the header gives: what is written
 /// after it would be over the record.
 fn in_file(header: &FileHeader, at: FileOffset, nbytes: u32) -> Result<()> {
@@ -558,9 +570,17 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
     Ok(())
 }
 
-/// What a walk of the records tells: the free segments inside the file, and
-/// where the records of blobs and of anchors are.
-fn free_and_blobs(reader: &crate::File) -> Result<(Vec<FreeSegment>, Records)> {
+/// What a walk of the records tells of a file.
+struct Walked {
+    /// The free segments inside the file, borne out by the records.
+    free: Vec<FreeSegment>,
+    /// Those that may be free, past where the walk stopped.
+    unproven: Vec<FreeSegment>,
+    /// Where the records of blobs and of anchors are.
+    blobs: Records,
+}
+
+fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
     // The free list, checked against the records: an interior segment is
     // kept only where the walk finds a gap (ROOT marks freed space).
     let old_free = reader.free_list()?;
@@ -568,7 +588,7 @@ fn free_and_blobs(reader: &crate::File) -> Result<(Vec<FreeSegment>, Records)> {
     let mut gaps = Vec::new();
     let mut blobs = Vec::new();
     let mut at = begin.get();
-    walk(reader.source(), begin, end, &[], &mut |s| {
+    let stopped = walk(reader.source(), begin, end, &[], &mut |s| {
         match s {
             Step::Gap { len } => {
                 gaps.push((at, at.saturating_add(len)));
@@ -584,13 +604,29 @@ fn free_and_blobs(reader: &crate::File) -> Result<(Vec<FreeSegment>, Records)> {
         }
         Ok(())
     })?;
-    let free = old_free
-        .iter()
-        .filter(|s| s.last < end)
-        .filter(|s| borne_out(&gaps, s))
-        .copied()
-        .collect();
-    Ok((free, blobs))
+    // One not written with the header names what was written since.
+    let current = reader.free_list_is_current(&old_free);
+    let inside: Vec<_> = old_free.into_iter().filter(|s| s.last < end).collect();
+    let (mut free, mut unproven) = (Vec::new(), Vec::new());
+    // A list that names a byte twice is damaged, and may name anything.
+    if apart(&inside) {
+        for s in inside {
+            if borne_out(&gaps, &s) {
+                free.push(s);
+            } else if current && stopped.is_some() && s.last.get() >= at {
+                // Free space without a marker (uproot's, some of ATLAS's)
+                // stops the walk, and what the list names from there on is
+                // not checked. Dropped, that space would be neither free
+                // nor a record.
+                unproven.push(s);
+            }
+        }
+    }
+    Ok(Walked {
+        free,
+        unproven: merge(unproven),
+        blobs,
+    })
 }
 
 /// Opens a file for update from a reader of its current bytes and a sink
@@ -622,7 +658,11 @@ pub(crate) fn open_sink(
     let keys = reader.root().raw_keys().to_vec();
     check_places(&header, &record, &keys)?;
 
-    let (free, blobs) = free_and_blobs(&reader)?;
+    let Walked {
+        free,
+        unproven,
+        blobs,
+    } = free_and_blobs(&reader)?;
     let old_infos = reader
         .streamer_infos()?
         .iter()
@@ -675,6 +715,7 @@ pub(crate) fn open_sink(
             old_end: header.end,
             header,
             free,
+            unproven,
             freed: Vec::new(),
             unshared: Vec::new(),
             gathered: HashSet::new(),
@@ -920,7 +961,8 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<Option<Dia
             .ok_or_else(|| Error::malformed("update"))?;
         (u.free.clone(), u.free_record)
     };
-    let (seek_free, nbytes_free, nfree) = file.write_free_list(&free)?;
+    let listed = with_unproven(file, &free);
+    let (seek_free, nbytes_free, nfree) = file.write_free_list(&listed)?;
     freed(file, old_free.0, old_free.1);
     let commit_list = (seek_free, nbytes_free);
     let (garbage, kept) = garbage(file, &[(seek_info, nbytes_info), commit_list])?;
@@ -1123,6 +1165,34 @@ fn mark(file: &mut WritableFile, s: &FreeSegment) -> Result<()> {
     Ok(())
 }
 
+/// The free list to write: `free`, sorted and apart, and what the old list
+/// names that could not be checked, but for what `free` has of it. The two
+/// are not joined where they touch: only `free` is marked.
+fn with_unproven(file: &WritableFile, free: &[FreeSegment]) -> Vec<FreeSegment> {
+    let mut free = free.to_vec();
+    free.sort_by_key(|s| s.first);
+    let mut out = free.clone();
+    for s in file.update.iter().flat_map(|u| &u.unproven) {
+        let mut first = s.first;
+        let from = free.partition_point(|f| f.last < s.first);
+        for f in free.iter().skip(from).take_while(|f| f.first <= s.last) {
+            if first < f.first {
+                let last = FileOffset::new(f.first.get() - 1);
+                out.push(FreeSegment { first, last });
+            }
+            first = first.max(FileOffset::new(f.last.get().saturating_add(1)));
+        }
+        if first <= s.last {
+            out.push(FreeSegment {
+                first,
+                last: s.last,
+            });
+        }
+    }
+    out.sort_by_key(|s| s.first);
+    out
+}
+
 /// After the commit: marks the `garbage` this session left as free space
 /// and lists it in a new free list, which a second header write makes
 /// current. The list the commit wrote (`commit_list`) is garbage from then
@@ -1147,7 +1217,8 @@ fn release(
     let mut all = merged;
     all.push(old_list);
     let all = merge(all);
-    let (seek, nbytes, nfree) = file.write_free_list(&all)?;
+    let listed = with_unproven(file, &all);
+    let (seek, nbytes, nfree) = file.write_free_list(&listed)?;
     sync(file)?;
     let header = file.header(seek, nbytes, seek_info, nbytes_info, nfree)?;
     file.write_out(FileOffset::new(0), &header)?;
@@ -1275,6 +1346,52 @@ mod tests {
         for path in [from, to] {
             std::fs::remove_file(path).expect("remove");
         }
+    }
+
+    /// What could not be checked stays in the list, but for what is free now,
+    /// and is neither joined to it nor written to.
+    #[test]
+    fn unproven_segments_stay_beside_the_free_ones() {
+        let bytes = with_trees();
+        let source = reader(bytes.clone(), false).expect("reader");
+        let sink = Box::new(Shared::with(&bytes));
+        let mut w = open_sink(source, sink, UpdateOptions::default(), false).expect("open");
+        assert_eq!(w.update.as_ref().expect("an update").unproven, []);
+        w.update.as_mut().expect("an update").unproven = vec![seg(100, 199), seg(300, 300)];
+        for (free, listed) in [
+            (vec![], vec![seg(100, 199), seg(300, 300)]),
+            (
+                vec![seg(200, 299), seg(50, 99)],
+                vec![seg(50, 99), seg(100, 199), seg(200, 299), seg(300, 300)],
+            ),
+            (
+                vec![seg(199, 300), seg(120, 130), seg(150, 150), seg(90, 100)],
+                vec![
+                    seg(90, 100),
+                    seg(101, 119),
+                    seg(120, 130),
+                    seg(131, 149),
+                    seg(150, 150),
+                    seg(151, 198),
+                    seg(199, 300),
+                ],
+            ),
+            (vec![seg(1, 1000)], vec![seg(1, 1000)]),
+        ] {
+            assert_eq!(with_unproven(&w, &free), listed);
+        }
+    }
+
+    /// Segments that touch are apart, in any order; one byte in two is not.
+    #[test]
+    fn a_byte_listed_twice_is_seen() {
+        assert!(apart(&[]));
+        assert!(apart(&[seg(5, 9)]));
+        assert!(apart(&[seg(20, 29), seg(5, 9), seg(10, 19)]));
+        assert!(!apart(&[seg(5, 10), seg(10, 19)]));
+        assert!(!apart(&[seg(20, 29), seg(5, 9), seg(9, 19)]));
+        assert!(!apart(&[seg(5, 9), seg(5, 9)]));
+        assert!(!apart(&[seg(5, 50), seg(10, 19)]));
     }
 
     /// A free segment is kept only inside a gap the records show.
