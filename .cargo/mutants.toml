@@ -530,7 +530,7 @@ exclude_re = [
     "replace \\| with \\^ in WBuffer::patch_byte_count",
     # Loops for ever when the walk ends inside a free segment (it steps to the
     # end and continues): a timeout, where a test would catch a wrong result.
-    "core/walk\\.rs:\\d+:\\d+: replace < with <= in walk$",
+    "core/walk\\.rs:\\d+:\\d+: replace < with <= in walk_with$",
     # With < the eviction loop keeps popping an empty list forever: the first
     # read hangs, and a test cannot tell a hang from slowness.
     "cache\\.rs:\\d+:\\d+: replace > with < in <impl ReadAt for ReadCache<S>>::read_at$",

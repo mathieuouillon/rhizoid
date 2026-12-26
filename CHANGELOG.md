@@ -110,7 +110,7 @@ All notable changes, per release.
   files, and those of uproot) dropped that space, and all the free space
   after it, from the file's list: `File::check` then refused the file, and
   the space was never used again. The list is now believed where there is
-  neither a record nor a marker, if what follows is one.
+  neither a record nor a marker, up to the first record found there.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come

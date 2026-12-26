@@ -808,6 +808,63 @@ fn files_with_damaged_keys_are_copied() {
     );
 }
 
+/// A free list that is damaged and names objects in use does not get them
+/// written over, wherever it says the free space ends: in space with no
+/// marker, nothing but the records says what is free.
+#[test]
+fn a_free_list_that_lies_frees_no_object() {
+    let dir = Dir::new("lies");
+    let path = dir.0.join("f.root");
+    let f = FileWriter::create(
+        &path,
+        WriteOptions::new().compression(rhizoid_io::Compression::NONE),
+    )
+    .expect("create");
+    // Bytes that read as markers: 0xC3A9, again and again.
+    let text = "\u{e9}".repeat(400);
+    for name in ["a", "first", "b", "c"] {
+        f.put(name, &Named::new(name, &text)).expect("put");
+    }
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let root = file.root();
+    let at = |name: &str| root.key(name, None).expect("key").offset().get();
+    let (hole, b, c) = (at("first"), at("b"), at("c"));
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("first").expect("remove");
+    f.finish().expect("finish");
+    let mut bytes = std::fs::read(&path).expect("read");
+    let small = |n: u64| usize::try_from(n).expect("small");
+    bytes[small(hole)..small(hole) + 4].fill(0);
+    // The segment in the free list: its version, its first byte, its last.
+    let says = |last: u64| {
+        let mut segment = 1u16.to_be_bytes().to_vec();
+        for n in [hole, last] {
+            segment.extend(u32::try_from(n).expect("small").to_be_bytes());
+        }
+        segment
+    };
+    let listed = says(b - 1);
+    let found: Vec<usize> = (0..bytes.len() - listed.len())
+        .filter(|&i| bytes[i..].starts_with(&listed))
+        .collect();
+    assert_eq!(found.len(), 1, "the free list names the space");
+    for last in [b, b + 100, b + 101, b + 700, c - 1, c + 300] {
+        bytes[found[0]..found[0] + listed.len()].copy_from_slice(&says(last));
+        std::fs::write(&path, &bytes).expect("write");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        // Longer than the space there is.
+        f.put("n", &Named::new("n", "n".repeat(1100))).expect("put");
+        f.finish().expect("finish");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        for name in ["a", "b", "c"] {
+            let read = file.get::<Named>(name).expect(name);
+            assert_eq!(read, Named::new(name, &text), "{last}");
+        }
+        assert!(file.check().expect("check").is_ok(), "{last}");
+    }
+}
+
 /// Free space without a marker, which ATLAS's files have and uproot leaves:
 /// an update keeps it in the free list, and uses it. It dropped it and all
 /// the free space after it, and `check` then refused the file.

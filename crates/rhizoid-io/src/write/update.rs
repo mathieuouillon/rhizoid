@@ -36,7 +36,7 @@ use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
-use crate::core::walk::{Step, walk_doubting};
+use crate::core::walk::{Step, normalized, walk_doubting};
 use crate::file::{Allowance, ReadOptions, Strictness};
 use crate::streamer::{self, Deep, StreamerInfo};
 use crate::url_hint::{PathUse, hint_url};
@@ -515,14 +515,24 @@ pub(super) fn reader(
     )
 }
 
-/// Whether the records bear a free segment out: it lies inside one of
-/// `gaps` (each from its start to past its end, in file order).
-fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
-    // The gap a segment starts in is found by bisection.
-    gaps.partition_point(|&(a, _)| a <= s.first.get())
-        .checked_sub(1)
-        .and_then(|i| gaps.get(i))
-        .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
+/// What of `free` the records bear out: what lies inside one of `gaps` (each
+/// from its start to past its end, in file order).
+fn borne_out(gaps: &[(u64, u64)], free: &[FreeSegment]) -> Vec<FreeSegment> {
+    let mut out = Vec::new();
+    // Neither overlaps itself, so both are gone through once.
+    for s in normalized(free) {
+        let from = gaps.partition_point(|&(_, b)| b <= s.first.get());
+        let inside = gaps.iter().skip(from);
+        out.extend(
+            inside
+                .take_while(|&&(a, _)| a <= s.last.get())
+                .map(|&(a, b)| FreeSegment {
+                    first: s.first.max(FileOffset::new(a)),
+                    last: s.last.min(FileOffset::new(b.saturating_sub(1))),
+                }),
+        );
+    }
+    out
 }
 
 /// Checks that a record is before the end the header gives: what is written
@@ -585,13 +595,8 @@ fn free_and_blobs(reader: &crate::File) -> Result<(Vec<FreeSegment>, Records)> {
         }
         Ok(())
     })?;
-    let free = old_free
-        .iter()
-        .filter(|s| s.last < end)
-        .filter(|s| borne_out(&gaps, s))
-        .copied()
-        .collect();
-    Ok((free, blobs))
+    let inside: Vec<FreeSegment> = old_free.iter().filter(|s| s.last < end).copied().collect();
+    Ok((borne_out(&gaps, &inside), blobs))
 }
 
 /// Opens a file for update from a reader of its current bytes and a sink
@@ -1278,20 +1283,24 @@ mod tests {
         }
     }
 
-    /// A free segment is kept only inside a gap the records show.
+    /// Of the free list, only what is in a gap the records show is kept.
     #[test]
     fn free_segments_are_borne_out_by_gaps() {
         let gaps = [(100, 200), (500, 510)];
-        assert!(borne_out(&gaps, &seg(100, 199)));
-        assert!(borne_out(&gaps, &seg(150, 160)));
-        assert!(borne_out(&gaps, &seg(500, 509)));
-        // One byte past its gap, before it, between two, or inverted.
-        assert!(!borne_out(&gaps, &seg(100, 200)));
-        assert!(!borne_out(&gaps, &seg(99, 150)));
-        assert!(!borne_out(&gaps, &seg(300, 310)));
-        assert!(!borne_out(&gaps, &seg(190, 505)));
-        assert!(!borne_out(&gaps, &seg(160, 150)));
-        assert!(!borne_out(&[], &seg(100, 199)));
+        let kept = |first, last| borne_out(&gaps, &[seg(first, last)]);
+        for (first, last) in [(100, 199), (150, 160), (500, 509)] {
+            assert_eq!(kept(first, last), [seg(first, last)]);
+        }
+        // Past its gap, before it, over two, between two, or inverted.
+        assert_eq!(kept(100, 200), [seg(100, 199)]);
+        assert_eq!(kept(99, 150), [seg(100, 150)]);
+        assert_eq!(kept(190, 505), [seg(190, 199), seg(500, 505)]);
+        assert_eq!(kept(200, 499), []);
+        assert_eq!(kept(160, 150), []);
+        assert_eq!(borne_out(&[], &[seg(100, 199)]), []);
+        // Said twice, it is free once.
+        let twice = [seg(150, 190), seg(100, 160), seg(100, 160)];
+        assert_eq!(borne_out(&gaps, &twice), [seg(100, 190)]);
     }
 
     /// A folder, removed when dropped.
