@@ -26,7 +26,7 @@ use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{Named, each_branch, has};
-use super::used::{baskets_in, branches_in, hidden, names_a_branch};
+use super::used::{baskets_in, branch_tags, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
 /// The member of a branch that names its baskets.
@@ -109,15 +109,18 @@ impl CompactOptions {
 /// `InvalidInput` if `to` is `from`; those of [`File::open`], of
 /// [`FileWriter::create`](crate::FileWriter::create), and of opening a file that a branch keeps
 /// its baskets in ([`OtherFiles`](crate::OtherFiles)); `Unsupported`
-/// for an `RNTuple` whose attribute sets cannot be read, for an object that
-/// holds a tree, but is not all decoded or whose tree keeps baskets in
-/// another file, for a tree that does and holds another tree, for a file that
+/// for an `RNTuple` whose attribute sets cannot be read, for an object with
+/// a part that is not decoded and may hold a tree, or with a tree that keeps
+/// baskets in another file, for a tree that does and holds another tree, for a file that
 /// was not closed, for a branch with more entries than its tree or with
 /// entries in no basket, and for a tree with a table of references
 /// (`TBranchRef`) that keeps baskets in another file with processes
 /// (`TProcessID`s); `Malformed` for a
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
-/// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
+/// of ROOT 3's layout names in 32 bits, that would move past 2 GiB, and for an object past
+/// [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes),
+/// which may hold a tree. An object that is damaged is copied as it is
+/// stored. On an
 /// error `to` is as it was, unless the error says that the new file is in
 /// place (its directory could not be synced). If only the last rename fails,
 /// the new file, whole, is kept beside it, and the error says where.
@@ -317,7 +320,7 @@ impl Mover {
                 let Value::Object(read) = decoded.read else {
                     return Err(hidden(&key.class_name));
                 };
-                in_this_file(&read)?;
+                in_this_file(&read, &branch_tags(&object, key.key_len))?;
                 let compression = self.compression_of(key, out)?;
                 self.move_baskets(out, at, (&key.name, &mut object), decoded.watched)?;
                 return out.copy_object(at, key, &object, compression);
@@ -333,22 +336,32 @@ impl Mover {
             }
             Ok(_) => {}
             // Damaged: it cannot be read in the copy either, whatever it held.
-            Err(e)
-                if !e.source_failed()
-                    && matches!(
-                        e.kind(),
-                        ErrorKind::Malformed | ErrorKind::UnexpectedEof | ErrorKind::Decompress
-                    ) => {}
+            Err(e) if self.is_damage(&e, key)? => {}
             Err(e) => return Err(e),
         }
         let (_, moved) = self.record(out, at, key.seek_key.get(), Some(key.cycle))?;
-        let moved = moved
-            .ok_or_else(|| Error::malformed("two keys of a directory name the same record"))?;
-        if let Some(u) = out.update.as_mut() {
-            u.copied
-                .push((moved.seek_key, self.file.clone(), key.clone()));
+        moved.ok_or_else(|| Error::malformed("two keys of a directory name the same record"))
+    }
+
+    /// Whether `e`, the error of reading the object of `key`, says that it is
+    /// damaged: not one of the source, nor one of an object that is larger
+    /// than the limit, unless what is stored is not as large as it says.
+    fn is_damage(&self, e: &Error, key: &KeyHeader) -> Result<bool> {
+        if e.source_failed() {
+            return Ok(false);
         }
-        Ok(moved)
+        Ok(match e.kind() {
+            ErrorKind::Malformed
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::Decompress
+            | ErrorKind::UnknownCompression => true,
+            ErrorKind::LimitExceeded if key.is_compressed() => {
+                let stored = self.file.stored_record(key.seek_key, key.nbytes)?;
+                let data = stored.get(usize::from(key.key_len)..).unwrap_or_default();
+                compress::unpacked_len(data) != Some(u64::from(key.obj_len))
+            }
+            _ => false,
+        })
     }
 
     /// Reads `object`, that of `key`.
@@ -479,7 +492,7 @@ impl Mover {
             let encoded = out.encode_dyn(at, &key.name, &tree, u32::from(key.key_len))?;
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
-        in_this_file(&read)?;
+        in_this_file(&read, &branch_tags(&object, key.key_len))?;
         self.move_baskets(out, at, (&key.name, &mut object), decoded.watched)?;
         out.copy_object(at, &moved_key, &object, compression)
     }
@@ -499,11 +512,13 @@ impl Mover {
             own += seeks.filter(|&seek| seek > 0).count();
             Ok(())
         })?;
-        let all = match baskets_in(&tree) {
+        let all = match baskets_in(&tree, None) {
             // What a decoder reads may be in what is kept as it is stored.
             Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let object = self.file.read_object(key, &key.name)?;
+                let tags = branch_tags(&object, key.key_len);
                 match self.file.object_at(key, key.name.clone(), true)? {
-                    (Value::Object(read), _) => baskets_in(&read)?,
+                    (Value::Object(read), _) => baskets_in(&read, Some(&tags))?,
                     _ => return Err(e),
                 }
             }
@@ -1275,10 +1290,10 @@ fn write_kept(
 }
 
 /// Checks that no branch in `object`, at any depth, keeps its baskets in
-/// another file: those of a tree in a list, or in another tree, are not
+/// another file (`tags` as in [`branches_in`]): those of a tree in a list, or in another tree, are not
 /// brought into one.
-fn in_this_file(object: &DynObject) -> Result<()> {
-    for branch in branches_in(object)? {
+fn in_this_file(object: &DynObject, tags: &HashSet<[u8; 4]>) -> Result<()> {
+    for branch in branches_in(object, Some(tags))? {
         let file = text(branch, "fFileName");
         if !file.is_empty() {
             return Err(Error::unsupported(format!(
@@ -1579,8 +1594,8 @@ mod tests {
             let tree = DynObject::new("TTree").with("fBranches", Value::List(vec![object(branch)]));
             DynObject::new("TList").with("fObjects", Value::List(vec![object(tree)]))
         };
-        in_this_file(&list("")).expect("in this file");
-        let e = in_this_file(&list("other.root")).expect_err("elsewhere");
+        in_this_file(&list(""), &HashSet::new()).expect("in this file");
+        let e = in_this_file(&list("other.root"), &HashSet::new()).expect_err("elsewhere");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),

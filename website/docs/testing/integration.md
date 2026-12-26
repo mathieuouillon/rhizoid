@@ -225,6 +225,9 @@ whole objects.
   but for the baskets another tree is on; random sessions of updates keep all that is left;
   compacted and merged files hold what they did, of ROOT and uproot too; what does not go
   together is refused, and nothing written.
+- `copied_objects.rs`: what names a place or a process of its file still does once copied:
+  a tree in a list its baskets, a reference its object, as ROOT follows it; what cannot is
+  refused.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
@@ -342,6 +345,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `paths/trees/root_paths.root` | ROOT, `root_paths.C` | a branch whose baskets are in a file of a sibling directory, named with `..` |
 | `root_tuples.root` | ROOT 6.38 on Linux, `root_tuples.C` (ACLiC) | a class with a `std::tuple` and a vector of them, under a key and in a tree, split and kept whole: their members last first, as libstdc++ lays them out |
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
+| `root_process_references_*.root`, `root_copied_objects.root` | ROOT, `root_process_references.C`, `root_copied_objects.C` | references to objects of two ROOT processes; trees that hold numbers of processes, are in a list, keep baskets elsewhere, are referred to, or hold an object that is not described |
 | `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
 | `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts (of x twice or thrice too, `gaus[x,x]`), linear parts, sampled points, `CONV`, powers in parentheses beside a comma or a `:` |

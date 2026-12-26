@@ -186,11 +186,32 @@ fn damaged_objects_are_copied_as_they_are() {
     bytes[at..at + 40].fill(0xff);
     std::fs::write(&from, bytes).expect("write");
     let read = |path: &Path| open(path).get_dyn("list").map_err(|e| e.kind());
-    let damage = read(&from).expect_err("damaged");
     let to = dir.path("compact.root");
-    rhizoid_io::compact(&from, &to, CompactOptions::new()).expect("compact");
-    assert_eq!(read(&to).expect_err("damaged"), damage);
-    assert_eq!(baskets(&to, "info"), baskets(&from, "info"));
+    let copied = |damage: ErrorKind| {
+        assert_eq!(read(&from).expect_err("damaged"), damage);
+        rhizoid_io::compact(&from, &to, CompactOptions::new()).expect("compact");
+        assert_eq!(read(&to).expect_err("damaged"), damage);
+        assert_eq!(baskets(&to, "info"), baskets(&from, "info"));
+    };
+    copied(ErrorKind::Decompress);
+
+    // The same of a compression that is none, and of a length past the limit
+    // that what is stored has not.
+    let whole = std::fs::read(data("root_shared_trees.root")).expect("read");
+    let key = whole.windows(name.len()).position(|w| w == name);
+    let key = key.expect("the list's key") - 26;
+    let data_at = key + usize::from(u16::from_be_bytes([whole[key + 14], whole[key + 15]]));
+    let mut bytes = whole.clone();
+    bytes[data_at..data_at + 2].copy_from_slice(b"QQ");
+    std::fs::write(&from, bytes).expect("write");
+    copied(ErrorKind::UnknownCompression);
+    // The record's key, and that of the directory's list of keys.
+    let mut bytes = whole.clone();
+    for at in (0..whole.len()).filter(|&at| whole[at..].starts_with(name)) {
+        bytes[at - 20..at - 16].copy_from_slice(&0x7fff_ffff_u32.to_be_bytes());
+    }
+    std::fs::write(&from, bytes).expect("write");
+    copied(ErrorKind::LimitExceeded);
 }
 
 /// An object past the limit of the options is not copied unseen: it may
@@ -198,11 +219,22 @@ fn damaged_objects_are_copied_as_they_are() {
 #[test]
 fn objects_past_the_limit_are_refused() {
     let dir = Dir::new("limit");
-    let options = ReadOptions::new().limits(rhizoid_io::ReadLimits::new().max_object_bytes(100));
-    let from = File::open(data("root_shared_trees.root"), options).expect("open");
+    let path = dir.path("long.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let long = DynObject::new("TObjString").with("fString", "a".repeat(200_000));
+    f.put("long", &long).expect("put");
+    f.finish().expect("finish");
+    let limits = rhizoid_io::ReadLimits::new().max_object_bytes(100_000);
+    let from = File::open(&path, ReadOptions::new().limits(limits)).expect("open");
     let f = FileWriter::create(dir.path("out.root"), WriteOptions::new()).expect("create");
-    let e = f.copy_from(&from, "list").expect_err("refused");
+    let e = f.copy_from(&from, "long").expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+    assert!(
+        e.to_string()
+            .contains("byte limit (`ReadLimits::max_object_bytes`)"),
+        "{e}"
+    );
+    assert!(e.to_string().contains("in key `long`"), "{e}");
 }
 
 const FILES: [&str; 2] = [
@@ -421,5 +453,56 @@ fn trees_with_references_are_copied_where_their_processes_keep_their_numbers() {
     follows(&merged, ["", ""]);
     if let Some(found) = followed(&merged) {
         assert_eq!(found, named(4).chain(named(1)).collect::<Vec<_>>());
+    }
+}
+
+/// Of `root_copied_objects.C`.
+const NAMING: &str = "root_copied_objects.root";
+
+/// A new file at `path` of the objects `keys` of `NAMING`, after `first`
+/// ones of the first of `FILES`.
+fn copied(path: &Path, first: &[&str], keys: &[&str]) -> rhizoid_io::Result<()> {
+    let f = FileWriter::create(path, WriteOptions::new()).expect("create");
+    for key in first {
+        f.copy_from(&open(&data(FILES[0])), key).expect("copy");
+    }
+    for key in keys {
+        f.copy_from(&open(&data(NAMING)), key)?;
+    }
+    f.finish()
+}
+
+/// A tree in a list, or in another tree, whose baskets are in another file is
+/// refused: they would stay there.
+#[test]
+fn trees_inside_objects_with_baskets_elsewhere_are_refused() {
+    let dir = Dir::new("elsewhere");
+    for (key, class) in [("elsewhere", "TList"), ("outer", "TTree")] {
+        let e = copied(&dir.path("out.root"), &[], &[key]).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let why = format!(
+            "a {class} that holds a tree whose branch `x` keeps its baskets in `beside.root`"
+        );
+        assert!(e.to_string().contains(&why), "{e}");
+    }
+}
+
+/// A tree with an object that is not decoded in its user info is copied, as
+/// that names no branch.
+#[test]
+fn trees_with_undecoded_objects_are_copied() {
+    let dir = Dir::new("undecoded");
+    let [one, whole, merged] = ["one.root", "compact.root", "merged.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["hidden"]).expect("copy");
+    rhizoid_io::compact(&one, &whole, CompactOptions::new()).expect("compact");
+    rhizoid_io::merge([&one], &merged, MergeOptions::new()).expect("merge");
+    for path in [&one, &whole, &merged] {
+        assert_eq!(baskets(path, "hidden"), baskets(&data(NAMING), "hidden"));
+        let tree = open(path).get_dyn("hidden").expect("hidden");
+        let info = tree.get("fUserInfo").and_then(Value::as_object);
+        let Some(Value::List(items)) = info.and_then(|i| i.get("fObjects")) else {
+            unreachable!("a list");
+        };
+        assert!(matches!(&items[0], Value::Opaque { class, .. } if class == "CoHidden"));
     }
 }

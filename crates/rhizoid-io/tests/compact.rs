@@ -344,6 +344,12 @@ fn files_of_other_writers_compact(part: usize) {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()) {
             Ok(len) => len,
+            // A list in it holds a tree whose baskets are in another file.
+            Err(e) if name == "root_copied_objects.root" => {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+                assert!(e.to_string().contains("in key `elsewhere`"), "{e}");
+                continue;
+            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;

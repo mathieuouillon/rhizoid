@@ -427,9 +427,6 @@ fn mark_used(
         .map(|(at, baskets)| (*at, baskets))
         .collect();
     let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
-    let copied: HashMap<FileOffset, _> = (u.copied.iter())
-        .map(|(at, from, key)| (*at, (from, key)))
-        .collect();
     let mut directories = Allowance::of_directories(u.reader.len());
     // The records read, by where they are. The directories this session
     // loaded are as it leaves them, the others as they were.
@@ -472,13 +469,6 @@ fn mark_used(
                 Some(baskets) => baskets.iter().for_each(|&b| found.mark_record(b)),
                 None => unread = Some(hidden(&key.class_name)),
             }
-            continue;
-        }
-        if let Some((from, key)) = copied.get(&key.seek_key) {
-            unread = match if_read(from.read_object(key, &key.name))? {
-                Ok(bytes) => names_a_branch(&bytes).then(|| hidden(&key.class_name)),
-                Err(e) => Some(e),
-            };
             continue;
         }
         // The rest of what this session wrote has its data past the old
@@ -542,9 +532,10 @@ pub(super) fn uses(
     if !names_a_branch(&bytes) {
         return Ok(Vec::new());
     }
+    let tags = branch_tags(&bytes, key.key_len);
     drop(bytes);
     match reader.object_at(key, key.name.clone(), true)? {
-        (Value::Object(object), _) => baskets_in(&object),
+        (Value::Object(object), _) => baskets_in(&object, Some(&tags)),
         _ => Err(hidden(&key.class_name)),
     }
 }
@@ -554,13 +545,33 @@ pub(super) fn uses(
 /// or a list holds after its class, and the first of a class after a tag
 /// and the class's name.
 pub(super) fn names_a_branch(bytes: &[u8]) -> bool {
-    let tags = [b"\xff\xff\xff\xffTBran", b"\xff\xff\xff\xffTLeaf"];
-    bytes.windows(9).any(|w| tags.iter().any(|tag| w == *tag))
+    bytes.windows(9).any(is_branch_tag)
+}
+
+fn is_branch_tag(bytes: &[u8]) -> bool {
+    bytes == b"\xff\xff\xff\xffTBran" || bytes == b"\xff\xff\xff\xffTLeaf"
+}
+
+/// The tags by which the object of a key says again a class of branches or
+/// leaves that it named: where it did, counted from the start of the key,
+/// which has `key_len` bytes, and 2 (`kMapOffset`), with the top bit set.
+pub(super) fn branch_tags(object: &[u8], key_len: u16) -> HashSet<[u8; 4]> {
+    let named = object.windows(9).enumerate();
+    named
+        .filter(|(_, w)| is_branch_tag(w))
+        .filter_map(|(at, _)| {
+            let at = u32::try_from(at)
+                .ok()?
+                .checked_add(u32::from(key_len) + 2)?;
+            Some((at | 0x8000_0000).to_be_bytes())
+        })
+        .collect()
 }
 
 pub(super) fn hidden(class: &str) -> Error {
     Error::unsupported(format!(
-        "an object of class {class} that is not decoded may hold a tree"
+        "an object of class {class} that is not decoded may hold a tree: give a decoder of \
+         its class (`ReadOptions::decoders`)"
     ))
 }
 
@@ -573,9 +584,9 @@ pub(super) fn hidden(class: &str) -> Error {
 ///
 /// `Unsupported` if a part of the object that is not decoded may hold a
 /// branch.
-pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
+pub(super) fn baskets_in(object: &DynObject, tags: Option<&HashSet<[u8; 4]>>) -> Result<Records> {
     let mut out = Vec::new();
-    for branch in branches_in(object)? {
+    for branch in branches_in(object, tags)? {
         let bytes = i64_array(branch, "fBasketBytes")?;
         branch.member("fBasketSeek")?;
         for (i, seek) in i64_array(branch, "fBasketSeek")?.into_iter().enumerate() {
@@ -589,12 +600,17 @@ pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
 }
 
 /// Every branch in `object` (the part of it that has baskets), at any depth.
+/// `tags` are the [`branch_tags`] of its bytes, if they are known: a part
+/// that is not decoded holds no branch if it has none of them.
 ///
 /// # Errors
 ///
 /// `Unsupported` if a part of the object that is not decoded may hold a
 /// branch.
-pub(super) fn branches_in(object: &DynObject) -> Result<Vec<&DynObject>> {
+pub(super) fn branches_in<'o>(
+    object: &'o DynObject,
+    tags: Option<&HashSet<[u8; 4]>>,
+) -> Result<Vec<&'o DynObject>> {
     let mut out = Vec::new();
     let mut objects = vec![object];
     let mut values: Vec<&Value> = Vec::new();
@@ -615,14 +631,16 @@ pub(super) fn branches_in(object: &DynObject) -> Result<Vec<&DynObject>> {
                     if class.starts_with("TBranch") || names_a_branch(bytes) {
                         return Err(hidden(class));
                     }
-                    undecoded = Some(class);
+                    // A class named before is not named again, but referred to.
+                    if tags.is_none_or(|tags| bytes.windows(4).any(|w| tags.contains(w))) {
+                        undecoded = Some(class);
+                    }
                 }
                 _ => {}
             }
         }
     }
     match undecoded {
-        // A class named before is not named again, but referred to.
         Some(class) if !out.is_empty() => Err(hidden(class)),
         _ => Ok(out),
     }
@@ -709,7 +727,7 @@ mod tests {
                     .with("fUserInfo", Value::List(vec![object(inner.clone()), extra])),
             )
         };
-        let mut found = baskets_in(&tree(Value::Null)).expect("read");
+        let mut found = baskets_in(&tree(Value::Null), None).expect("read");
         found.sort_unstable();
         let places = [100, 101, 200, 201, 300, 301];
         assert_eq!(
@@ -721,22 +739,39 @@ mod tests {
             bytes: bytes.to_vec(),
         };
         for known in ["TBasket", "TTreeIndex"] {
-            assert!(baskets_in(&tree(opaque(known, b"x"))).is_ok(), "{known}");
+            assert!(
+                baskets_in(&tree(opaque(known, b"x")), None).is_ok(),
+                "{known}"
+            );
         }
-        let e = baskets_in(&tree(opaque("Mine", b"x"))).expect_err("may be a tree");
+        let e = baskets_in(&tree(opaque("Mine", b"x")), None).expect_err("may be a tree");
         assert_eq!(
             e.to_string(),
-            "an object of class Mine that is not decoded may hold a tree"
+            "an object of class Mine that is not decoded may hold a tree: give a decoder of its \
+             class (`ReadOptions::decoders`)"
         );
+        // It has none that refers to no class of the branches there.
+        let tags = HashSet::from([[0x80, 0, 1, 2]]);
+        let refers = |bytes: &[u8]| baskets_in(&tree(opaque("Mine", bytes)), Some(&tags)).is_err();
+        assert!(refers(b"a\x80\x00\x01\x02b"));
+        assert!(!refers(b"a\x80\x00\x01\x03b"));
+        assert!(refers(b"\xff\xff\xff\xffTBranch\0"));
         // With no branch before it, one would be named.
         let alone = |bytes: &[u8]| {
-            baskets_in(&DynObject::new("TList").with("a", opaque("Mine", bytes))).is_ok()
+            baskets_in(
+                &DynObject::new("TList").with("a", opaque("Mine", bytes)),
+                None,
+            )
+            .is_ok()
         };
         assert!(alone(b"TBranch, \xff\xff\xff\xffTBox"));
         assert!(!alone(b"..\xff\xff\xff\xffTBranch\0"));
         assert!(!alone(b"..\xff\xff\xff\xffTLeafI\0"));
         let one = DynObject::new("TList").with("a", opaque("TBranchObject", b""));
-        assert!(baskets_in(&one).is_err());
-        assert!(baskets_in(&DynObject::new("TBranch")).is_err(), "no places");
+        assert!(baskets_in(&one, None).is_err());
+        assert!(
+            baskets_in(&DynObject::new("TBranch"), None).is_err(),
+            "no places"
+        );
     }
 }

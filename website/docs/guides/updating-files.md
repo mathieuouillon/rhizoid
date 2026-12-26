@@ -423,7 +423,10 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
   branch with more entries than its tree; a tree with a table of references
   (`TBranchRef`) whose baskets are in another file that has processes
   (`TProcessID`s); a tree in a list, or in another tree, whose baskets are in another
-  file; and an object not all decoded that may hold a tree. From a shell, `--other-files DIR_OR_URL` allows other places.
+  file; and an object with a part that is not decoded and may hold a tree. An object larger than
+  `ReadLimits::max_object_bytes` is refused too (`LimitExceeded`), as it is not looked
+  into. From a shell, `--other-files DIR_OR_URL` allows other places, and
+  `--max-object-bytes BYTES` larger objects.
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 

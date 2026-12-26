@@ -140,9 +140,11 @@ All notable changes, per release.
   another tree's user info. The copy named the places the baskets had in the
   old file, where the new one has something else, and nothing said so.
   Refused (`Unsupported`): merging a tree with another in its user info, a
-  tree in a list with baskets in another file, and an object not all decoded
-  that may hold a tree. Objects are now unpacked to be looked into; baskets
-  and pages are still not. A list copied within the file it is in no longer
+  tree in a list with baskets in another file, and an object with a part that
+  is not decoded and refers to a class of branches. Objects are now unpacked
+  to be looked into; baskets and pages are still not. One past
+  `ReadLimits::max_object_bytes` is then refused; the command line has
+  `--max-object-bytes` to allow it. A list copied within the file it is in no longer
   shares its tree's baskets with it.
 - `merge` refuses a branch that is signed in one file and unsigned in
   another (`x/I` and `x/i`), as it does other branches that differ: it

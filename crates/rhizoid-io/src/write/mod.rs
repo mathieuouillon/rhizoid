@@ -1744,7 +1744,7 @@ impl WritableFile {
         if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
             let baskets = match object.class() {
                 "ROOT::RNTuple" => None,
-                _ => used::baskets_in(object).ok(),
+                _ => used::baskets_in(object, None).ok(),
             };
             if baskets.as_ref().is_none_or(|b| !b.is_empty()) {
                 u.put_as_objects.push((at, baskets));
