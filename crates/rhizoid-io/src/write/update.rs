@@ -136,10 +136,9 @@ pub(crate) struct UpdateState {
     /// The old free list's segments inside the file, checked against the
     /// records (the tail segment from `fEND` is rebuilt).
     pub(crate) free: Vec<FreeSegment>,
-    /// What the old free list names and the records do not bear out for
-    /// sure, in file order: past where their walk stopped, or all of a list
-    /// that is damaged. It is neither written to nor marked, and stays in
-    /// the list.
+    /// What the old free list names past where the walk of the records
+    /// stopped, in file order: whether it is free cannot be told. It is
+    /// neither written to nor marked, and stays in the list.
     pub(crate) unproven: Vec<FreeSegment>,
     /// The old free list record.
     pub(crate) free_record: (FileOffset, u32),
@@ -575,8 +574,7 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
 struct Walked {
     /// The free segments inside the file, borne out by the records.
     free: Vec<FreeSegment>,
-    /// Those that may be free: past where the walk stopped, or of a list that
-    /// names a byte twice.
+    /// Those that may be free, past where the walk stopped.
     unproven: Vec<FreeSegment>,
     /// Where the records of blobs and of anchors are.
     blobs: Records,
@@ -606,19 +604,22 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
         }
         Ok(())
     })?;
+    // One not written with the header names what was written since.
+    let current = reader.free_list_is_current(&old_free);
     let inside: Vec<_> = old_free.into_iter().filter(|s| s.last < end).collect();
-    // A list that names a byte twice is damaged, and may name anything.
-    let sound = apart(&inside);
-    // Free space without a marker (uproot's, some of ATLAS's) stops the walk,
-    // and what the list names from there on is not checked. Dropped, that
-    // space would be neither free nor a record.
     let (mut free, mut unproven) = (Vec::new(), Vec::new());
-    for s in inside {
-        let gap = borne_out(&gaps, &s);
-        if gap && sound {
-            free.push(s);
-        } else if gap || (stopped.is_some() && s.last.get() >= at) {
-            unproven.push(s);
+    // A list that names a byte twice is damaged, and may name anything.
+    if apart(&inside) {
+        for s in inside {
+            if borne_out(&gaps, &s) {
+                free.push(s);
+            } else if current && stopped.is_some() && s.last.get() >= at {
+                // Free space without a marker (uproot's, some of ATLAS's)
+                // stops the walk, and what the list names from there on is
+                // not checked. Dropped, that space would be neither free
+                // nor a record.
+                unproven.push(s);
+            }
         }
     }
     Ok(Walked {

@@ -833,6 +833,11 @@ fn free_list(bytes: &[u8]) -> Vec<(usize, u64, u64)> {
         .collect()
 }
 
+/// Whether the free list of a file names a byte.
+fn names(bytes: &[u8], at: u64) -> bool {
+    free_list(bytes).iter().any(|s| s.1 <= at && at <= s.2)
+}
+
 /// Where the free list of a file names a segment.
 fn listed_at(bytes: &[u8], first: u64, last: u64) -> usize {
     let segments = free_list(bytes);
@@ -888,7 +893,34 @@ fn space_listed_twice_is_not_written_to() {
     let gap = small(at[1])..small(at[2]);
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after[gap.clone()], bytes[gap], "written to");
-    listed_at(&after, at[1], at[2] - 1);
+    assert!(!names(&after, at[1]), "a damaged list is not kept");
+}
+
+/// A free list older than the file's end, as ROOT leaves in a file it saves
+/// (`AutoSave("SaveSelf")`) and does not close, names what was written
+/// since: it is not kept, or ROOT would write over that.
+#[test]
+fn a_free_list_that_is_not_current_is_not_kept() {
+    let dir = Dir::new("old-list");
+    let path = dir.0.join("f.root");
+    let at = with_removed(&path, &["a", "x", "b", "y", "c"], &["x", "y"]);
+    let mut bytes = std::fs::read(&path).expect("read");
+    let small = |n: u64| usize::try_from(n).expect("small");
+    bytes[small(at[1])..][..4].fill(0);
+    listed_at(&bytes, at[3], at[4] - 1);
+    // The end of the file moves, by a gap; the list does not say so.
+    let end = u32::try_from(bytes.len()).expect("small");
+    assert_eq!(bytes[12..16], end.to_be_bytes());
+    bytes[12..16].copy_from_slice(&(end + 20).to_be_bytes());
+    bytes.extend((-20_i32).to_be_bytes());
+    bytes.extend([0; 16]);
+    std::fs::write(&path, &bytes).expect("write");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "")).expect("put");
+    f.finish().expect("finish");
+    let after = std::fs::read(&path).expect("read");
+    assert!(!names(&after, at[1]) && !names(&after, at[3]));
 }
 
 /// A free segment that is a record, where the records can be followed, is
@@ -906,11 +938,8 @@ fn a_record_that_is_listed_is_dropped_from_the_list() {
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.put("n", &Named::new("n", "")).expect("put");
     f.finish().expect("finish");
-    let list = free_list(&std::fs::read(&path).expect("read"));
-    assert!(
-        !list.iter().any(|s| s.1 <= at[2] && at[2] <= s.2),
-        "the list names an object: {list:?}"
-    );
+    let after = std::fs::read(&path).expect("read");
+    assert!(!names(&after, at[2]), "the list names an object");
 }
 
 /// A free segment that goes on past where the records can be followed stays

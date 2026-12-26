@@ -1412,7 +1412,7 @@ impl File {
     /// Whether the free list, read as `segments`, was written with the
     /// header, as closing a file does. ROOT's `AutoSave("SaveSelf")` moves
     /// the header's end and leaves the list as it was, or missing.
-    fn free_list_is_current(&self, segments: &[FreeSegment]) -> bool {
+    pub(crate) fn free_list_is_current(&self, segments: &[FreeSegment]) -> bool {
         let h = &self.inner.header;
         // The space past the end is free. Some files of ROOT 6.18 say it
         // starts 10 bytes before; there, the list is the last record.
