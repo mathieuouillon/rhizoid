@@ -519,10 +519,11 @@ mod tests {
         }
     }
 
-    /// Of more batches than threads read in parallel, no thread begins one
-    /// inside another.
+    /// Of as many batches as threads or more, read in parallel, no thread
+    /// begins one inside another to wait for its columns. These have a
+    /// basket each: for several, a thread waits, and may begin one.
     #[test]
-    fn a_thread_holds_one_batch() {
+    fn no_batch_is_begun_waiting_for_columns() {
         const ENTRIES: u64 = 4096;
         type Eight = (u64, u64, u64, u64, u64, u64, u64, u64);
         let options = TreeOptions::new().column_names(["a", "b", "c", "d", "e", "f", "g", "h"]);
@@ -531,7 +532,7 @@ mod tests {
         let lzma = crate::Compression::lzma::<1>();
         let bytes = compressed(lzma, "batches", |f| {
             let mut t = f.tree::<Eight>("t", options)?;
-            let i = (0..16 * ENTRIES).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let i = (0..16 * ENTRIES).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40);
             t.extend(i.map(|i| (i, i, i, i, i, i, i, i)))?;
             t.finish()
         });

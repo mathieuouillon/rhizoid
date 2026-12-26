@@ -221,12 +221,15 @@ threads, and 1.0 s on one (Ryzen 7 9700X, December 2026). More is in memory mean
 each thread holds the compressed bytes of its column and one unpacked basket, or its
 unpacked pages. The unpacked baskets take no more than an object may, all threads
 together: a column whose basket does not fit beside the others is read again, alone.
-`par_batches` holds whole batches, about one for each thread.
+`par_batches` holds whole batches, about one for each thread, or more where a column has
+several compressed baskets or pages in a batch: a thread that waits for them may begin
+another batch.
 
 If you read several files in parallel yourself, with a `par_iter` over their names, a
 thread that waits for the columns of one may begin another, and hold both, and in that
-one another. The `par_batches` of a [chain](reading-trees.md#chains) of the files does
-not, with as many batches as threads or more: it reads the columns of each in turn.
+one another. The `par_batches` of a [chain](reading-trees.md#chains) of the files, with
+as many batches as threads or more, reads the columns of each in turn: a thread waits
+only for the baskets of a column that has several in a batch, as above.
 
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.

@@ -1160,9 +1160,10 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     ///
     /// A thread that waits for the columns of a batch may begin other work of
     /// the pool. If you read several files or trees in parallel on it
-    /// yourself, a thread may so begin another file and hold both: the
-    /// `par_batches` of a [`Chain`](crate::Chain) does not, with as many
-    /// batches as threads or more.
+    /// yourself, a thread may so begin another file and hold both. The
+    /// `par_batches` of a [`Chain`](crate::Chain), with as many batches as
+    /// threads or more, does so only where a column has several compressed
+    /// baskets (or pages) in a batch: a thread then waits for them.
     ///
     /// # Errors
     ///
@@ -1210,6 +1211,8 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// order. Each is fetched as [`build`](Self::build) says: about as many
     /// are in memory at once as there are threads. The columns of each are read
     /// one after the other, unless there are fewer batches than threads.
+    /// A thread that waits for the baskets (or pages) of a column that has
+    /// several compressed in a batch may begin another batch, and hold both.
     ///
     /// Of a tree, no basket is kept for the next batch, which another thread
     /// may read: one that several batches hold parts of is unpacked for each.
@@ -1345,7 +1348,7 @@ fn fetch_batch<H: SyncReadable>(
 /// Whether so many batches read in parallel are fewer than the threads, so
 /// that some are left to read the columns of each in parallel too. With
 /// more, a thread waiting for the columns of one would begin another, and
-/// hold both.
+/// hold both, as one waiting for the baskets of a column still may.
 #[cfg(feature = "rayon")]
 fn threads_left(batches: usize) -> bool {
     batches < rayon::current_num_threads()
