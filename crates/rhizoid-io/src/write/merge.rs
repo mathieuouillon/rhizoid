@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::compact::{Mover, holds_opaque, like, put, rewrite_anchor, tree_entries};
-use super::used::{Pointers, names_a_branch};
+use super::used::names_a_branch;
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
 use crate::columnar::{Column, FieldType};
@@ -264,8 +264,7 @@ enum Item {
     /// What tells it from others: of one that holds a tree, `None`, as its
     /// bytes say where its data is, not what it is.
     Object(Option<Same>),
-    /// And what its undecoded parts point to.
-    Tree(Box<DynObject>, Pointers),
+    Tree(Box<DynObject>),
     RNTuple(Box<Ntuple>),
     Directory(usize),
 }
@@ -715,15 +714,15 @@ impl Merge {
             self.ntuple(mover, (dir, key), at, &mut ntuple)?;
             Item::RNTuple(ntuple.ok_or_else(|| Error::malformed("an RNTuple not read"))?)
         } else if mover.is_tree(&key.class_name) {
-            let (mut tree, pointers) = self.tree(mover, dir, key, at)?;
-            if let Some(Item::Tree(mut all, pointers)) = found {
+            let mut tree = self.tree(mover, dir, key, at)?;
+            if let Some(Item::Tree(mut all)) = found {
                 let deep = Deep::merge(self.options.read.deep().threads());
                 join_trees(&mut all, &tree, deep)?;
-                Item::Tree(all, pointers)
+                Item::Tree(all)
             } else {
                 // The merged tree is that of the first file.
                 mover.renumber(&mut self.out, &mut tree)?;
-                Item::Tree(Box::new(tree), pointers)
+                Item::Tree(Box::new(tree))
             }
         } else {
             self.object(mover, dir, key, at, found.as_ref())?
@@ -812,8 +811,8 @@ impl Merge {
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
-    ) -> Result<(DynObject, Pointers)> {
-        let (mut tree, pointers) = mover.tree_alone(dir, key)?;
+    ) -> Result<DynObject> {
+        let mut tree = mover.tree_alone(dir, key)?;
         if self.processes {
             mover.refuse_lost(&tree)?;
         }
@@ -822,7 +821,7 @@ impl Merge {
         let copied = mover.tree_baskets(&mut self.out, at, &mut tree, entries);
         mover.pid_offset = 0;
         copied?;
-        Ok((tree, pointers))
+        Ok(tree)
     }
 
     /// Adds the clusters of an `RNTuple`, whose pages are copied, to those
@@ -890,8 +889,8 @@ impl Merge {
     fn finish(mut self) -> Result<()> {
         for (dir, name) in core::mem::take(&mut self.order) {
             match self.items.remove(&(dir, name.clone())) {
-                Some((_, Item::Tree(tree, pointers))) => {
-                    self.out.put_encoded(dir, &name, &tree, Some(&pointers))?;
+                Some((_, Item::Tree(tree))) => {
+                    self.out.put_encoded(dir, &name, &tree, true)?;
                 }
                 Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, &name, *ntuple)?,
                 _ => {}

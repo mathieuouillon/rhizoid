@@ -174,8 +174,16 @@ For a class you own, a struct with
 Some classes have streamers written by hand in C++, whose bytes their
 description does not cover. ROOT records how many bytes such a member has, so
 rhizoid keeps them, unread, as `Value::Opaque { class, bytes }`, and goes on with
-the next member. Written back, the bytes are unchanged. A
-[decoder](#classes-with-hand-written-streamers) reads them.
+the next member. A [decoder](#classes-with-hand-written-streamers) reads them.
+
+`bytes` is an `Undecoded`, read as a `[u8]`. Written back, the bytes hold what they
+did, wherever the object goes: ROOT names a class once in a key and then says it by
+its place, and rhizoid writes the new place. A pointer to another object is such a
+number too, but looks like any integer. If the number is the place of an object of the
+key, the value is written only where that object has not moved, and refused
+(`Unsupported`) elsewhere: copy the key with `copy_from`, or register a decoder. Bytes
+of your own are made with `.into()` from a `Vec<u8>`, and are refused if they say a
+class by its place, as nothing says which.
 
 So is the object of a key of a class the file does not describe, or of a
 hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`

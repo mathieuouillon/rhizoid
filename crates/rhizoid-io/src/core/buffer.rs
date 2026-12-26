@@ -79,6 +79,11 @@ impl<'a> RBuffer<'a> {
         self.here()
     }
 
+    /// All the bytes, read or not, and where the first is in its key.
+    pub(crate) fn whole(&self) -> (&'a [u8], u32) {
+        (self.data, self.origin)
+    }
+
     /// Reads the next `u32` without consuming it.
     pub(crate) fn peek_u32(&self) -> Result<u32> {
         let mut c = self.clone();
@@ -279,6 +284,24 @@ impl WBuffer {
     pub(crate) fn write_map_ref(&mut self, tag: u32) {
         self.map_refs.push(self.data.len());
         self.write_u32(tag);
+    }
+
+    /// Writes such a tag over the four bytes at `at` (a position in this
+    /// buffer).
+    pub(crate) fn patch_map_ref(&mut self, at: usize, tag: u32) -> Result<()> {
+        self.patch_u32(at, tag)?;
+        self.map_refs.push(at);
+        Ok(())
+    }
+
+    /// What was written.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Where the first byte is in its key.
+    pub(crate) fn origin(&self) -> u32 {
+        self.origin
     }
 
     /// Where such tags were written, in the buffer.

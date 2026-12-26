@@ -18,7 +18,8 @@ use super::info::{
 };
 use super::refs::ObjectRef;
 use super::stack::Deep;
-use super::value::{DynObject, Scalars, Value};
+use super::undecoded::{KeyBytes, Named, Reads, Undecoded};
+use super::value::{DynObject, Scalars, Value, each_object};
 
 /// Objects and collections nested deeper than this are refused (untrusted
 /// input). Geometries nest a level of volumes in four (a volume, its list
@@ -262,6 +263,10 @@ pub(crate) struct Decoder<'s> {
     /// ([`ObjectReader::keep`](super::custom::ObjectReader::keep)), for
     /// the objects read after them that refer to them.
     kept: HashMap<u32, Arc<dyn Any + Send + Sync>>,
+    /// What the parts kept undecoded name, once there is one.
+    undecoded: Option<Box<Reads>>,
+    /// The objects they may point to, by id, and the place of each.
+    named: HashMap<u32, u32>,
     /// Whether objects nested past the room of the caller's thread are
     /// read on threads of rhizoid's own: the read's `deep_threads`.
     deep: Deep,
@@ -415,6 +420,8 @@ impl<'s> Decoder<'s> {
             use_decoders: true,
             kept_layout: false,
             kept: HashMap::new(),
+            undecoded: None,
+            named: HashMap::new(),
             deep: Deep::default(),
         }
     }
@@ -481,6 +488,10 @@ impl<'s> Decoder<'s> {
         self.mapped.clear();
         self.placed.clear();
         self.kept.clear();
+        if let Some(reads) = &mut self.undecoded {
+            reads.reset();
+        }
+        self.named.clear();
         self.next_id = 1;
         self.own = Own::None;
         // What was gone back over is the other buffer's.
@@ -1012,6 +1023,52 @@ impl<'s> Decoder<'s> {
         Ok(())
     }
 
+    /// The bytes from `start` to where the reader is, kept as those of an
+    /// object of `class`, and what they name; `pointer` is the place of the
+    /// pointer the object is behind, if it is. What was read in them is
+    /// forgotten before ([`forget_since`](Self::forget_since)).
+    fn keep_undecoded(
+        &mut self,
+        r: &RBuffer<'_>,
+        start: usize,
+        class: &str,
+        pointer: Option<u32>,
+    ) -> Result<Undecoded> {
+        let kept = r.since(start);
+        self.spend(r, kept.len())?;
+        let (bytes, origin) = r.whole();
+        let reads = self.undecoded.get_or_insert_default();
+        let part = start..r.position();
+        let read = reads.read(KeyBytes { bytes, origin }, part, class, pointer)?;
+        if let Some(read) = &read {
+            for number in read.unsure.iter().filter(|u| !u.is_class).map(|u| u.number) {
+                if let Some(Mapped::Object(to)) = self.mapped.get(&number) {
+                    self.named.insert(to.id(), number);
+                }
+            }
+            self.spend(r, read.weight())?;
+        }
+        Ok(Undecoded::new(kept.to_vec(), read))
+    }
+
+    /// Notes on the objects in `value`, all that was read, that something kept
+    /// undecoded may point to them, and where they were: so that it is written
+    /// only where they still are.
+    pub(crate) fn note_named(&self, value: &mut Value) {
+        if self.named.is_empty() {
+            return;
+        }
+        let Some(token) = self.undecoded.as_ref().and_then(|reads| reads.token()) else {
+            return;
+        };
+        each_object(value, &mut |o| {
+            if let Some(&at) = o.id().and_then(|id| self.named.get(&id)) {
+                let of = token.clone();
+                o.set_named(Named { of, at });
+            }
+        });
+    }
+
     /// [`object`](Self::object) as a value, falling back to
     /// [`Value::Opaque`] for undecodable objects that carry a byte count.
     fn object_value(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<Value> {
@@ -1047,7 +1104,7 @@ impl<'s> Decoder<'s> {
                 self.note(r, format!("kept an object of class {class} undecoded: {e}"));
                 Ok(Value::Opaque {
                     class: class.to_owned(),
-                    bytes: r.since(start).to_vec(),
+                    bytes: self.keep_undecoded(r, start, class, None)?,
                 })
             }
             Err(e) => Err(e),
@@ -1101,7 +1158,7 @@ impl<'s> Decoder<'s> {
         );
         Ok(Value::Opaque {
             class: el.type_name().to_owned(),
-            bytes: r.since(start).to_vec(),
+            bytes: self.keep_undecoded(r, start, el.type_name(), None)?,
         })
     }
 
@@ -1197,7 +1254,7 @@ impl<'s> Decoder<'s> {
                     self.note(r, format!("kept member {name} undecoded: {e}"));
                     return Ok(Value::Opaque {
                         class: el.type_name().to_owned(),
-                        bytes: r.since(start).to_vec(),
+                        bytes: self.keep_undecoded(r, start, el.type_name(), None)?,
                     });
                 }
                 Err(e) => return Err(e),
@@ -1352,9 +1409,10 @@ impl<'s> Decoder<'s> {
                             let kept = format!("kept an object of class {class} undecoded: {e}");
                             self.note(r, kept);
                         }
+                        let bytes = self.keep_undecoded(r, start, &class, Some(position))?;
                         let v = Value::Opaque {
                             class: class.clone(),
-                            bytes: r.since(start).to_vec(),
+                            bytes,
                         };
                         self.mapped.insert(position, Mapped::Copy(v.clone(), 0));
                         v
@@ -2076,10 +2134,8 @@ impl<'s> Decoder<'s> {
                 self.spend(r, container.len() + args.len())?;
                 let class = format!("{container}<{args}>");
                 self.note(r, format!("kept a {class} undecoded: {e}"));
-                Ok(Value::Opaque {
-                    class,
-                    bytes: r.since(start).to_vec(),
-                })
+                let bytes = self.keep_undecoded(r, start, &class, None)?;
+                Ok(Value::Opaque { class, bytes })
             }
             Err(e) => Err(e),
         }
@@ -3650,7 +3706,7 @@ mod tests {
         assert_eq!(bytes(&Value::Array(Scalars::U8(vec![0; 5]))), value + 40);
         let opaque = Value::Opaque {
             class: "Class".to_owned(),
-            bytes: vec![0; 7],
+            bytes: vec![0; 7].into(),
         };
         assert_eq!(bytes(&opaque), value + 5 + 7);
         assert_eq!(bytes(&Value::Ref(ObjectRef::new(1, "TPie"))), value + 4);
@@ -4187,9 +4243,9 @@ mod tests {
             typed("map<char,char>", true, &earlier),
             named + 4 * value + pairs
         );
-        // What is not read is kept, under its name.
+        // What is not read is kept, under its name: its bytes too.
         let kept = [0x40, 0, 0, 3, 0, 9, 7];
-        assert_eq!(typed("queue<int>", true, &kept), 5 + 3);
+        assert_eq!(typed("queue<int>", true, &kept), 5 + 3 + 7);
         // An object: its class, and its members by name.
         let mut d = decoder();
         let bytes = [0, 1, 7, 0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0];
@@ -5324,7 +5380,7 @@ mod tests {
             holder.get("fItems"),
             Some(&Value::Opaque {
                 class: "Marker*".to_owned(),
-                bytes: framed.clone(),
+                bytes: framed.clone().into(),
             })
         );
         // Without a byte count, nothing says where the loop ends.

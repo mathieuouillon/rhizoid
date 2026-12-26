@@ -26,6 +26,7 @@ use super::info::{
     ElementKind, Packing, Scalar, StreamerElement, StreamerInfo, StreamerSet, pair_checksum,
 };
 use super::stack::Deep;
+use super::undecoded::{Undecoded, Written};
 use super::value::{DynObject, Scalars, Value, for_each_array};
 
 /// The version in the header of an STL member: what ROOT 6.42 writes
@@ -89,6 +90,8 @@ pub(crate) struct Encoder<'s> {
     /// is (its address): two objects of one id, from two reads, make a
     /// reference to it ambiguous (`None`).
     ids: HashMap<u32, Option<(u32, usize)>>,
+    /// Where what undecoded parts may name was written.
+    written: Written,
     /// How deep the objects being written nest.
     depth: u32,
     /// Whether objects nested past the room of the caller's thread are
@@ -117,6 +120,7 @@ impl<'s> Encoder<'s> {
             shared: HashMap::new(),
             positions: HashMap::new(),
             ids: HashMap::new(),
+            written: Written::default(),
             depth: 0,
             deep: Deep::write(false),
             keeps_references: false,
@@ -135,6 +139,14 @@ impl<'s> Encoder<'s> {
     /// file has that process.
     pub(crate) fn keeping_references(mut self, kept: bool) -> Self {
         self.keeps_references = kept;
+        self
+    }
+
+    /// The same encoder; with `yes`, of an object whose place is not known
+    /// yet, to know whether it can be written: an undecoded part that can only
+    /// be where it was is refused.
+    pub(crate) fn unplaced(mut self, yes: bool) -> Self {
+        self.written.unplaced = yes;
         self
     }
 
@@ -160,6 +172,7 @@ impl<'s> Encoder<'s> {
     pub(crate) fn top(&mut self, w: &mut WBuffer, obj: &DynObject) -> Result<()> {
         self.source = obj.source().cloned();
         self.map_self(obj);
+        self.written.top(obj);
         self.object(w, obj, &[])?;
         self.check_consumed(obj)
     }
@@ -183,6 +196,26 @@ impl<'s> Encoder<'s> {
                 }
             })
             .or_insert(Some((at, address)));
+    }
+
+    /// Writes what is not decoded, of `class`, behind the pointer at
+    /// `pointer` if it is behind one.
+    fn undecoded(
+        &mut self,
+        w: &mut WBuffer,
+        class: &str,
+        bytes: &Undecoded,
+        pointer: Option<u32>,
+    ) -> Result<()> {
+        self.written.write(w, &self.tags, (class, bytes), pointer)
+    }
+
+    /// A pointer to what is not decoded, of `class`.
+    fn undecoded_pointer(&mut self, w: &mut WBuffer, class: &str, bytes: &Undecoded) -> Result<()> {
+        let at = map_position(w.key_position()?)?;
+        write_tagged(w, self, class, |w, me| {
+            me.undecoded(w, class, bytes, Some(at))
+        })
     }
 
     /// Marks every member of `obj` written.
@@ -510,10 +543,7 @@ impl<'s> Encoder<'s> {
                     self.tuple(w, el.class_name(), v)
                 }
                 Some(Value::Object(o)) => self.object(w, o, &[]),
-                Some(Value::Opaque { bytes, .. }) => {
-                    w.write_bytes(bytes);
-                    Ok(())
-                }
+                Some(Value::Opaque { class, bytes }) => self.undecoded(w, class, bytes, None),
                 Some(v) => Err(Error::invalid_input(format!(
                     "expected an object, found {}",
                     v.type_name()
@@ -604,9 +634,8 @@ impl<'s> Encoder<'s> {
                 let objects = match v {
                     None | Some(Value::Null) => &[],
                     Some(Value::List(objects)) => objects.as_slice(),
-                    Some(Value::Opaque { bytes, .. }) => {
-                        w.write_bytes(bytes);
-                        return Ok(());
+                    Some(Value::Opaque { class, bytes }) => {
+                        return self.undecoded(w, class, bytes, None);
                     }
                     Some(v) => {
                         return Err(Error::invalid_input(format!(
@@ -692,10 +721,7 @@ impl<'s> Encoder<'s> {
             }
             // `T* fX[n]`: each pointer behind its class tag, null ones too.
             (ElementKind::ObjectPointer, v) => self.pointer(w, v, el.class_name()),
-            (_, Some(Value::Opaque { bytes, .. })) => {
-                w.write_bytes(bytes);
-                Ok(())
-            }
+            (_, Some(Value::Opaque { class, bytes })) => self.undecoded(w, class, bytes, None),
             (_, Some(v)) => Err(Error::invalid_input(format!(
                 "an item of {} cannot be {}",
                 el.type_name(),
@@ -709,7 +735,7 @@ impl<'s> Encoder<'s> {
 
     /// An STL collection, object-wise as ROOT writes members: with a header
     /// (byte count, version) unless nested in another collection, then the
-    /// size and the elements. One kept undecoded is written as read. Its type
+    /// size and the elements. One kept undecoded is written as such. Its type
     /// is parsed once, whatever is nested in it.
     fn stl(
         &mut self,
@@ -718,9 +744,8 @@ impl<'s> Encoder<'s> {
         v: Option<&Value>,
         header: bool,
     ) -> Result<()> {
-        if let Some(Value::Opaque { bytes, .. }) = v {
-            w.write_bytes(bytes);
-            return Ok(());
+        if let Some(Value::Opaque { class, bytes }) = v {
+            return self.undecoded(w, class, bytes, None);
         }
         if self.depth >= MAX_DEPTH {
             return Err(too_deep("collections"));
@@ -940,10 +965,7 @@ impl<'s> Encoder<'s> {
         };
         match v {
             Value::Object(o) => self.object(w, o, &[]),
-            Value::Opaque { bytes, .. } => {
-                w.write_bytes(bytes);
-                Ok(())
-            }
+            Value::Opaque { class, bytes } => self.undecoded(w, class, bytes, None),
             other => Err(Error::invalid_input(format!(
                 "expected an object of class {class}, found {}",
                 other.type_name()
@@ -986,6 +1008,7 @@ impl<'s> Encoder<'s> {
                 }
                 let at = map_position(w.key_position()?)?;
                 self.positions.entry(id.clone()).or_insert(at);
+                self.written.object(o, at);
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))?;
                 self.shared.entry(id).or_default().push((at, (**o).clone()));
                 Ok(())
@@ -1039,6 +1062,7 @@ impl<'s> Encoder<'s> {
                 if let Some(id) = o.id() {
                     self.note_id(id, at, o);
                 }
+                self.written.object(o, at);
                 if is_shared(o.class()) {
                     // A tree's own branches, which new ones count by name.
                     let name = o.get("fName").and_then(Value::as_str).unwrap_or_default();
@@ -1047,10 +1071,7 @@ impl<'s> Encoder<'s> {
                 }
                 write_tagged(w, self, o.class(), |w, me| me.object(w, o, &[]))
             }
-            Some(Value::Opaque { class, bytes }) => write_tagged(w, self, class, |w, _| {
-                w.write_bytes(bytes);
-                Ok(())
-            }),
+            Some(Value::Opaque { class, bytes }) => self.undecoded_pointer(w, class, bytes),
             Some(v) if tstring => Err(Error::invalid_input(format!(
                 "expected a string or null, found {}",
                 v.type_name()
@@ -1591,7 +1612,7 @@ mod tests {
         // One that could not be read is written back as it was.
         let kept = Value::Opaque {
             class: "vector<int>".to_owned(),
-            bytes: first.to_vec(),
+            bytes: first.to_vec().into(),
         };
         let written = write_holder(&holder_of("vector<vector<int>*>"), Value::List(vec![kept]));
         let root = [&[0, 0, 0, 1], tag.as_slice(), first].concat();

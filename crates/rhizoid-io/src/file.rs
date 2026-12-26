@@ -22,7 +22,7 @@ use crate::core::walk::{Step, walk};
 use crate::ntuple::RNTuple;
 use crate::other_files::{OtherFiles, Target, is_url, lexically_resolved, locate};
 use crate::streamer::{
-    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
+    self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Undecoded, Value,
 };
 use crate::tree::Tree;
 use crate::url_hint::{PathUse, hint_url};
@@ -1236,7 +1236,9 @@ impl File {
     /// diagnostic, in either [`Strictness`]: it is not irregular. Its bytes
     /// are laid out for its key (the positions of the objects inside count
     /// from its start): [`DirWriter::copy_from`](crate::DirWriter::copy_from),
-    /// `compact` and `merge` copy such a key byte for byte.
+    /// `compact` and `merge` copy such a key byte for byte. Put into another
+    /// object, they are written for their new place, or refused
+    /// ([`Value::Opaque`]).
     ///
     /// # Errors
     ///
@@ -1482,14 +1484,16 @@ impl File {
                     ),
                     Some(key.seek_key),
                 ));
+                let bytes = Undecoded::whole(data, key.key_len, &key.class_name)?;
                 let value = Value::Opaque {
                     class: key.class_name.clone(),
-                    bytes: data,
+                    bytes,
                 };
                 return Ok((value, Some(Kept { error, diagnostics })));
             }
             Err(e) => return Err(e).context(Context::Key(full)),
         };
+        decoder.note_named(&mut value);
         self.add_diagnostics(decoder.into_diagnostics());
         if let Value::Object(object) = &mut value {
             object.set_source(set);

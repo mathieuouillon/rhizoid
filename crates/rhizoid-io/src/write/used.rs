@@ -10,16 +10,13 @@ use std::collections::{HashMap, HashSet};
 use rhizoid_source::FileOffset;
 
 use super::WritableFile;
-use super::compact::{Part, any_in, holds_pointers};
 use super::update::{Records, UpdateState, segment};
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result, ResultExt};
 use crate::core::key::KeyHeader;
 use crate::file::{Allowance, File};
-use crate::streamer::{
-    BYTE_COUNT_MASK, CLASS_MASK, DynObject, MAP_OFFSET, Value, named_places, words,
-};
+use crate::streamer::{DynObject, Value};
 use crate::tree::i64_array;
 
 /// The least bytes of a key in a key list.
@@ -571,92 +568,6 @@ pub(super) fn branch_tags(object: &[u8], key_len: u16) -> HashSet<[u8; 4]> {
         .collect()
 }
 
-/// What the parts of a tree that are not decoded name by its place in the
-/// tree's key, by the number that does: a class or an object (see
-/// [`named_places`]), and the class of the part. Where the tree is written
-/// again, their bytes are written as they are, and must find the same there.
-#[derive(Default)]
-pub(crate) struct Pointers(HashMap<u32, (String, usize, String)>);
-
-impl Pointers {
-    /// Those of `tree`, read from `object`, whose key has `key_len` bytes.
-    ///
-    /// Numbers in the parts that are not pointers may look like them. So a
-    /// class counts only after the byte count of an object, and an object only
-    /// if its number is after it in the key, and not if it is a branch, a leaf
-    /// or the list of the user info: a pointer to one of these is missed.
-    pub(super) fn of(tree: &DynObject, object: &[u8], key_len: u16) -> Self {
-        let mut places = named_places(object, u32::from(key_len));
-        // Of the lists of a tree, that of its user info is written last.
-        let lists = ["fAliases", "fFriends"].iter();
-        let lists = lists.filter(|name| tree.get(name).is_some_and(|list| !list.is_null()));
-        let user_info = ("TList", lists.count());
-        places.retain(|number, place| {
-            let class = place.0;
-            let own = class.starts_with("TBranch") || class.starts_with("TLeaf");
-            let own = own || *place == user_info;
-            number & CLASS_MASK != 0 || !own
-        });
-        let start = usize::from(key_len) + MAP_OFFSET as usize;
-        let after: HashSet<u32> = words(object)
-            .enumerate()
-            .filter(|&(at, to)| (to as usize) < start + at && places.contains_key(&to))
-            .map(|(_, to)| to)
-            .collect();
-        let mut found = HashMap::new();
-        any_in(tree, |part| {
-            if let Part::Opaque(class, bytes) = part
-                && holds_pointers(class)
-            {
-                for (at, number) in words(bytes).enumerate() {
-                    if let Some(&(to, which)) = places.get(&number)
-                        && (after.contains(&number) || is_counted(bytes, at))
-                    {
-                        found.insert(number, (to.to_owned(), which, class.to_owned()));
-                    }
-                }
-            }
-            false
-        });
-        Self(found)
-    }
-
-    /// Checks that they find the same in `object`, the tree written again
-    /// under a key of `key_len` bytes.
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` if one does not.
-    pub(super) fn check(&self, object: &[u8], key_len: u32) -> Result<()> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        let places = named_places(object, key_len);
-        let moved = (self.0.iter())
-            .find(|(number, (to, which, _))| places.get(number) != Some(&(to.as_str(), *which)));
-        match moved {
-            Some((_, (to, _, class))) => Err(Error::unsupported(format!(
-                "a tree with an object of class {class} that is not decoded (in its \
-                 `fUserInfo`) and names a {to} by its place in the tree's key, which is \
-                 another once the tree is written again: ROOT would not find it. Take the \
-                 object out of the tree with ROOT"
-            ))),
-            None => Ok(()),
-        }
-    }
-}
-
-/// Whether the tag of a class at `at` in `bytes` is after the byte count of an
-/// object that ends in them.
-fn is_counted(bytes: &[u8], at: usize) -> bool {
-    let before = bytes.get(..at).and_then(<[u8]>::last_chunk);
-    before.is_some_and(|&count| {
-        let count = u32::from_be_bytes(count);
-        let len = (count & !BYTE_COUNT_MASK) as usize;
-        count & BYTE_COUNT_MASK != 0 && (4..=bytes.len() - at).contains(&len)
-    })
-}
-
 pub(super) fn hidden(class: &str) -> Error {
     Error::unsupported(format!(
         "an object of class {class} that is not decoded may hold a tree: give a decoder of \
@@ -755,79 +666,6 @@ mod tests {
         found.unused().map(ends).collect()
     }
 
-    /// Of the numbers in what is not decoded, a class's tag is one only after
-    /// the count of an object that ends there, and an object's only if it is
-    /// before, and no branch or leaf.
-    #[test]
-    fn pointers_are_told_from_numbers() {
-        const COUNT: u32 = BYTE_COUNT_MASK;
-        let found = |part: [u32; 3]| {
-            let bytes: Vec<u8> = part.iter().flat_map(|w| w.to_be_bytes()).collect();
-            // A leaf at 0, a TFoo at 14, the part at 27, a TFoo at 39.
-            let object = [
-                &b"\x40\0\0\x0a\xff\xff\xff\xffTLeaf\0"[..],
-                b"\x40\0\0\x09\xff\xff\xff\xffTFoo\0",
-                &bytes,
-                b"\x40\0\0\x04\x80\0\0\x78",
-            ]
-            .concat();
-            let class = "CoTable".to_owned();
-            let tree = DynObject::new("TTree").with("fUserInfo", Value::Opaque { class, bytes });
-            let mut numbers: Vec<u32> = Pointers::of(&tree, &object, 100).0.into_keys().collect();
-            numbers.sort_unstable();
-            numbers
-        };
-        let [leaf, before, after] = [102, 116, 141];
-        let [leaf_tag, tag] = [106, 120].map(|place| CLASS_MASK | place);
-        assert_eq!(found([before, 0, 0]), [before]);
-        assert_eq!(found([0, 0, before]), [before]);
-        for number in [leaf, after, 7] {
-            assert!(found([number, 0, 0]).is_empty(), "{number}");
-        }
-        for (count, to) in [(8, tag), (4, tag), (8, leaf_tag)] {
-            assert_eq!(found([COUNT | count, to, 0]), [to], "{count}");
-        }
-        for count in [0, 8, COUNT | 3, COUNT | 9, COUNT | CLASS_MASK | 8] {
-            assert!(found([count, tag, 0]).is_empty(), "{count}");
-        }
-        assert_eq!(found([tag, 0, 0]), [0; 0]);
-    }
-
-    /// The list of the user info, after those of the aliases and the friends
-    /// if the tree has them, is not taken for what a number points to; another
-    /// list is, and the object the number is in.
-    #[test]
-    fn numbers_do_not_point_to_the_user_info() {
-        // Lists at 0 and 14; an object at 22, whose part not decoded is at 38.
-        let bytes: Vec<u8> = [102_u32, 116, 124]
-            .iter()
-            .flat_map(|w| w.to_be_bytes())
-            .collect();
-        let object = [
-            &b"\x40\0\0\x0a\xff\xff\xff\xffTList\0"[..],
-            b"\x40\0\0\x18\x80\0\0\x6a",
-            b"\x40\0\0\x18\xff\xff\xff\xffCoTable\0",
-            &bytes,
-        ]
-        .concat();
-        let class = "CoTable".to_owned();
-        let part = Value::Opaque { class, bytes };
-        let list = || Value::Object(Box::new(DynObject::new("TList")));
-        for (aliases, friends, expected) in [
-            (Value::Null, Value::Null, [116, 124]),
-            (list(), Value::Null, [102, 124]),
-            (Value::Null, list(), [102, 124]),
-        ] {
-            let tree = DynObject::new("TTree")
-                .with("fAliases", aliases)
-                .with("fFriends", friends)
-                .with("fUserInfo", part.clone());
-            let mut numbers: Vec<u32> = Pointers::of(&tree, &object, 100).0.into_keys().collect();
-            numbers.sort_unstable();
-            assert_eq!(numbers, expected);
-        }
-    }
-
     /// A record is in use if a byte of it is, and records that overlap are
     /// one; those that touch are not.
     #[test]
@@ -898,7 +736,7 @@ mod tests {
         );
         let opaque = |class: &str, bytes: &[u8]| Value::Opaque {
             class: class.to_owned(),
-            bytes: bytes.to_vec(),
+            bytes: bytes.to_vec().into(),
         };
         for known in ["TBasket", "TTreeIndex"] {
             assert!(
