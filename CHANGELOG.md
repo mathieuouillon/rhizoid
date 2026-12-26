@@ -103,6 +103,10 @@ All notable changes, per release.
   a job of its own (`test`), beside clippy and the builds with fewer
   features, the longest tests first, and the longest test with ROOT is four
   that run side by side.
+- **Project:** the workflows of pull requests name their version of Rust
+  (1.101), and the nightly tries the newest: a release no longer fails every
+  pull request. The files of scikit-hep-testdata are asked for again when
+  GitHub answers with an error.
 
 ### Fixed
 
