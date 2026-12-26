@@ -29,7 +29,7 @@ rhizoid reads and writes the files of [ROOT](https://root.cern), the data format
 high-energy physics, from Rust: histograms and any other object, `TTree`s and
 `RNTuple`s, on disk, over HTTP, XRootD, dCache or object stores, and in the browser. It
 needs no C++ compiler, no ROOT installation and no Python, and it is checked,
-on every push and every night, against what ROOT and uproot read and write.
+on every pull request and every night, against what ROOT and uproot read and write.
 
 - **What ROOT writes.** Every column type and codec ROOT writes, split and
   unsplit trees, classes with hand-written streamers, objects pointed to more
@@ -41,7 +41,8 @@ on every push and every night, against what ROOT and uproot read and write.
 - **Any input.** No `unsafe` code of its own; lengths are checked before
   allocating; the decoders of files and of XRootD's answers are fuzzed every
   night, and an input that makes one panic is a bug, kept as a test once fixed.
-- **Portable.** Linux, macOS, Windows and WebAssembly, tested on every push.
+- **Portable.** Linux, macOS, Windows and WebAssembly, tested on every pull
+  request.
 
 ## What it does
 
