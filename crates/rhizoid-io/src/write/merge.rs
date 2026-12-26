@@ -385,7 +385,11 @@ fn sets_written_again(
     let mut first: HashMap<(String, String), (Vec<u8>, format::Schema)> = HashMap::new();
     let mut again = HashSet::new();
     for path in from {
-        let Some(file) = undamaged(path, File::open(path, options.clone()))? else {
+        let Some(file) = undamaged(
+            path,
+            File::open_local(path, PathUse::CopyFrom, options.clone()),
+        )?
+        else {
             continue;
         };
         let Some(mut mover) = undamaged(path, Mover::new(&file))? else {
