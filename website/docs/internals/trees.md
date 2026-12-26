@@ -145,7 +145,7 @@ checks (baskets that hold all the entries, clusters that end with them) the othe
 A cluster that could not be written leaves the writer failed: it does not finish.
 A writer dropped before `finish` writes nothing more, and its name stays taken: the
 file's `finish` then fails, naming it, and a new file is left not closed, so that
-`File::open` recovers what was finished.
+`File::open` recovers what was finished (with `replace_on_finish`, it is removed).
 
 `merge` and `compact` copy baskets as they are stored. Baskets in another file are
 copied into the new one, and the branch no longer names that file. Baskets that a

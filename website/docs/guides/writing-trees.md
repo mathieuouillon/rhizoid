@@ -98,8 +98,9 @@ Call `finish` on every writer; the writers are `#[must_use]`, so the compiler wa
 about one left unused. One dropped without it writes nothing more: the tree is
 not in the file, its name stays taken, and the file's `finish` fails with an error that
 names it ("the writer of `Events` was dropped before `finish` …"). A new file is then
-left not closed (`File::open` recovers what was finished, with a diagnostic); an update
-is not committed.
+left not closed (`File::open` recovers what was finished, with a diagnostic) or, with
+[`replace_on_finish`](files-and-keys.md#running-a-job-again), removed; an update is not
+committed.
 
 ## Columns you already have
 

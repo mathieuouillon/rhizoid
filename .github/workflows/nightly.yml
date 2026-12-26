@@ -187,6 +187,7 @@ jobs:
           - nested
           - compact
           - zstd_levels
+          - zstd_frames
           - write_nested
           - edited_files
           - gsi_answer

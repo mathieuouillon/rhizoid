@@ -155,6 +155,29 @@ fn new_writes_a_valid_empty_file() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A file that was not closed fails its check, which says why and not "OK",
+/// though no record in it is damaged.
+#[test]
+fn check_fails_on_a_file_that_was_not_closed() {
+    let path =
+        std::env::temp_dir().join(format!("rhizoid-cli-unclosed-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("n", &rhizoid_io::objects::Named::new("n", "kept"))
+        .expect("put");
+    drop(f);
+    let (success, said, _) = rhizoid(&["check", &path.to_string_lossy()]);
+    std::fs::remove_file(&path).ok();
+    assert!(!success, "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(lines[0].contains(" records ("), "{said}");
+    assert_eq!(
+        lines[1],
+        "error: file was not closed or is truncated (the directory has no key list); \
+         recovered 1 keys by walking the records"
+    );
+}
+
 #[test]
 fn compact_copies_a_file_without_its_gaps() {
     let dir = std::env::temp_dir().join(format!("rhizoid-cli-compact-{}", std::process::id()));
@@ -244,6 +267,35 @@ fn urls_are_told_from_paths_by_their_scheme() {
             "{said}"
         );
     }
+}
+
+/// The commands that take local paths alone say so of a URL, and what to do.
+#[test]
+fn a_url_where_a_path_is_taken_says_what_to_do() {
+    let url = "https://host.example/run.root";
+    let here = data("root_dirs.root");
+    let to = std::env::temp_dir().join(format!("rhizoid-cli-url-{}.root", std::process::id()));
+    let to = to.to_string_lossy();
+    let new = fails(&["new", url]);
+    assert!(new.contains("a URL is not a path"), "{new}");
+    assert!(
+        new.ends_with("rhizoid: from the command line, write a local file, then copy it there\n"),
+        "{new}"
+    );
+    for args in [["compact", url, &to], ["merge", &to, url]] {
+        let said = fails(&args);
+        assert!(
+            said.ends_with(
+                "a URL is not a path: `merge` and `compact` read local files: copy it here first\n"
+            ),
+            "{said}"
+        );
+    }
+    for args in [["compact", &here, url], ["merge", url, &here]] {
+        let said = fails(&args);
+        assert!(said.contains("write it here, then copy it there"), "{said}");
+    }
+    assert!(!std::path::Path::new(&*to).exists());
 }
 
 /// A directory that lists itself ends the listing with an error.

@@ -256,7 +256,9 @@ impl File {
                 // passed over. By name, not by path: a name may be empty.
                 match dir.stored(&name, cycle) {
                     Ok(value) => out.add_value(&value, Unattributed::ByUid),
-                    Err(e) if e.kind() == ErrorKind::Unsupported => {}
+                    // A source may say `Unsupported` too, of a read it
+                    // refuses: that object is not one to pass over.
+                    Err(e) if e.kind() == ErrorKind::Unsupported && !e.source_failed() => {}
                     Err(e) => return Err(e),
                 }
             }
