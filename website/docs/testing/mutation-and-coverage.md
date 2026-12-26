@@ -53,7 +53,7 @@ The tests of the limits check what a read decodes to, counted to the byte, not o
 
 ## Coverage {#coverage}
 
-Line coverage of the whole suite, uproot included, is measured on every push with
+Line coverage of the whole suite, uproot included, is measured on every pull request with
 `cargo llvm-cov`: **88.9 %** on 27 November 2026, before 1.1.0, **92.8 %** on 9 December and
 **94.7 %** on 26 December. The job fails under **94 %**, a floor raised by hand when the
 figure has stayed a point above it for some weeks. The
