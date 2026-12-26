@@ -75,12 +75,13 @@ let file = File::open_url("https://example.org/events.root", options)?;
 - The file must not change while it is read. Requests carry the `ETag` (or the
   modification date) seen at open, and those of every answer are compared with it, as
   some servers ignore it: a changed file is an error rather than a mixture of two
-  versions. An answer with another `ETag` and the same date is of the same file, on
-  a mirror. Of mirrors that agree on neither, only the one that answered at open is
-  read: another's answer is asked for again, as often as the retries allow. A server
-  that gives neither is trusted, but for the length of the file; so is one that gives
-  no `ETag` and a date less than a minute old at open, which may be that of the answer
-  and not of the file.
+  versions. Where the condition is ignored, an answer with another `ETag` and the same
+  date is of the same file, on a mirror; of mirrors that agree on neither, only the one
+  that answered at open is read: another's answer is asked for again, as often as the
+  retries allow. Where it is honoured, a mirror that does not know the `ETag` seen at
+  open refuses (`412`), which is an error at once. A server that gives neither is
+  trusted, but for the length of the file; so is one that gives no `ETag` and a date
+  less than a minute old at open, which may be that of the answer and not of the file.
 - A client of yours, for headers every request carries (`Authorization`) or a
   proxy, is given to a source you make yourself
   ([below](#a-source-of-your-own)).

@@ -111,7 +111,9 @@ All notable changes, per release.
   there is none, with the one seen at open, and the HTTP ones the length of
   the file in an answer of several ranges as in one of a single range. An
   `ETag` that differs with the same date is that of a mirror, and is read;
-  an answer that differs is asked for again before it is an error. A
+  an answer that differs is asked for again before it is an error. A server
+  that refuses the condition (412) is an error at once, as before, a mirror
+  that knows only its own `ETag` too. A
   date of less than a minute at open is not compared, as some servers give
   the present one in every answer.
 - **A slow link no longer fails an HTTP read that goes on.** The timeout
