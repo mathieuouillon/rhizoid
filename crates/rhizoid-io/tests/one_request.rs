@@ -13,9 +13,7 @@ use rhizoid_io::io::{Counted, FileOffset, ReadAt, SourceStats};
 use rhizoid_io::ntuple::{RNTuple, RNTupleOptions};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::{Tree, TreeOptions};
-use rhizoid_io::{
-    Chain, Compression, ErrorKind, File, FileWriter, RNTupleChain, ReadOptions, Root, WriteOptions,
-};
+use rhizoid_io::{Chain, Compression, ErrorKind, File, RNTupleChain, Root, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Hit {
@@ -72,7 +70,7 @@ const CLUSTERS: u64 = 3;
 fn file(name: &str) -> Vec<u8> {
     let path = path(name);
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     let options = TreeOptions::new().cluster_entries(300);
     let mut t = f.tree::<Event>("t", options).expect("tree");
     t.extend((0..ENTRIES).map(event)).expect("write");
@@ -95,7 +93,7 @@ fn path(name: &str) -> PathBuf {
 fn counted(bytes: &[u8]) -> (File, impl Fn() -> SourceStats + use<>) {
     let source = Arc::new(Counted::new(bytes.to_vec()));
     let counts = Arc::clone(&source);
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     (file, move || counts.stats())
 }
 
@@ -334,7 +332,7 @@ struct Drawn {
 fn a_variant_is_a_level() {
     let path = path("variant");
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     let options = RNTupleOptions::new().page_bytes(700);
     let mut n = f.rntuple::<Drawn>("n", options).expect("rntuple");
     let shape = |i: u16| match i % 2 {
@@ -454,10 +452,7 @@ fn chains_are_one_request_a_batch_of_a_part() {
 fn columns_of_a_local_file_are_read_one_by_one() {
     let path = path("local");
     std::fs::write(&path, file("local-bytes")).expect("write");
-    let t = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .tree("t")
-        .expect("tree");
+    let t = File::open(&path).expect("open").tree("t").expect("tree");
     t.read_columns::<(i32, String)>(["run", "label"], ..)
         .expect("read");
     assert_eq!(t.read_stats().requests, 2);
@@ -493,7 +488,7 @@ fn watched(bytes: Vec<u8>) -> (Tree, Asked, Arc<AtomicBool>) {
         asked: Arc::clone(&asked),
         down: Arc::clone(&down),
     };
-    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let file = File::from_source(source).expect("open");
     (file.tree("t").expect("tree"), asked, down)
 }
 
@@ -558,7 +553,7 @@ fn columns_of_a_chain_open_its_files_once() {
     let opens = Arc::clone(&opened);
     let chain = Chain::from_fn(3, move |i| {
         opens.lock().expect("lock").push(i);
-        File::from_source(bytes.clone(), ReadOptions::new())?.tree("t")
+        File::from_source(bytes.clone())?.tree("t")
     })
     .expect("chain");
     chain
@@ -580,7 +575,7 @@ fn every_rntuple_reads_the_same_together() {
             continue;
         }
         let bytes = std::fs::read(&path).expect("read");
-        let Ok(on_disk) = File::open(&path, ReadOptions::new()) else {
+        let Ok(on_disk) = File::open(&path) else {
             continue;
         };
         let ntuples: Vec<String> = on_disk

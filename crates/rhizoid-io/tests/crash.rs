@@ -27,7 +27,6 @@ use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
     Directory, File, FileOffset, FileWriter, ReadOptions, Root, UpdateOptions, WriteAt,
-    WriteOptions,
 };
 
 #[derive(Clone, Debug)]
@@ -97,7 +96,7 @@ struct X {
 /// tree, a tree in a subdirectory.
 fn base() -> Vec<u8> {
     let path = std::env::temp_dir().join(format!("rhizoid-crash-base-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("base");
+    let f = FileWriter::create(&path).expect("base");
     f.put("n", &Named::new("n", "top")).expect("base");
     let a = f.mkdir("a").expect("base");
     a.put("n", &Named::new("n", "in a")).expect("base");
@@ -179,7 +178,9 @@ fn content(bytes: &[u8]) -> Result<String, String> {
         Ok(())
     }
     let options = ReadOptions::default().strictness(rhizoid_io::Strictness::Strict);
-    let file = File::from_source(bytes.to_vec(), options).map_err(|e| e.to_string())?;
+    let file = options
+        .open_source(bytes.to_vec())
+        .map_err(|e| e.to_string())?;
     if !file.diagnostics().is_empty() {
         return Err(format!("diagnostics: {:?}", file.diagnostics()));
     }
@@ -223,12 +224,10 @@ impl WriteAt for Mem {
 /// A second update of `bytes`: adds `second` and a subdirectory.
 fn second_update(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let data = Arc::new(Mutex::new(bytes.to_vec()));
-    let f = FileWriter::update_in(
-        bytes.to_vec(),
-        Box::new(Mem(Arc::clone(&data))),
-        UpdateOptions::default().reproducible(true),
-    )
-    .map_err(|e| e.to_string())?;
+    let f = UpdateOptions::default()
+        .reproducible(true)
+        .update_in(bytes.to_vec(), Box::new(Mem(Arc::clone(&data))))
+        .map_err(|e| e.to_string())?;
     f.put("second", &Named::new("second", "after a crash"))
         .map_err(|e| e.to_string())?;
     let g = f.mkdir("a/g").map_err(|e| e.to_string())?;
@@ -327,7 +326,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
         data: Arc::clone(&data),
         log: Arc::clone(&log),
     };
-    let mut f = FileWriter::update_in(base.clone(), sink, UpdateOptions::new()).expect("open");
+    let mut f = FileWriter::update_in(base.clone(), sink).expect("open");
     first_update(&mut f).expect("update");
     f.finish().expect("commit");
     let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -347,7 +346,7 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
     // The commit's order: data synced, the header alone, synced, the root
     // directory record alone, synced.
     let header = FileOffset::new(0);
-    let file = File::from_source(base.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(base.clone()).expect("open");
     let record_at = file.header().begin().get() + u64::from(file.header().nbytes_name());
     let epochs: Vec<&[Op]> = log.split(|op| matches!(op, Op::Sync)).collect();
     let alone = |at: u64| {
@@ -426,16 +425,16 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
 #[test]
 fn every_crash_keeps_free_space_without_a_marker() {
     let path = std::env::temp_dir().join(format!("rhizoid-crash-gap-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("base");
+    let f = FileWriter::create(&path).expect("base");
     for name in ["a", "gone", "b"] {
         f.put(name, &Named::new(name, "text")).expect("base");
     }
     f.finish().expect("base");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let root = file.root();
     let at = root.key("gone", None).expect("key").offset().get();
     let gap = usize::try_from(at).expect("small");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("base");
+    let f = FileWriter::update(&path).expect("base");
     f.remove("gone").expect("base");
     f.finish().expect("base");
     let mut base = std::fs::read(&path).expect("read");
@@ -448,7 +447,7 @@ fn every_crash_keeps_free_space_without_a_marker() {
         data: Arc::clone(&data),
         log: Arc::clone(&log),
     };
-    let f = FileWriter::update_in(base.clone(), sink, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update_in(base.clone(), sink).expect("open");
     f.put("n", &Named::new("n", "new")).expect("put");
     f.finish().expect("commit");
     let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();

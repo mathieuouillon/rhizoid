@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist2, Named};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions,
-};
+use rhizoid_io::{DiagnosticKind, ErrorKind, File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -44,7 +42,7 @@ impl Drop for Dir {
 
 /// A file of objects, trees and `RNTuple`s, at the top and in directories.
 fn sample(path: &Path) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     f.put("a", &Named::new("a", "first")).expect("write");
     f.put("b", &Named::new("b", "one")).expect("write");
     f.put("b", &Named::new("b", "two")).expect("write");
@@ -104,14 +102,11 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
     let dir = Dir::new("gone");
     let path = dir.0.join("f.root");
     sample(&path);
-    let before = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .check()
-        .expect("check");
+    let before = File::open(&path).expect("open").check().expect("check");
     assert!(before.is_ok() && before.gaps == 0, "{before:?}");
     let size = std::fs::metadata(&path).expect("stat").len();
 
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("a").expect("update");
     f.remove("b;1").expect("update");
     f.remove("gone").expect("update");
@@ -119,7 +114,7 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
     f.remove("dir").expect("update");
     f.finish().expect("update");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
     for path in ["a", "b;1", "gone", "nt_gone", "dir", "dir/m", "dir/deep/t"] {
         assert!(!file.contains(path), "{path}");
@@ -135,7 +130,7 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
 
     // Later updates write into that space, and what stayed still reads.
     for round in 0..3 {
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&path).expect("update");
         for i in 0..20 {
             f.put(
                 &format!("new{round}_{i}"),
@@ -145,7 +140,7 @@ fn what_is_removed_is_gone_and_its_space_is_free() {
         }
         f.finish().expect("update");
     }
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     kept_is_intact(&file);
     assert_eq!(
         file.get::<Named>("new2_19").expect("new").title(),
@@ -165,7 +160,7 @@ fn removals_are_refused_or_undone() {
     let original = std::fs::read(&path).expect("read");
 
     let kind = |name: &'static str| {
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+        let f = FileWriter::update(&path).expect("open");
         let e = f.remove(name).expect_err(name);
         f.abort().expect("abort");
         e.kind()
@@ -176,7 +171,7 @@ fn removals_are_refused_or_undone() {
     assert_eq!(kind("dir/nope"), ErrorKind::NotFound);
     assert_eq!(kind("dri/m"), ErrorKind::NotFound);
     // A directory this update has written to.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     f.mkdir("dir/deep")
         .expect("write")
         .put("late", &Named::new("late", "t"))
@@ -186,26 +181,26 @@ fn removals_are_refused_or_undone() {
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
 
     // An update aborted removes nothing.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     f.remove("gone").expect("remove");
     f.abort().expect("abort");
     assert_eq!(std::fs::read(&path).expect("read"), original);
 
     // In a directory, and in a file being created.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("dir/m").expect("update");
     f.finish().expect("update");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.contains("dir/m") && file.contains("dir/deep/n"));
     assert!(file.check().expect("check").is_ok());
 
     let fresh = dir.0.join("fresh.root");
-    let f = FileWriter::create(&fresh, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&fresh).expect("create");
     f.put("x", &Named::new("x", "t")).expect("create");
     f.put("y", &Named::new("y", "t")).expect("create");
     f.remove("x").expect("create");
     f.finish().expect("create");
-    let file = File::open(&fresh, ReadOptions::new()).expect("open");
+    let file = File::open(&fresh).expect("open");
     assert!(!file.contains("x") && file.contains("y"));
     assert!(file.check().expect("check").is_ok());
 }
@@ -217,10 +212,10 @@ const SHARED: &[u8] = include_bytes!("data/root_shared_baskets.root");
 
 /// Updates the file at `path`, then writes over all its free space.
 fn update_and_fill(path: &Path, change: impl FnOnce(&FileWriter) -> rhizoid_io::Result<()>) {
-    let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(path).expect("update");
     change(&f).expect("change");
     f.finish().expect("update");
-    let f = FileWriter::update(path, UpdateOptions::new()).expect("fill");
+    let f = FileWriter::update(path).expect("fill");
     for i in 0..200 {
         f.put(&format!("fill/{i}"), &Named::new("fill", "in the gaps"))
             .expect("fill");
@@ -230,7 +225,7 @@ fn update_and_fill(path: &Path, change: impl FnOnce(&FileWriter) -> rhizoid_io::
 
 /// The bytes of the file's gaps.
 fn gap_bytes(path: &Path) -> u64 {
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     report.gap_bytes
@@ -238,13 +233,13 @@ fn gap_bytes(path: &Path) -> u64 {
 
 /// How long the baskets are that `t`, `backup` and `d/t` are on.
 fn shared_bytes() -> u64 {
-    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
+    let file = File::from_source(SHARED.to_vec()).expect("open");
     file.tree("t").expect("t").branches()[0].compressed_bytes()
 }
 
 /// The trees that stay read as ROOT wrote them.
 fn trees_are_whole(path: &Path, names: &[&str]) {
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     for name in names {
         let (branch, step) = if *name == "kept" { ("y", 3) } else { ("x", 7) };
         let tree = file.tree(name).expect(name);
@@ -289,11 +284,11 @@ fn a_removed_tree_leaves_the_baskets_of_others() {
 fn baskets_in_another_file_may_be_in_this_one() {
     let dir = Dir::new("elsewhere");
     let path = dir.0.join("f.root");
-    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
+    let file = File::from_source(SHARED.to_vec()).expect("open");
     let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
     for (gone, free) in [(&["kept"][..], false), (&["kept", "elsewhere"], true)] {
         std::fs::write(&path, SHARED).expect("write");
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&path).expect("update");
         for name in gone {
             f.remove(name).expect("remove");
         }
@@ -310,9 +305,9 @@ fn a_tree_written_again_frees_its_old_baskets() {
     let dir = Dir::new("again");
     let path = dir.0.join("f.root");
     std::fs::write(&path, SHARED).expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let baskets = file.tree("kept").expect("kept").branches()[0].compressed_bytes();
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("kept").expect("remove");
     f.remove("elsewhere").expect("remove");
     let y: Vec<i32> = (0..1000).map(|e| 3 * e).collect();
@@ -338,7 +333,7 @@ fn shared_baskets_are_freed_with_their_last_tree() {
             vec![vec!["backup"], vec!["d"], vec!["t"]]
         } {
             assert!(gap_bytes(&path) < baskets, "not yet");
-            let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+            let f = FileWriter::update(&path).expect("update");
             for name in names {
                 f.remove(name).expect("remove");
             }
@@ -369,11 +364,11 @@ fn a_removed_tree_leaves_the_baskets_of_what_the_update_wrote() {
         f.remove("backup")
     });
     trees_are_whole(&path, &["kept", "d/t"]);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_eq!(file.tree("d/t").expect("d/t").len(), 1001);
 
     std::fs::write(&path, SHARED).expect("write");
-    let t = File::open(&path, ReadOptions::new()).and_then(|f| f.get_dyn("t"));
+    let t = File::open(&path).and_then(|f| f.get_dyn("t"));
     let t = t.expect("t");
     update_and_fill(&path, |f| {
         f.put("renamed", &t)?;
@@ -399,7 +394,7 @@ fn a_removed_tree_leaves_the_baskets_of_what_the_update_wrote() {
 fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     let dir = Dir::new("unreadable");
     let path = dir.0.join("f.root");
-    let file = File::from_source(SHARED.to_vec(), ReadOptions::new()).expect("open");
+    let file = File::from_source(SHARED.to_vec()).expect("open");
     let baskets = shared_bytes();
     let spoiled = |name: &str| {
         let at = file.root().key(name, None).expect(name).offset();
@@ -413,21 +408,21 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     };
     // What is kept is said, with the reason: nothing, with nothing damaged.
     std::fs::write(&path, SHARED).expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("t").expect("remove");
     assert_eq!(f.finish_reported().expect("update"), None);
     // Nor for an object alone, however long its key is: its space is free.
     for len in [10, 5000, 30_000] {
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         for name in ["a", "b"] {
             f.put(name, &Named::new(name, "x".repeat(len)))
                 .expect("put");
         }
         f.finish().expect("finish");
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&path).expect("update");
         f.remove("a").expect("remove");
         assert_eq!(f.finish_reported().expect("update"), None, "{len}");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let free = file.check().expect("check").gap_bytes;
         assert!(free > u64::try_from(len).expect("small"), "{len}: {free}");
     }
@@ -444,21 +439,21 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     };
     // `backup` is damaged: what `t` and `d/t` were on stays.
     spoiled("backup");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("t").expect("remove");
     f.remove("d").expect("remove");
     assert_eq!(says(f, "`backup`"), baskets);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.contains("t") && !file.contains("d") && file.contains("backup"));
     let free = file.check().expect("check").gap_bytes;
     assert!(free > 0 && free < baskets, "{free}");
     // So is `d`: what `t` and `backup` were on stays.
     spoiled("d");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("t").expect("remove");
     f.remove("backup").expect("remove");
     assert!(says(f, "`d`") > baskets, "the keys too");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.contains("t") && !file.contains("backup"));
     assert_eq!(file.check().expect("check").gap_bytes, 0);
 }
@@ -475,7 +470,7 @@ fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
     let dir = Dir::new("anywhere");
     let path = dir.0.join("root_shared_trees.root");
     let read = |path: &Path, name: &str| -> Vec<f64> {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let tree = file.tree(name).expect(name);
         let x = tree
             .column::<f64>("x")
@@ -494,7 +489,7 @@ fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
         ("l", &["info", "list"], "l"),
     ] {
         std::fs::write(&path, TREES).expect("write");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let tree = file.tree(baskets_of).expect("tree");
         let (baskets, len) = (tree.branches()[0].compressed_bytes(), file.len());
         update_and_fill(&path, |f| f.remove(gone));
@@ -513,7 +508,7 @@ fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
         let mut free = Vec::new();
         for i in 0..=on_them.len() {
             std::fs::write(&path, TREES).expect("write");
-            let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+            let f = FileWriter::update(&path).expect("update");
             f.remove(gone).expect("remove");
             for name in &on_them[..i] {
                 f.remove(name).expect("remove");
@@ -526,19 +521,19 @@ fn a_removed_tree_leaves_the_baskets_of_trees_anywhere() {
     }
 }
 
-/// A list with a tree, read from the file and written to it again, or copied
-/// as it is stored, keeps the tree's baskets.
+/// A list with a tree, read from the file and written to it again, keeps the
+/// tree's baskets; one copied has baskets of its own, and the old are freed.
 #[test]
 fn a_removed_tree_leaves_the_baskets_of_a_list_the_update_wrote() {
     let dir = Dir::new("lists");
     let path = dir.0.join("f.root");
-    let from = File::from_source(TREES.to_vec(), ReadOptions::new()).expect("open");
+    let from = File::from_source(TREES.to_vec()).expect("open");
     let baskets = from.tree("l").expect("l").branches()[0].compressed_bytes();
     let list = from.get_dyn("list").expect("list");
     let mut free = Vec::new();
     for how in 0..3 {
         std::fs::write(&path, TREES).expect("write");
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&path).expect("update");
         match how {
             0 => f.put("again", &list).expect("put"),
             1 => f
@@ -552,9 +547,24 @@ fn a_removed_tree_leaves_the_baskets_of_a_list_the_update_wrote() {
         }
         f.finish().expect("update");
         free.push(gap_bytes(&path));
+        if how == 1 {
+            let file = File::open(&path).expect("open");
+            assert!(file.check().expect("check").is_ok());
+            let copy = format!("{:?}", file.get_dyn("d/list").expect("list"));
+            let places = copy
+                .split_once("(\"fBasketSeek\", Array(I64([")
+                .expect("places")
+                .1;
+            let first = places.split(',').next().and_then(|n| n.parse().ok());
+            assert!(
+                first.is_some_and(|at: usize| at >= TREES.len()),
+                "{first:?}"
+            );
+        }
     }
     assert!(free[0] + baskets <= free[2], "{free:?}");
-    assert!(free[1] + baskets <= free[2], "{free:?}");
+    // But for a few bytes: the keys of the directory.
+    assert!(free[1] + baskets > free[2], "{free:?}");
 }
 
 /// What a session's file holds under a name.
@@ -583,7 +593,7 @@ fn session(path: &Path, seed: u64) {
     };
     let small = || TreeOptions::new().cluster_entries(40).basket_bytes(256);
     let mut held = std::collections::BTreeMap::<String, Holds>::new();
-    FileWriter::create(path, WriteOptions::new())
+    FileWriter::create(path)
         .and_then(FileWriter::finish)
         .expect("create");
     let mut names = 0;
@@ -591,8 +601,8 @@ fn session(path: &Path, seed: u64) {
         let before = held.clone();
         // As it was: on Windows, the lock of the update keeps readers out.
         let bytes = std::fs::read(path).expect("read");
-        let old = File::from_source(bytes, ReadOptions::new()).expect("open");
-        let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+        let old = File::from_source(bytes).expect("open");
+        let f = FileWriter::update(path).expect("update");
         // The directories written to, which are not removed after.
         let mut written: Vec<String> = Vec::new();
         for _ in 0..=below(6) {
@@ -693,7 +703,7 @@ fn session(path: &Path, seed: u64) {
         } else {
             f.finish().expect("update");
         }
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         for (name, holds) in &held {
             let at = format!("seed {seed}, round {round}, `{name}`");
             let read = match holds {
@@ -734,7 +744,7 @@ fn random_sessions_keep_what_is_left() {
 fn a_tree_beside_objects_that_compress_well_is_freed() {
     let dir = Dir::new("compressible");
     let path = dir.0.join("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let x: Vec<i32> = (0..5000).map(|i| i * 7919 % 10_007).collect();
     f.put_tree(
         "t",
@@ -749,10 +759,10 @@ fn a_tree_beside_objects_that_compress_well_is_freed() {
             .expect("put");
     }
     f.finish().expect("close");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("t").expect("remove");
     f.finish().expect("finish");
-    let free = File::open(&path, ReadOptions::new())
+    let free = File::open(&path)
         .and_then(|f| f.check())
         .expect("check")
         .gap_bytes;

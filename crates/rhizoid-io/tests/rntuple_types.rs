@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, ReadOptions, Value};
+use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, Value};
 
 mod support;
 
@@ -18,7 +18,7 @@ fn fixture() -> PathBuf {
 }
 
 fn open() -> RNTuple {
-    File::open(fixture(), ReadOptions::new())
+    File::open(fixture())
         .expect("open")
         .rntuple("nt")
         .expect("rntuple")
@@ -344,10 +344,7 @@ fn we_read_the_types_this_root_writes() {
         .expect("run root");
     let stderr = String::from_utf8_lossy(&made.stderr);
     assert!(made.status.success() && path.exists(), "{stderr}");
-    let made = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .rntuple("nt")
-        .expect("nt");
+    let made = File::open(&path).expect("open").rntuple("nt").expect("nt");
     let fixture = open();
     assert_eq!(made.clusters(), fixture.clusters());
     let mut compared = 0;
@@ -422,7 +419,7 @@ fn fields_say_how_they_read() {
 /// entry's items: the same values as the collection read whole.
 #[test]
 fn members_of_a_collection_read_as_jagged_columns() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let nt = file.rntuple("nt").expect("rntuple");
     let whole = objects(&nt, "vp");
     let member = |name: &str| -> Vec<Vec<f64>> {

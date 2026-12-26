@@ -9,9 +9,7 @@ use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::Named;
 use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    Chain, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions,
-};
+use rhizoid_io::{Chain, ErrorKind, File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -55,7 +53,7 @@ fn data(name: &str) -> PathBuf {
 
 /// A tree of `events(n)`, in clusters of `cluster` entries.
 fn write_tree(path: &Path, n: i32, cluster: u64) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let mut t = f
         .tree::<Event>("Events", TreeOptions::new().cluster_entries(cluster))
         .expect("write");
@@ -68,7 +66,7 @@ fn write_tree(path: &Path, n: i32, cluster: u64) {
 /// as many as the reader says, and none of no entry.
 #[test]
 fn readers_plan_the_batches_they_say() {
-    let file = File::open(data("uproot_trees.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("uproot_trees.root")).expect("open");
     let tree = file.tree("events").expect("tree");
     assert_eq!(tree.clusters(), [0..600, 600..1000, 1000..1001]);
 
@@ -110,7 +108,7 @@ fn readers_plan_the_batches_they_say() {
 /// that it is closest to.
 #[test]
 fn unknown_columns_are_told_with_the_closest() {
-    let file = File::open(data("uproot_trees.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("uproot_trees.root")).expect("open");
     let tree = file.tree("events").expect("tree");
     let e = tree
         .reader()
@@ -131,7 +129,7 @@ fn chains_say_their_columns_and_what_cannot_be_listed() {
     for path in &paths {
         write_tree(path, 5, 2);
     }
-    let chain = Chain::open(&paths, "Events", ReadOptions::new()).expect("chain");
+    let chain = Chain::open(&paths, "Events").expect("chain");
     let reader = chain
         .reader()
         .projection(["label", "run"])
@@ -141,8 +139,7 @@ fn chains_say_their_columns_and_what_cannot_be_listed() {
     let entries: usize = reader.map(|b| b.expect("batch").len()).sum();
     assert_eq!(entries, 10);
 
-    let e = Chain::glob(paths[0].join("*.root"), "Events", ReadOptions::new())
-        .expect_err("a file is no directory");
+    let e = Chain::glob(paths[0].join("*.root"), "Events").expect_err("a file is no directory");
     assert_eq!(e.kind(), ErrorKind::Io, "{e}");
 }
 
@@ -155,14 +152,14 @@ fn a_file_created_over_another_is_cut_to_its_own_length() {
     let (fresh, reused) = (one.0.join("n.root"), two.0.join("n.root"));
     std::fs::write(&reused, vec![7_u8; 100_000]).expect("junk");
     for path in [&fresh, &reused] {
-        let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+        let f = FileWriter::create(path).expect("write");
         f.put("n", &Named::new("n", "title")).expect("write");
         f.finish().expect("write");
     }
     let len = |p: &Path| std::fs::metadata(p).expect("stat").len();
     assert!(len(&fresh) < 100_000);
     assert_eq!(len(&reused), len(&fresh));
-    let file = File::open(&reused, ReadOptions::new()).expect("open");
+    let file = File::open(&reused).expect("open");
     assert_eq!(file.get::<Named>("n").expect("n").title(), "title");
 }
 
@@ -175,7 +172,7 @@ fn column_writers_take_only_what_the_fields_hold() {
     let good = nested_columns();
     let bad = other_columns();
 
-    let f = FileWriter::create(dir.0.join("f.root"), WriteOptions::new()).expect("write");
+    let f = FileWriter::create(dir.0.join("f.root")).expect("write");
     let mut nt = f
         .rntuple_columns("nt", &fields, RNTupleOptions::new())
         .expect("write");
@@ -327,7 +324,7 @@ fn other_columns() -> [(usize, Column); 6] {
 fn a_removed_directory_frees_the_baskets_of_its_trees() {
     let dir = Dir::new("remove");
     let path = dir.0.join("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     {
         let d = f.mkdir("d").expect("write");
         let small = TreeOptions::new().cluster_entries(50).basket_bytes(256);
@@ -337,17 +334,14 @@ fn a_removed_directory_frees_the_baskets_of_its_trees() {
     }
     f.put("kept", &Named::new("kept", "stays")).expect("write");
     f.finish().expect("write");
-    let before = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .check()
-        .expect("check");
+    let before = File::open(&path).expect("open").check().expect("check");
     assert!(before.is_ok(), "{before:?}");
 
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.remove("d").expect("update");
     f.finish().expect("update");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.contains("d") && !file.contains("d/t"));
     assert_eq!(file.get::<Named>("kept").expect("kept").title(), "stays");
     let after = file.check().expect("check");
@@ -374,7 +368,7 @@ fn parallel_rows_leave_out_the_fields_not_there() {
     for path in &paths {
         write_tree(path, 3, 2);
     }
-    let chain = Chain::open(&paths, "Events", ReadOptions::new()).expect("chain");
+    let chain = Chain::open(&paths, "Events").expect("chain");
     let mut rows: Vec<Read> = chain
         .reader()
         .par_rows::<Read>()

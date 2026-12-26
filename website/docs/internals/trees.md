@@ -88,11 +88,14 @@ than 16 times what is stored, since the entry count is the file's word), not int
 vector for each basket then concatenated. What a read decodes to is counted against a
 budget ([safety](safety.md)). What this saves in time and memory, against a vector for
 each basket, is on [the benchmarks page](../benchmarks/results.mdx#memory). Baskets are
-decoded a window at a time: one without `rayon`; with it, two per thread of the pool,
-decompressed in parallel, and no more together than the largest basket allowed. Their
-values are taken in order and their bytes released, so memory follows the output and
-not the tree. A window of baskets that are not compressed is decoded on the calling
-thread: each is read where it was fetched, and nothing is copied before its values are.
+decoded a window at a time: one without `rayon`; with it, two per thread of the pool
+for a column read on its own, decompressed in parallel, and one for a column read beside
+others. Those of all the columns read at once are no more together than the largest
+basket allowed. Their values are taken in order and their bytes released, so memory
+follows the output and not the tree; but a reader keeps the basket of each branch that a
+batch ends inside of, for the next one. A window of baskets that are not compressed is
+decoded on the calling thread: each is read where it was fetched, and nothing is copied
+before its values are.
 
 Offsets are checked **together**, then converted: they are in order, and the last is in
 the basket, which says it of all. Only when that fails are they looked at one by one, to
@@ -158,8 +161,9 @@ again, and they become baskets of their own. A branch with fewer entries than it
 stays the tree's first; merged before a file that adds entries, it is refused, as is a
 tree with a table of references after one without. Trees of Geant4's g4tools (ROOT 3's layout: counts as doubles,
 basket places in 32 bits) keep their layout. A tree with a table of references
-(`TBranchRef`) brings its file's process IDs, written again after those of the files
-before, and each basket's long key says how many came before (its pid offset).
+(`TBranchRef`) brings its file's process IDs, written after those of the files before
+unless they are there, and each basket's long key says what is added to their numbers
+(its pid offset).
 
 ## References
 

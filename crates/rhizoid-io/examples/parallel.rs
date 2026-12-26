@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use rayon::iter::ParallelIterator;
-use rhizoid_io::{File, FileWriter, ReadOptions, Result, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Result, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event {
@@ -18,7 +18,7 @@ struct Event {
 
 fn main() -> Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-parallel.root");
-    let f = FileWriter::create(&path, WriteOptions::new())?;
+    let f = FileWriter::create(&path)?;
     let options = TreeOptions::new().cluster_entries(50_000);
     let mut t = f.tree::<Event>("t", options)?;
     for i in 0..1_000_000_u32 {
@@ -29,7 +29,7 @@ fn main() -> Result<()> {
     t.finish()?;
     f.finish()?;
 
-    let tree = File::open(&path, ReadOptions::new())?.tree("t")?;
+    let tree = File::open(&path)?.tree("t")?;
     let start = Instant::now();
     let one: f64 = tree.column::<f64>("x")?.read(..)?.iter().sum();
     println!("one thread: {one:.1} in {:?}", start.elapsed());

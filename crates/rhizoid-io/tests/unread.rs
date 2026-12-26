@@ -7,11 +7,11 @@ use std::path::Path;
 use rhizoid_io::columnar::{Column, Scalars};
 use rhizoid_io::tree::Tree;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, UpdateOptions, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter, Value};
 
 fn file() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// Every entry of a column, as values.
@@ -273,10 +273,10 @@ fn containers_are_written_as_read() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
     std::fs::copy(&source, &path).expect("copy");
     let read = file().get_dyn("box").expect("box");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.put("again", &read).expect("update");
     f.finish().expect("update");
-    let again = File::open(&path, ReadOptions::new())
+    let again = File::open(&path)
         .expect("open")
         .get_dyn("again")
         .expect("again");
@@ -444,12 +444,12 @@ fn collections_of_pointers() {
         .flat_map(|v| v.as_list().expect("a list"))
         .filter(|v| v.as_object().is_some())
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     for (k, v) in written.iter().enumerate() {
         f.put(&format!("o{k}"), object(v)).expect("write");
     }
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let back = File::open(&path).expect("open");
     let shown: Vec<String> = (0..written.len())
         .map(|k| show(&back.get_dyn(&format!("o{k}")).expect("back").into()))
         .collect();
@@ -463,7 +463,7 @@ fn collections_of_pointers() {
 #[test]
 fn baskets_in_another_file() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree = file.tree("elsewhere").expect("elsewhere");
     let x = tree.column::<i32>("x").expect("x");
     let want: Vec<i32> = (0..1000).map(|e| 3 * e - 7).collect();
@@ -496,7 +496,7 @@ fn baskets_in_another_file_that_is_not_found() {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
     let bytes = std::fs::read(&source).expect("read");
-    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let file = File::from_source(bytes).expect("open");
     let tree = file.tree("elsewhere").expect("elsewhere");
     let e = tree.read("x", ..).expect_err("nowhere");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
@@ -510,7 +510,7 @@ fn baskets_in_another_file_that_is_not_found() {
     std::fs::create_dir_all(&dir).expect("dir");
     let alone = dir.join("root_unread_elsewhere.root");
     std::fs::copy(&source, &alone).expect("copy");
-    let file = File::open(&alone, ReadOptions::new()).expect("open");
+    let file = File::open(&alone).expect("open");
     let e = file
         .tree("elsewhere")
         .expect("tree")
@@ -548,7 +548,7 @@ fn baskets_only_next_to_the_file() {
         edited[at..at + named.len()].copy_from_slice(other);
         let path = dir.join("root_unread_elsewhere.root");
         std::fs::write(&path, &edited).expect("write");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let tree = file.tree("elsewhere").expect("tree");
         let e = tree.read("x", ..).expect_err("elsewhere");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
@@ -663,7 +663,7 @@ fn members_of_enums_are_ints_where_split() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
     std::fs::copy(&source, &path).expect("copy");
     let extend = || TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extended");
+    let f = FileWriter::update(&path).expect("extended");
     let mut t = f.tree::<ColoredRow>("enums", extend()).expect("extended");
     t.fill(ColoredRow {
         c: Colored { id: 3, color: 2 },
@@ -671,7 +671,7 @@ fn members_of_enums_are_ints_where_split() {
     .expect("extended");
     t.finish().expect("extended");
     f.finish().expect("extended");
-    let tree = File::open(&path, ReadOptions::new())
+    let tree = File::open(&path)
         .expect("open")
         .tree("enums")
         .expect("tree");
@@ -683,7 +683,7 @@ fn members_of_enums_are_ints_where_split() {
         [1, 2, 1, 2]
     );
 
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let e = f
         .tree::<OtherwiseRow>("enums", extend())
         .and_then(|mut t| {
@@ -750,7 +750,7 @@ fn collections_of_enums_are_of_ints_where_split() {
     let path = dir.join("holders.root");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread.root");
     std::fs::copy(&source, &path).expect("copy");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("the file's layout");
+    let f = FileWriter::update(&path).expect("the file's layout");
     let mut t = f
         .tree::<HolderRow>("same", TreeOptions::new())
         .expect("the file's layout");
@@ -763,13 +763,10 @@ fn collections_of_enums_are_of_ints_where_split() {
     .expect("the file's layout");
     t.finish().expect("the file's layout");
     f.finish().expect("the file's layout");
-    let tree = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .tree("same")
-        .expect("tree");
+    let tree = File::open(&path).expect("open").tree("same").expect("tree");
     assert_eq!(tree.len(), 1);
 
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let e = f
         .tree::<HolderOtherwiseRow>("otherwise", TreeOptions::new())
         .and_then(|mut t| {
@@ -804,7 +801,7 @@ fn collections_of_enums_read_as_numbers() {
 #[test]
 fn pairs_of_maps_with_comparators_are_named_by_key_and_value() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_hists.root");
-    let line = File::open(path, ReadOptions::new())
+    let line = File::open(path)
         .expect("open")
         .get_dyn("line")
         .expect("line");
@@ -849,11 +846,9 @@ fn branches_say_how_they_read() {
         "Value (vector<UnreadHit*>)"
     );
     assert_eq!(reads("old_styles", "fSize"), "i32");
-    let user = File::open(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root"),
-        ReadOptions::new(),
-    )
-    .expect("open");
+    let user =
+        File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root"))
+            .expect("open");
     let tree = user.tree("t").expect("t");
     let reads = |b: &str| tree.find_branch(b).expect(b).reads_as();
     assert_eq!(reads("event."), "Value (UserEvent), or its 16 sub-branches");

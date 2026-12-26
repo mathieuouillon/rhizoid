@@ -12,20 +12,20 @@ are copied as they are stored, so it takes the time of a copy.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, MergeOptions, ReadOptions, Repeated, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, MergeOptions, Repeated, TreeOptions};
 
 for job in 0..4 {
-    let f = FileWriter::create(format!("job{job}.root"), WriteOptions::new())?;
+    let f = FileWriter::create(format!("job{job}.root"))?;
     f.put_tree("Events", [("job", vec![job; 25].into())], TreeOptions::new())?;
     f.finish()?;
 }
 let jobs = (0..4).map(|job| format!("job{job}.root"));
-rhizoid_io::merge(jobs, "all.root", MergeOptions::new())?;
-assert_eq!(File::open("all.root", ReadOptions::new())?.tree("Events")?.len(), 100);
+rhizoid_io::merge(jobs, "all.root")?;
+assert_eq!(File::open("all.root")?.tree("Events")?.len(), 100);
 
 // What to do about the other objects that several files have.
 let options = MergeOptions::new().repeated(Repeated::Cycles);
-rhizoid_io::merge(["job0.root", "job1.root"], "two.root", options)?;
+options.merge(["job0.root", "job1.root"], "two.root")?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -58,7 +58,9 @@ From a shell: `rhizoid merge all.root job*.root`.
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
   written then.
-- A tree's index is left out, as it is of the entries of one file.
+- A tree's index is left out, as it is of the entries of one file. A tree that holds
+  another, in its user info, is refused (`Unsupported`); a tree in a list is copied, with
+  its baskets.
 - The merged file holds all its data, as ROOT's `hadd` writes it: baskets that a
   branch keeps in another file (`TBranch::SetFile`) are copied into it, the other file
   read as `MergeOptions::read` allows
@@ -67,10 +69,30 @@ From a shell: `rhizoid merge all.root job*.root`.
   own; an `RNTuple`'s blobs are in keys of ROOT's default size. Trees of Geant4's
   g4tools merge too, and keep their layout.
 - A tree's table of references (`TBranchRef`) merges as `hadd` merges it: each tree
-  brings its file's processes (`TProcessID`s), written again after those before. Trees
+  brings its file's processes (`TProcessID`s), written after those before, unless they are there. Trees
   without a table may follow. A tree with a table after one without is refused
   (`Unsupported`): `hadd` writes a table that ROOT finds for no entry, or reads in the
   wrong basket.
+- References (`TRef`, `TRefArray`) in objects name the objects they did, as with `hadd`:
+  the processes they name are written, each once, and their numbers in the objects
+  changed. A reference to an object of a process that its file has not names nothing, as
+  there; a tree with a branch of `TRef` or `TRefArray`, of a file without any process, is
+  refused (`Unsupported`) where there are others. One with collections of them, or
+  pointers to them, is copied, as these may be empty: references in them whose process is
+  lost may name other objects. A merged tree is the first file's, with its user info:
+  references to these name them still, and those to the trees of the files after name
+  nothing. An object that is not all decoded, or a tree with one in its user info, is
+  refused (`Unsupported`) if it may name one whose number changes: give the file of that
+  tree first, or take the object out of the tree with ROOT. So is a tree with one that
+  names a class or an object by its place in the tree's key (of two pointers to objects of
+  one class, the second does), if the place changes. A pointer from such an object to a
+  branch, a leaf or the user info list of the tree is not noticed, as its number is like
+  any small integer: ROOT may then read another object or nothing. A number that happens
+  to equal another such place is taken for a pointer, so an object with a large table of
+  integers, in a tree of very few branches, may be refused: take it out of the tree with
+  ROOT, and write it under a key of its own. `copy_from` does the same, and refuses a tree
+  with references if its file's processes have other numbers in the new file: copy that
+  tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.
@@ -85,13 +107,13 @@ From a shell: `rhizoid merge all.root job*.root`.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-# let f = FileWriter::create("all.root", WriteOptions::new())?;
+# let f = FileWriter::create("all.root")?;
 # f.put_tree("Events", [("x", vec![1, 2].into())], TreeOptions::new())?;
 # f.finish()?;
-use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, TreeOptions};
 
-let all = File::open("all.root", ReadOptions::new())?;
-let f = FileWriter::create("events.root", WriteOptions::new())?;
+let all = File::open("all.root")?;
+let f = FileWriter::create("events.root")?;
 f.copy_from(&all, "Events")?;
 f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;

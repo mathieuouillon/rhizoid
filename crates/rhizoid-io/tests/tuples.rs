@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::{Column, FieldType, Record, Scalar, Scalars};
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::{
-    DynObject, Element, ErrorKind, File, FileWriter, ReadOptions, Root, Value, WriteOptions,
-};
+use rhizoid_io::{DynObject, Element, ErrorKind, File, FileWriter, Root, Value};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -44,7 +42,7 @@ fn entry(k: i16) -> TupHolder {
 
 #[test]
 fn tuples_in_an_object_are_read_by_name() {
-    let file = File::open(data("root_tuples.root"), ReadOptions::new()).expect("file");
+    let file = File::open(data("root_tuples.root")).expect("file");
     let h: TupHolder = file.get("h").expect("h");
     let want = TupHolder {
         t: (7, 2.5, -3),
@@ -57,7 +55,7 @@ fn tuples_in_an_object_are_read_by_name() {
 
 #[test]
 fn tuples_in_a_tree_are_read_by_name() {
-    let file = File::open(data("root_tuples.root"), ReadOptions::new()).expect("file");
+    let file = File::open(data("root_tuples.root")).expect("file");
     let tree = file.tree("t").expect("tree");
     let rows: Vec<Entry> = tree
         .rows()
@@ -79,13 +77,13 @@ fn tuples_in_a_tree_are_read_by_name() {
 #[test]
 fn an_object_read_with_a_tuple_is_copied_and_not_put() {
     let path = std::env::temp_dir().join(format!("rhizoid-tuples-put-{}.root", std::process::id()));
-    let from = File::open(data("root_tuples.root"), ReadOptions::new()).expect("file");
+    let from = File::open(data("root_tuples.root")).expect("file");
     let whole: DynObject = from.get("h").expect("h");
     let mut no_items = whole.clone();
     no_items.set("v", Value::List(Vec::new()));
     let mut no_tuple = no_items.clone();
     no_tuple.set("t", Value::Null);
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let file = FileWriter::create(&path).expect("create");
     for object in [&whole, &no_items, &no_tuple] {
         let e = file.put("h", object).expect_err("a tuple in an object");
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
@@ -96,7 +94,7 @@ fn an_object_read_with_a_tuple_is_copied_and_not_put() {
     }
     file.copy_from(&from, "h").expect("copied");
     file.finish().expect("finish");
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let back: TupHolder = file.get("h").expect("h");
     assert_eq!(back, from.get::<TupHolder>("h").expect("h"));
     drop(file);
@@ -139,14 +137,14 @@ fn columns_of_tuples_are_written_by_name() {
     type Map = std::collections::BTreeMap<i32, Same>;
 
     let path = std::env::temp_dir().join(format!("rhizoid-tuples-nt-{}.root", std::process::id()));
-    let from = File::open(data("root_tuples.root"), ReadOptions::new()).expect("file");
+    let from = File::open(data("root_tuples.root")).expect("file");
     let t = from.tree("t").expect("tree").read("s", ..).expect("s");
     let Column::Struct { fields, .. } = t else {
         unreachable!("records");
     };
     let columns: Vec<&Column> = fields.iter().map(|(_, c)| c).collect();
 
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let file = FileWriter::create(&path).expect("create");
     let types = [
         ("t", Mixed::field_type()),
         ("v", Vec::<Mixed>::field_type()),
@@ -182,7 +180,7 @@ fn columns_of_tuples_are_written_by_name() {
     nt.finish().expect("finish");
     file.finish().expect("finish");
 
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let rows: Vec<(Mixed, Vec<Mixed>)> = file
         .rntuple("read")
         .expect("rntuple")
@@ -234,7 +232,7 @@ fn tuples_in_records_and_variants_are_written_by_name() {
         ),
     ];
     let path = std::env::temp_dir().join(format!("rhizoid-tuples-in-{}.root", std::process::id()));
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let file = FileWriter::create(&path).expect("create");
     let mut nt = file
         .rntuple_columns("nt", &types, RNTupleOptions::new())
         .expect("rntuple");
@@ -243,7 +241,7 @@ fn tuples_in_records_and_variants_are_written_by_name() {
     nt.finish().expect("finish");
     file.finish().expect("finish");
 
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let nt = file.rntuple("nt").expect("rntuple");
     // Each member `_i` holds `i`, and they are in order.
     let in_order = |column: &Column| {

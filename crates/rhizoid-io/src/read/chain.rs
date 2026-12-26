@@ -51,7 +51,7 @@ impl Part for RNTuple {
 /// in parallel keeps all of its files open.
 ///
 /// ```
-/// use rhizoid_io::{Chain, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+/// use rhizoid_io::{Chain, FileWriter, Root, TreeOptions};
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-chain-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 ///
@@ -61,14 +61,14 @@ impl Part for RNTuple {
 /// }
 ///
 /// for run in 1..3 {
-///     let f = FileWriter::create(dir.join(format!("run{run}.root")), WriteOptions::new())?;
+///     let f = FileWriter::create(dir.join(format!("run{run}.root")))?;
 ///     let mut t = f.tree::<Event>("Events", TreeOptions::new())?;
 ///     t.extend(&[Event { run }, Event { run }])?;
 ///     t.finish()?;
 ///     f.finish()?;
 /// }
 ///
-/// let chain = Chain::glob(dir.join("run*.root"), "Events", ReadOptions::new())?;
+/// let chain = Chain::glob(dir.join("run*.root"), "Events")?;
 /// for event in chain.rows::<Event>()? {
 ///     assert!(event?.run > 0);
 /// }
@@ -168,54 +168,29 @@ impl<H: Part> ChainOf<H> {
     }
 
     /// The tree or `RNTuple` at `name` in each of the local files at
-    /// `paths`, each opened with `options`.
+    /// `paths`, each opened with the default options:
+    /// [`ReadOptions::open_chain`] opens them with others.
     ///
     /// # Errors
     ///
     /// Those of opening the first file, and as [`new`](Self::new). The
     /// others are opened when they are reached; the error of one that
     /// fails names it.
-    pub fn open<P: Into<PathBuf>>(
-        paths: impl IntoIterator<Item = P>,
-        name: &str,
-        options: ReadOptions,
-    ) -> Result<Self> {
-        let paths: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
-        let labels = paths.iter().map(|p| p.display().to_string()).collect();
-        let name = name.to_owned();
-        Self::labelled(
-            labels,
-            Box::new(move |i| {
-                let path = paths
-                    .get(i)
-                    .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(
-                    &File::open_local(path, PathUse::Chain, options.clone())?,
-                    &name,
-                )
-            }),
-        )
+    pub fn open<P: Into<PathBuf>>(paths: impl IntoIterator<Item = P>, name: &str) -> Result<Self> {
+        ReadOptions::new().open_chain(paths, name)
     }
 
     /// The same, of the local files whose paths match `pattern`, in the
     /// order of their names: in each part of the path, `*` stands for any
     /// letters and `?` for one. There is nothing else (`**`, `{a,b}`).
+    /// [`ReadOptions::glob_chain`] opens them with other options.
     ///
     /// # Errors
     ///
     /// `NotFound` if no file matches; `Io` for a directory that cannot be
     /// listed; as [`open`](Self::open).
-    pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
-        let pattern = pattern.as_ref();
-        let hinted = |e| hint_url(pattern, PathUse::Chain, e);
-        let paths = matching(pattern).map_err(hinted)?;
-        if paths.is_empty() {
-            return Err(hinted(Error::not_found(format!(
-                "no file matches `{}`",
-                pattern.display()
-            ))));
-        }
-        Self::open(paths, name, options)
+    pub fn glob(pattern: impl AsRef<Path>, name: &str) -> Result<Self> {
+        ReadOptions::new().glob_chain(pattern, name)
     }
 
     /// How many trees or `RNTuple`s there are.
@@ -412,6 +387,66 @@ impl<H: Part> ChainOf<H> {
     /// As [`rows`](Self::rows).
     pub fn rows_of<R: TupleRow>(&self, names: R::Names<'_>) -> Result<ChainRows<H, R>> {
         self.reader().rows_of::<R>(names)
+    }
+}
+
+impl ReadOptions {
+    /// A chain of local files opened with these options, as
+    /// [`Chain::open`] makes one with the default ones.
+    ///
+    /// What it is made of is the type asked for:
+    ///
+    /// ```no_run
+    /// use rhizoid_io::{Chain, ReadLimits, ReadOptions};
+    ///
+    /// let chain: Chain = ReadOptions::new()
+    ///     .limits(ReadLimits::untrusted())
+    ///     .open_chain(["run1.root", "run2.root"], "Events")?;
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`Chain::open`].
+    pub fn open_chain<H: Part>(
+        self,
+        paths: impl IntoIterator<Item = impl Into<PathBuf>>,
+        name: &str,
+    ) -> Result<ChainOf<H>> {
+        let paths: Vec<PathBuf> = paths.into_iter().map(Into::into).collect();
+        let labels = paths.iter().map(|p| p.display().to_string()).collect();
+        let name = name.to_owned();
+        ChainOf::labelled(
+            labels,
+            Box::new(move |i| {
+                let path = paths
+                    .get(i)
+                    .ok_or_else(|| Error::malformed("a part past the last"))?;
+                H::open_in(
+                    &File::open_local(path, PathUse::Chain, self.clone())?,
+                    &name,
+                )
+            }),
+        )
+    }
+
+    /// A chain of the local files whose paths match `pattern`, opened with
+    /// these options, as [`Chain::glob`] makes one with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chain::glob`].
+    pub fn glob_chain<H: Part>(self, pattern: impl AsRef<Path>, name: &str) -> Result<ChainOf<H>> {
+        let pattern = pattern.as_ref();
+        let hinted = |e| hint_url(pattern, PathUse::Chain, e);
+        let paths = matching(pattern).map_err(hinted)?;
+        if paths.is_empty() {
+            return Err(hinted(Error::not_found(format!(
+                "no file matches `{}`",
+                pattern.display()
+            ))));
+        }
+        self.open_chain(paths, name)
     }
 }
 
@@ -680,9 +715,12 @@ impl<H: Part> ChainReaderBuilder<H> {
                     .map(|runs| (part.clone(), Arc::clone(&columns), runs, start)),
             );
         }
-        Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
-            super::fetch_batch(&part, &columns, runs).map(|b| b.starting(start))
-        }))
+        let left = super::threads_left(batches.len());
+        Ok(batches
+            .into_par_iter()
+            .map(move |(part, columns, runs, start)| {
+                super::fetch_beside(&part, &columns, runs, left).map(|b| b.starting(start))
+            }))
     }
 
     /// Typed rows, read in parallel on the current rayon pool, a batch at a
@@ -736,10 +774,11 @@ impl<H: Part> ChainReaderBuilder<H> {
                 )
             }));
         }
+        let left = super::threads_left(batches.len());
         Ok(batches
             .into_par_iter()
-            .flat_map_iter(|(part, columns, absent, runs)| {
-                super::rows_in(super::fetch_batch(&part, &columns, runs), &absent)
+            .flat_map_iter(move |(part, columns, absent, runs)| {
+                super::rows_in(super::fetch_beside(&part, &columns, runs, left), &absent)
             }))
     }
 }

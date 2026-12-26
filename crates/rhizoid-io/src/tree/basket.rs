@@ -58,6 +58,16 @@ fn displacements(r: &mut RBuffer<'_>, entries: usize) -> Result<Option<Vec<u32>>
 }
 
 impl Basket {
+    /// What it takes in memory, decoded.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        let offsets = self.offsets.as_ref().map_or(0, Vec::len);
+        let displacements = self.displacements.as_ref().map_or(0, Vec::len);
+        let tables = offsets
+            .saturating_mul(size_of::<usize>())
+            .saturating_add(displacements.saturating_mul(size_of::<u32>()));
+        u64::try_from(self.uncompressed.saturating_add(tables)).unwrap_or(u64::MAX)
+    }
+
     /// Where entry `i` counts its tags from: where it was written, from its
     /// key's start (`SetBufferDisplacement`).
     pub(crate) fn entry_origin(&self, i: usize) -> Result<u32> {

@@ -32,10 +32,11 @@ asked of the source as they are needed. Which pages hold the items of a collecti
 an `RNTuple`, only its offsets say, unless the batch reads the whole cluster, as it
 does by default. In a cluster read in part, the offsets are fetched first, then the
 items of all the columns, in one call for each level collections are nested, down to
-the seventh: below, each column's pages are asked for as they are read. A page
-that a reader kept from the batch before is not asked for.
+the seventh: below, each column's pages are asked for as they are read. A basket or a
+page that a reader kept from the batch before is not asked for.
 
-A file opened by its path (`File::open`) is read a branch at a time: `std::fs::File`
+A file opened by its path (`File::open`) is read a branch at a time (with `rayon`, one
+on each thread): `std::fs::File`
 reads ranges one after another whatever is asked, and holding a batch's bytes made a
 read of the 26 branches of an LHCb file 12 % slower (one thread, December 2026).
 
