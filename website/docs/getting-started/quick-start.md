@@ -157,8 +157,9 @@ for v in [12.5, 8.0, 31.0, 250.0] {
 
 let cells: Vec<f64> = met.values().copied().collect();
 let axis = Axis::uniform(4, 0.0, 100.0)?.with_title("MET [GeV]");
-let mut h = Hist1::<f64>::new("h_met", "missing energy", axis).with_values_flow(cells)?;
-h.stats_mut().entries = 4.0;
+let h = Hist1::<f64>::new("h_met", "missing energy", axis)
+    .with_values_flow(cells)?
+    .with_entries(4.0);
 
 let f = FileWriter::create("hists.root", WriteOptions::new())?;
 f.put("h_met", &h)?;

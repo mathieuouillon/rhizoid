@@ -238,7 +238,8 @@ for dir in file.root().walk() {
 
 Two runs of a program normally write different bytes: keys have dates, files
 have UUIDs. `WriteOptions::reproducible(true)` writes ROOT's fixed values
-instead, so that outputs compare byte for byte.
+instead, so that outputs compare byte for byte. In [WebAssembly](wasm.md#writing)
+without the `async` feature, they are always written.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

@@ -36,7 +36,7 @@ reqwest's `rustls` feature and given to `HttpPool::with_client`.
 |---|---|---|---|
 | `derive` | yes | `#[derive(Root)]` | `syn`, at build time |
 | `rayon` | no | Batches read in parallel; baskets and pages decompressed and compressed in parallel | `rayon` |
-| `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches | `futures-*` |
+| `async` | no | `File::open_async`, async trees and `RNTuple`s, streams of batches; on [WASM](../guides/wasm.md#writing), also the date and UUID of written files | `futures-*` |
 | `http` | no | `https://` and WebDAV files, `File::open_url` | `reqwest` with rustls and graviola |
 | `xrootd` | no | `root://` files, signed requests | `sha2`; `rustix` on Unix; the protocol is written in this crate |
 | `xrootd-tls` | no | `roots://` files, bearer tokens | `rustls` with graviola |

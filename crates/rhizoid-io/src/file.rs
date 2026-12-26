@@ -23,6 +23,7 @@ use crate::streamer::{
     self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
 };
 use crate::tree::Tree;
+use crate::url_hint::{PathUse, hint_url};
 
 /// How tolerant reading is.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -488,8 +489,17 @@ impl File {
     /// directory cannot be decoded. Unclosed or truncated files are recovered
     /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set. A
     /// read that fails is an error in either mode, never taken for damage.
+    /// The error for a URL says what opens it.
     pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_local(path.as_ref(), PathUse::Open, options)
+    }
+
+    /// [`File::open`], for a call that has another way to take a URL.
+    pub(crate) fn open_local(
+        path: &Path,
+        given_for: PathUse,
+        options: ReadOptions,
+    ) -> Result<Self> {
         let f = std::fs::File::open(path).map_err(|e| {
             // `FILE:path`, which names an object in a file.
             let target = path.to_str().unwrap_or_default();
@@ -499,7 +509,7 @@ impl File {
                     "no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"
                 ));
             }
-            at_path("open", path, e)
+            hint_url(path, given_for, at_path("open", path, e))
         })?;
         let file = Self::from_arc(Arc::new(f), options)
             .map_err(|e| e.with_context(Context::file(path)))?;

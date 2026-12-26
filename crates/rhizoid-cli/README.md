@@ -10,7 +10,7 @@ processors, `https://`, `roots://` and `gsidcap://` are refused with an error
 that says so, and the rest is read.
 
 ```text
-cargo install rhizoid-cli
+cargo install --git https://github.com/mathieuouillon/rhizoid --tag v2.0.0 rhizoid-cli
 
 rhizoid ls -l -r data.root        # keys, recursively, with sizes and dates
 rhizoid ls data.root:dir/sub      # one directory

@@ -646,10 +646,7 @@ impl Node {
             .with("fEntryOffsetLen", self.entry_offset_len)
             .with("fWriteBasket", n(nbaskets))
             .with("fEntryNumber", if holds { entries } else { 0 })
-            .with(
-                "fIOFeatures",
-                io_features(),
-            )
+            .with("fIOFeatures", io_features())
             .with("fOffset", 0i32)
             .with("fMaxBaskets", n(max_baskets))
             .with("fSplitLevel", self.split_level)
@@ -662,11 +659,14 @@ impl Node {
             // ROOT keeps a slot per basket written, and one for the next.
             .with(
                 "fBaskets",
-                obj_array(0, if holds {
-                    vec![Value::Null; nbaskets + 1]
-                } else {
-                    Vec::new()
-                }),
+                obj_array(
+                    0,
+                    if holds {
+                        vec![Value::Null; nbaskets + 1]
+                    } else {
+                        Vec::new()
+                    },
+                ),
             )
             .with("fBasketBytes", Scalars::I32(bytes))
             .with("fBasketEntry", Scalars::I64(first))
