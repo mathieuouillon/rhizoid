@@ -12,5 +12,7 @@ error[E0382]: borrow of moved value: `w`
 note: `rhizoid_io::tree::TreeWriter::<'a, R>::finish` takes ownership of the receiver `self`, which moves `w`
   --> src/tree/write.rs
    |
+   | impl<'a, R: Row> TreeWriter<'a, R> {
+...
    |     pub fn finish(mut self) -> Result<()> {
    |                       ^^^^

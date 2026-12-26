@@ -1,0 +1,17 @@
+# cargo nextest, which CI runs the tests with (.github/workflows/ci.yml).
+# It starts tests in the order of their names: the long ones here start
+# first, or the last of them runs alone while the other cores wait. On
+# 22 December 2026 in CI, derive_mistakes_do_not_compile took 184 s and
+# many_updates_reuse_the_space_they_free 161 s on Windows, the others 38 s
+# there to minutes in the ROOT job.
+[[profile.default.overrides]]
+filter = '''
+test(=derive_mistakes_do_not_compile)
+| test(=many_updates_reuse_the_space_they_free)
+| test(/^files_of_other_writers_compact/)
+| test(/_zstd_pages_at_every_level$/)
+| test(=what_hadd_merges_is_merged)
+| test(=root_and_uproot_read_zstd_at_every_level)
+| test(/largest_zstd_blocks_round_trip$/)
+'''
+priority = 100
