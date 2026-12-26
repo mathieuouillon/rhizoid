@@ -87,7 +87,9 @@ impl UpdateOptions {
     }
 
     /// Writes ROOT's `kReproducible` values (datimes 1, zero UUIDs) in the
-    /// records this update adds. The default is `false`.
+    /// records this update adds. The default is `false`, except where
+    /// [`WriteOptions::reproducible`](super::WriteOptions::reproducible)
+    /// says they are always written.
     #[must_use]
     pub fn reproducible(mut self, yes: bool) -> Self {
         self.reproducible = yes;

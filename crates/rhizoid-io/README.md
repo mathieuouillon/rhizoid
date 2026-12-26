@@ -103,7 +103,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `dcap-gsi`: dcap with GSI authentication (`gsidcap://`), with an X.509
   proxy, the door's certificate checked against the grid's authorities:
   TLS by rustls with graviola, as for `xrootd-tls`.
-- `async`: `File::open_async` and streams of batches; builds for WASM.
+- `async`: `File::open_async` and streams of batches; builds for WASM, where it
+  also gives written files their date and UUID.
 - `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 
 ## Untrusted input
