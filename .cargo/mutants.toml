@@ -21,6 +21,7 @@ exclude_re = [
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
+    "replace \\| with \\^ in named_places",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
@@ -168,6 +169,10 @@ exclude_re = [
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
+    # A number never points into the 8 bytes an object starts with: a few
+    # bytes more or less before it are the same.
+    "used\\.rs:\\d+:42: replace \\+ with - in Pointers::of",
+    "replace < with <= in Pointers::of",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
     # A field has one parent, and `_userData` is its own: nothing under it

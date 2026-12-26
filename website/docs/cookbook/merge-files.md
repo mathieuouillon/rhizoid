@@ -58,7 +58,9 @@ From a shell: `rhizoid merge all.root job*.root`.
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
   written then.
-- A tree's index is left out, as it is of the entries of one file.
+- A tree's index is left out, as it is of the entries of one file. A tree that holds
+  another, in its user info, is refused (`Unsupported`); a tree in a list is copied, with
+  its baskets.
 - The merged file holds all its data, as ROOT's `hadd` writes it: baskets that a
   branch keeps in another file (`TBranch::SetFile`) are copied into it, the other file
   read as `MergeOptions::read` allows
@@ -67,10 +69,30 @@ From a shell: `rhizoid merge all.root job*.root`.
   own; an `RNTuple`'s blobs are in keys of ROOT's default size. Trees of Geant4's
   g4tools merge too, and keep their layout.
 - A tree's table of references (`TBranchRef`) merges as `hadd` merges it: each tree
-  brings its file's processes (`TProcessID`s), written again after those before. Trees
+  brings its file's processes (`TProcessID`s), written after those before, unless they are there. Trees
   without a table may follow. A tree with a table after one without is refused
   (`Unsupported`): `hadd` writes a table that ROOT finds for no entry, or reads in the
   wrong basket.
+- References (`TRef`, `TRefArray`) in objects name the objects they did, as with `hadd`:
+  the processes they name are written, each once, and their numbers in the objects
+  changed. A reference to an object of a process that its file has not names nothing, as
+  there; a tree with a branch of `TRef` or `TRefArray`, of a file without any process, is
+  refused (`Unsupported`) where there are others. One with collections of them, or
+  pointers to them, is copied, as these may be empty: references in them whose process is
+  lost may name other objects. A merged tree is the first file's, with its user info:
+  references to these name them still, and those to the trees of the files after name
+  nothing. An object that is not all decoded, or a tree with one in its user info, is
+  refused (`Unsupported`) if it may name one whose number changes: give the file of that
+  tree first, or take the object out of the tree with ROOT. So is a tree with one that
+  names a class or an object by its place in the tree's key (of two pointers to objects of
+  one class, the second does), if the place changes. A pointer from such an object to a
+  branch, a leaf or the user info list of the tree is not noticed, as its number is like
+  any small integer: ROOT may then read another object or nothing. A number that happens
+  to equal another such place is taken for a pointer, so an object with a large table of
+  integers, in a tree of very few branches, may be refused: take it out of the tree with
+  ROOT, and write it under a key of its own. `copy_from` does the same, and refuses a tree
+  with references if its file's processes have other numbers in the new file: copy that
+  tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.

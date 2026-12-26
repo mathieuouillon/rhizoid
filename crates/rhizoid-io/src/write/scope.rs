@@ -203,10 +203,21 @@ impl<'f> DirWriter<'f> {
     /// in it. The last cycle of a name is copied, unless `path` says which
     /// (`"h;1"`); of a directory, all cycles are.
     ///
-    /// Nothing is decompressed and compressed again: baskets, pages and
-    /// objects keep their bytes, so this is fast. An `RNTuple` comes with
+    /// Baskets and pages are not decompressed and compressed again, so this
+    /// is fast; objects keep their bytes, but for what is said below. An `RNTuple` comes with
     /// its attribute sets, and the descriptions of the classes of `from`
     /// come with it.
+    ///
+    /// What names a place or a process of `from` is rewritten: a tree in an
+    /// object comes with its baskets, and references (`TRef`, `TRefArray`)
+    /// name their objects' processes (`TProcessID`s), which come too, each
+    /// once. A reference to an object of a process that `from` has not names
+    /// nothing, as there; those in a tree's baskets keep their numbers. If
+    /// `from` has no process and this file has, a tree with a branch of `TRef`
+    /// or `TRefArray` is refused, and one with collections of them, which may
+    /// be empty, is copied: lost references in these may name other objects. A
+    /// process copied into the root directory has the next number free there
+    /// (`ProcessID1`), and one that is there is not copied.
     ///
     /// ```
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));
@@ -232,9 +243,12 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// `NotFound`; `AlreadyExists` if this directory has the name;
-    /// `Unsupported` for what [`compact`](crate::compact) refuses, and for
-    /// classes that both files describe, but differently; read and I/O
-    /// errors.
+    /// `Unsupported` for what [`compact`](crate::compact) refuses, for an
+    /// object not all decoded that may refer to a process whose number is
+    /// another here, for a tree whose baskets may hold references and whose
+    /// file's processes have other numbers here (ROOT takes those in a
+    /// basket as they are), and for classes that both files describe, but
+    /// differently; read and I/O errors.
     pub fn copy_from(&self, from: &File, path: &str) -> Result<()> {
         with(self.file, |f| f.copy_from(self.dir, from, path))
     }

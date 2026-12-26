@@ -570,3 +570,20 @@ fn xrootd_takes_the_grids_credentials() {
         assert_eq!(String::from_utf8_lossy(&out.stderr), expected, "{args:?}");
     }
 }
+
+/// An object past the limit on what is read is refused, saying how to allow
+/// it, and copied when it is allowed.
+#[test]
+fn large_objects_are_read_when_allowed() {
+    let from = data("root_shared_trees.root");
+    let to = std::env::temp_dir().join(format!("rhizoid-cli-large-{}.root", std::process::id()));
+    let to = to.to_string_lossy().into_owned();
+    let said = fails(&["--max-object-bytes", "100", "compact", &from, &to]);
+    assert!(said.contains("exceeds the 100-byte limit"), "{said}");
+    assert!(
+        said.contains("allow more with `--max-object-bytes BYTES`"),
+        "{said}"
+    );
+    ok(&["compact", "--max-object-bytes", "100000000", &from, &to]);
+    std::fs::remove_file(&to).ok();
+}

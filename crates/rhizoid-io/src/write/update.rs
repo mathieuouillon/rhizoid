@@ -167,10 +167,6 @@ pub(crate) struct UpdateState {
     /// the baskets they list: those of the tree they were read from, in
     /// this file or another. None, when that is not known.
     pub(crate) put_as_objects: Vec<(FileOffset, Option<Records>)>,
-    /// The objects this session copied as they are stored, by where they
-    /// are, and what they were copied from: a tree in one lists the baskets
-    /// it did there, and that may be this file.
-    pub(super) copied: Vec<(FileOffset, crate::File, KeyHeader)>,
     /// Where this session wrote into space the old file listed as free:
     /// before the old end, yet not the old file's.
     pub(crate) reused: Vec<FileOffset>,
@@ -727,7 +723,6 @@ pub(crate) fn open_sink(
             old_infos,
             continued: Vec::new(),
             put_as_objects: Vec::new(),
-            copied: Vec::new(),
             reused: Vec::new(),
             rename: None,
             undo: None,

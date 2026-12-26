@@ -1322,7 +1322,8 @@ impl File {
         let limit = self.inner.options.limits.max_object_bytes;
         if u64::from(key.obj_len) > limit {
             return Err(Error::limit_exceeded(format!(
-                "object of {} bytes exceeds the {limit}-byte limit",
+                "object of {} bytes exceeds the {limit}-byte limit \
+                 (`ReadLimits::max_object_bytes`)",
                 key.obj_len
             )))
             .context(Context::Key(path.to_owned()));
