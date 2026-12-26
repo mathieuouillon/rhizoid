@@ -79,6 +79,8 @@ struct Kept {
     before: Arc<HashMap<Vec<usize>, KeptBasket>>,
     /// Those this batch ends in; `None` for what none follows.
     next: Option<Arc<Mutex<KeptBaskets>>>,
+    /// The number of this batch.
+    batch: u64,
 }
 
 /// A basket of each branch, by the branch's place in the tree.
@@ -88,6 +90,8 @@ struct KeptBaskets {
     /// What they take in memory, with those of the batch before: these are
     /// held until the batch ends.
     bytes: u64,
+    /// The number of the batch that began last.
+    batch: u64,
 }
 
 struct KeptBasket {
@@ -100,15 +104,18 @@ struct KeptBasket {
 impl Kept {
     /// For the batch that begins, and may be the `last`.
     fn begin(&self, last: bool) -> Self {
-        let before = self.next.as_ref().map(|next| {
+        let begun = self.next.as_ref().map(|next| {
             let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
             let before = core::mem::take(&mut next.baskets);
             next.bytes = before.values().map(|k| k.basket.held_bytes()).sum();
-            Arc::new(before)
+            next.batch = next.batch.saturating_add(1);
+            (Arc::new(before), next.batch)
         });
+        let (before, batch) = begun.unwrap_or_default();
         Self {
-            before: before.unwrap_or_default(),
+            before,
             next: self.next.clone().filter(|_| !last),
+            batch,
         }
     }
 
@@ -118,15 +125,20 @@ impl Kept {
         Self {
             before: Arc::clone(&self.before),
             next: None,
+            batch: self.batch,
         }
     }
 
     /// Keeps `basket` for the branch at `branch`, in place of the one it
     /// had; unless all take more than `most` bytes with it: it is then read
-    /// again when it is needed.
+    /// again when it is needed. Nor does a batch read after a later one
+    /// began: that one does not look for it, and it is not counted.
     fn keep(&self, branch: &[usize], at: &BasketRef, basket: Arc<basket::Basket>, most: u64) {
         let Some(next) = &self.next else { return };
         let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.batch != next.batch {
+            return;
+        }
         if let Some(old) = next.baskets.remove(branch) {
             next.bytes = next.bytes.saturating_sub(old.adds);
         }
@@ -1574,8 +1586,8 @@ impl Tree {
     pub(crate) fn keeping(&self) -> Self {
         Self {
             kept: Some(Kept {
-                before: Arc::default(),
                 next: Some(Arc::default()),
+                ..Kept::default()
             }),
             ..self.clone()
         }
@@ -4312,8 +4324,8 @@ mod tests {
         // With its offsets, 8 bytes each.
         const ONE: u64 = 100 + 9 * 8;
         let reader = Kept {
-            before: Arc::default(),
             next: Some(Arc::default()),
+            ..Kept::default()
         };
         let first = reader.begin(false);
         let [a, b, c] = [0, 8, 16].map(|start| held(start, 100));
@@ -4355,6 +4367,36 @@ mod tests {
         assert!(last.next.is_none());
         keep(&last, 0, &a);
         assert_eq!(kept(&third), (vec![], ONE));
+    }
+
+    /// A batch read after a later one began keeps nothing: what it kept would
+    /// not be counted right, nor let go of after the last batch.
+    #[test]
+    fn a_batch_read_late_keeps_nothing() {
+        let reader = Kept {
+            next: Some(Arc::default()),
+            ..Kept::default()
+        };
+        let [a, b] = [0, 8].map(|start| held(start, 100));
+        let keep = |kept: &Kept, (at, basket): &(BasketRef, Arc<_>)| {
+            kept.keep(&[0], at, Arc::clone(basket), 1000);
+        };
+        let first = reader.begin(false);
+        keep(&first, &a);
+        let second = reader.begin(false);
+        let third = reader.begin(false);
+        // The basket it had is not counted for the third.
+        keep(&second, &a);
+        keep(&first, &b);
+        assert_eq!(kept(&third), (vec![], 0));
+        keep(&third, &b);
+        keep(&second, &a);
+        assert_eq!(kept(&third).0, [8]);
+        // Nor after the last began.
+        let last = reader.begin(true);
+        keep(&third, &b);
+        assert_eq!(last.before.len(), 1);
+        assert_eq!(kept(&third).0, [0; 0]);
     }
 
     /// Only a basket on disk that holds more than the batch is kept, and
