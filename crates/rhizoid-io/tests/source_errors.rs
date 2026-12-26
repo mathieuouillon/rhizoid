@@ -372,6 +372,99 @@ fn removals_return_the_errors_of_the_source() {
     assert!(read > 0);
 }
 
+/// A batch of clusters read in part reads offsets to say which bytes to
+/// fetch: a source that fails there is not asked again. Pages are in several
+/// keys here, of which only the first is fetched before.
+#[test]
+fn batches_return_the_errors_of_the_source() {
+    let sink = MemorySink::new();
+    let options = WriteOptions::new().compression(Compression::NONE);
+    let f = FileWriter::create_in(sink.clone(), "keys.root", options).expect("create");
+    let options = RNTupleOptions::new()
+        .column_names(["id", "hits"])
+        .compression(Compression::NONE)
+        .max_key_size(1024);
+    let mut w = f
+        .rntuple::<(u32, Vec<f32>)>("nt", options)
+        .expect("rntuple");
+    for i in 0..1000_u16 {
+        w.fill((u32::from(i), vec![f32::from(i); usize::from(i % 3)]))
+            .expect("fill");
+    }
+    w.finish().expect("finish");
+    f.finish().expect("close");
+    let bytes = sink.take();
+
+    let source = Flaky::new(&bytes, None);
+    let mut read = 0;
+    for at in (0..bytes.len() as u64).step_by(97) {
+        source.set(None);
+        let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+        let ntuple = file.rntuple("nt").expect("open");
+        source.set(Some((at..at + 1, io::ErrorKind::TimedOut)));
+        let reader = ntuple.reader().selection(1..999).build();
+        let batches = reader.expect("reader").collect::<Result<Vec<_>>>();
+        if source.failed() > 0 {
+            read += 1;
+            let e = batches.expect_err("a read failed");
+            assert_of_source(&e, io::ErrorKind::TimedOut, ErrorKind::Io);
+            assert!(e.to_string().ends_with("in key `nt`)"), "{e}");
+            assert_eq!(source.failed(), 1, "at {at}: nothing is read after");
+        } else {
+            batches.expect("no read failed");
+        }
+    }
+    assert!(read > 0);
+}
+
+/// Answers one byte less than asked, of a range of more than `most`.
+#[derive(Clone)]
+struct Short {
+    bytes: Bytes,
+    most: Arc<Mutex<u64>>,
+}
+
+impl ReadAt for Short {
+    fn len(&self) -> io::Result<u64> {
+        ReadAt::len(&self.bytes)
+    }
+
+    fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
+        let most = *self.most.lock().expect("lock");
+        let short = range.end.get() - range.start.get() > most;
+        let bytes = self.bytes.read_at(range)?;
+        Ok(bytes.slice(..bytes.len() - usize::from(short)))
+    }
+}
+
+/// `e` is of a source that answered too few bytes, not of a file cut short.
+#[track_caller]
+fn assert_short(e: &rhizoid_io::Error) {
+    assert_eq!(e.kind(), ErrorKind::UnexpectedEof, "{e}");
+    assert!(e.to_string().starts_with("the source answered "), "{e}");
+    let source = e.source().and_then(|s| s.downcast_ref::<io::Error>());
+    let kind = source.map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::UnexpectedEof), "{e}");
+}
+
+fn short() -> Short {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
+    Short {
+        bytes: std::fs::read(path).expect("read").into(),
+        most: Arc::new(Mutex::new(u64::MAX)),
+    }
+}
+
+#[test]
+fn a_short_answer_is_an_error_of_the_source() {
+    let source = short();
+    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let tree = file.tree("events").expect("tree");
+    *source.most.lock().expect("lock") = 0;
+    let read = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..);
+    assert_short(&read.expect_err("short"));
+}
+
 /// The async API returns the same errors in the same places.
 #[cfg(feature = "async")]
 mod asynchronous {
@@ -388,6 +481,28 @@ mod asynchronous {
         fn read_at(&self, range: Range<FileOffset>) -> BoxFuture<'_, io::Result<Bytes>> {
             Box::pin(std::future::ready(ReadAt::read_at(self, range)))
         }
+    }
+
+    impl AsyncReadAt for Short {
+        fn len(&self) -> BoxFuture<'_, io::Result<u64>> {
+            Box::pin(std::future::ready(ReadAt::len(self)))
+        }
+
+        fn read_at(&self, range: Range<FileOffset>) -> BoxFuture<'_, io::Result<Bytes>> {
+            Box::pin(std::future::ready(ReadAt::read_at(self, range)))
+        }
+    }
+
+    #[test]
+    fn a_short_answer_is_an_error_of_the_source() {
+        let source = short();
+        let file = block_on(File::open_async(source.clone(), ReadOptions::new())).expect("open");
+        let tree = block_on(file.tree("events")).expect("tree");
+        *source.most.lock().expect("lock") = 0;
+        assert_short(&block_on(tree.read("f32", ..)).expect_err("short"));
+        // Opening too, which recovers from a file that is cut short.
+        let opened = block_on(File::open_async(source, ReadOptions::new()));
+        assert_short(&opened.expect_err("short"));
     }
 
     /// Nothing here waits.

@@ -879,6 +879,50 @@ mod tests {
         assert_eq!(read, Ok(b"root".to_vec()));
     }
 
+    /// A long range is a `get` for each 8 MiB of it.
+    #[cfg(feature = "http")]
+    #[test]
+    fn long_ranges_are_several_requests() {
+        use rhizoid_source::{AsyncReadAt as _, FileOffset, ReadAt as _};
+        let data: Vec<u8> = (0..5_u32 << 20).flat_map(u32::to_le_bytes).collect();
+        let server = crate::test_server::Server::start(vec![("f".to_owned(), data.clone())]);
+        let sizes = || {
+            let mut sizes = std::mem::take(&mut *server.behaviour.answers.lock().expect("lock"));
+            sizes.sort_unstable();
+            sizes
+        };
+        let open = || store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let at = |a: u64, b: u64| FileOffset::new(a)..FileOffset::new(b);
+        let runtime = crate::Runtime::start().expect("runtime");
+        let (store, path) = open();
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        let read = source.read_at(at(0, 20 << 20)).expect("read");
+        // Not `assert_eq`, which would print megabytes.
+        assert!(read[..] == data[..]);
+        assert_eq!(sizes(), [4 << 20, 8 << 20, 8 << 20]);
+        let read = source.read_ranges(&[at(3, 3), at(1, (8 << 20) + 2), at(5, 9)]);
+        let read = read.expect("read");
+        assert!(read[0].is_empty() && read[1][..] == data[1..(8 << 20) + 2]);
+        assert_eq!(read[2], data[5..9]);
+        assert_eq!(sizes(), [1, 4, 8 << 20]);
+        let e = source.read_ranges(&[at(0, 1), at(0, u64::MAX)]);
+        let e = e.expect_err("past the end");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(sizes(), [0_u64; 0]);
+
+        let (store, path) = open();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let read = rt.block_on(async {
+            let source = crate::AsyncObjectStoreSource::new(store, path).await?;
+            source.read_at(at(0, 20 << 20)).await
+        });
+        assert!(read.expect("read")[..] == data[..]);
+        assert_eq!(sizes(), [4 << 20, 8 << 20, 8 << 20]);
+    }
+
     /// The options of `from_url` are the environment's variables of
     /// Unicode name and value, all of them, each with its value. Failures
     /// name keys and counts only: values may be secrets.

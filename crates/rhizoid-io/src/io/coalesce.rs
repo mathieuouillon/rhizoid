@@ -4,12 +4,15 @@
 //! across large gaps (`object_store`'s Parquet-tuned 1 MiB) can download most
 //! of a file to read two branches. Two ranges are merged only when the gap
 //! between them is small **and** the merged request still fetches at most
-//! `max_over_read` times the bytes actually needed.
+//! `max_over_read` times the bytes actually needed. Nor is a merged request
+//! longer than [`MAX_REQUEST`]: the sources that make a request for each range
+//! would cut it, and join its answers again.
 
 use std::io;
 use std::ops::Range;
 
 use bytes::Bytes;
+use rhizoid_source::requests::MAX_REQUEST;
 use rhizoid_source::{
     AsyncReadAt, BoxFuture, FileOffset, LocalAsyncReadAt, LocalBoxFuture, ReadAt,
 };
@@ -67,7 +70,7 @@ pub(crate) struct Group {
 }
 
 /// Plans the requests for `ranges`: sorted by start, a range joins the
-/// current group while both bounds hold. Every group fetches at most
+/// current group while the bounds hold, or if it overlaps it. Every group fetches at most
 /// `max_over_read` times its needed bytes, so the plan does too.
 #[expect(
     clippy::cast_precision_loss,
@@ -86,7 +89,9 @@ pub(crate) fn plan(ranges: &[Range<u64>], options: CoalesceOptions) -> Vec<Group
             let new_bytes = r.end.saturating_sub(r.start.max(g.fetch.end));
             let span = r.end.max(g.fetch.end) - g.fetch.start;
             let within = (span as f64) <= options.max_over_read * ((needed + new_bytes) as f64);
-            if gap <= options.max_gap && within {
+            // Bytes in two groups would be fetched twice.
+            let fits = span <= MAX_REQUEST || r.start < g.fetch.end;
+            if gap <= options.max_gap && within && fits {
                 g.fetch.end = g.fetch.end.max(r.end);
                 g.members.push((i, r));
                 needed += new_bytes;
@@ -103,8 +108,8 @@ pub(crate) fn plan(ranges: &[Range<u64>], options: CoalesceOptions) -> Vec<Group
 }
 
 /// Wraps a source so that [`read_ranges`](ReadAt::read_ranges) merges
-/// nearby ranges into fewer requests, within [`CoalesceOptions`]. The
-/// requests then go to the source's own `read_ranges`, which may run them
+/// nearby ranges into fewer requests, within [`CoalesceOptions`] and of at
+/// most 8 MiB (more only for ranges that are longer, or overlap). The requests then go to the source's own `read_ranges`, which may run them
 /// in parallel.
 #[derive(Debug)]
 pub struct Coalesce<S> {
@@ -253,6 +258,25 @@ mod tests {
         let g = plan(&[50..60, 0..100, 0..100], o);
         assert_eq!(g.len(), 1);
         assert_eq!(g[0].members.len(), 3);
+    }
+
+    /// Ranges that touch merge up to 8 MiB; those that overlap, past it.
+    #[test]
+    fn a_merged_request_has_a_largest_size() {
+        let half = MAX_REQUEST / 2;
+        let fetches = |ranges: &[Range<u64>]| -> Vec<Range<u64>> {
+            let groups = plan(ranges, CoalesceOptions::new());
+            groups.into_iter().map(|g| g.fetch).collect()
+        };
+        assert_eq!(
+            fetches(&[0..half, half..MAX_REQUEST, MAX_REQUEST..MAX_REQUEST + 9]),
+            [0..MAX_REQUEST, MAX_REQUEST..MAX_REQUEST + 9]
+        );
+        let over = MAX_REQUEST - 1..MAX_REQUEST + 9;
+        assert_eq!(
+            fetches(&[0..MAX_REQUEST, over]),
+            core::slice::from_ref(&(0..MAX_REQUEST + 9))
+        );
     }
 
     #[test]

@@ -441,6 +441,7 @@ fn rows_of_objects_are_one_request_a_batch() {
     }
     assert!(next(&mut stream).is_none());
     assert_eq!((rows, stats().calls - before), (5, 1));
+    assert_eq!(tree.read_stats().requests, 1, "the tree's own count");
 
     let size = BatchSize::entries(2);
     let wanted = sync.reader().with_row::<Row>().batch_size(size);

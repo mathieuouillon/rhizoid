@@ -392,6 +392,19 @@ pub struct File {
     /// Outside `inner`, so a handle can be pointed at another source of the
     /// same bytes ([`File::with_source`]).
     source: Arc<dyn ReadAt>,
+    kind: SourceKind,
+}
+
+/// What a file's source is, for how a batch asks it for bytes.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SourceKind {
+    /// A file on a local disk ([`File::open`]), which is read a range at a time, however many
+    /// are asked for at once.
+    Disk,
+    /// Any other, which may take a round trip for each call.
+    Any,
+    /// Bytes fetched before; whoever fetches them counts the requests.
+    Prefetched,
 }
 
 /// The keys of a directory, in the order of its key list, and (once a key
@@ -511,8 +524,9 @@ impl File {
             }
             hint_url(path, given_for, at_path("open", path, e))
         })?;
-        let file = Self::from_arc(Arc::new(f), options)
+        let mut file = Self::from_arc(Arc::new(f), options)
             .map_err(|e| e.with_context(Context::file(path)))?;
+        file.kind = SourceKind::Disk;
         // Others are found next to it, from where it is now: a later
         // change of the current directory changes nothing. A path that is
         // no string is nowhere.
@@ -733,6 +747,7 @@ impl File {
 
         Ok(Self {
             source,
+            kind: SourceKind::Any,
             inner: Arc::new(Inner {
                 len,
                 header,
@@ -812,12 +827,25 @@ impl File {
         &*self.source
     }
 
-    /// The same file, reading its bytes from `source` instead: the async
-    /// driver points handles at the bytes it has fetched.
+    /// The source, if fetching the bytes of several columns from it in one
+    /// call may be quicker than in one for each: none of a local disk, where
+    /// it would only hold them in memory for longer.
+    pub(crate) fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
+        (self.kind != SourceKind::Disk).then(|| Arc::clone(&self.source))
+    }
+
+    /// Whether it reads bytes fetched before ([`File::with_source`]).
+    pub(crate) fn is_prefetched(&self) -> bool {
+        self.kind == SourceKind::Prefetched
+    }
+
+    /// The same file, reading its bytes from `source` instead: a batch and
+    /// an async read point handles at the bytes they have fetched.
     pub(crate) fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
             source,
+            kind: SourceKind::Prefetched,
         }
     }
 

@@ -65,6 +65,21 @@ All notable changes, per release.
   `copy_on_write` update does. Where files cannot be locked (some network
   filesystems), they replace a file without a lock, as `create` does,
   instead of failing.
+- Several columns read together from a remote file are fetched in one
+  request, not one for each: a batch of `reader`, `rows`, `par_batches` or
+  `par_rows`, of a tree, an `RNTuple` or a chain, and `read_columns`. 152
+  branches of 8,000 events of a CMS file at CERN take 0.5 s over XRootD
+  instead of 3.4 s. The compressed bytes of a batch are in memory until it
+  is decoded. An `RNTuple`'s cluster read in part takes one more request
+  for each level of collections. Files on a local disk are read as before.
+- The HTTP sources ask for at most 8 MiB at a time, in one request or in
+  several single ranges, so that a long read is not cut by the timeout of
+  one request (30 s by default) on a link of 280 kB/s or more. `Coalesce`
+  merges up to that size, and object stores make a request for each 8 MiB
+  of a range.
+- `ReadStats::requests` counts such a batch as the one request it is, sync
+  and async: it counted one for each branch.
+- `read_columns` of a chain opens each file once, not once for each column.
 - Writing a `std::tuple` in an object or in a collection kept whole stays
   refused, now for a measured reason the error gives: without a
   dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
@@ -117,7 +132,8 @@ All notable changes, per release.
   or a file that is too short, are recovered from, and a read that fails
   during the recovery is an error too. Strict reading, and updates, said of
   an answer cut short (`UnexpectedEof`) that the file was damaged. The
-  async API was right.
+  async API was right, but for a source that answers fewer bytes than were
+  asked: that is an error of the source now, not of the file.
 - A read that fails while a file is opened or checked says where in the file
   it was, and what was read: "cannot read the key list: … (at offset
   0x1f3a0)".

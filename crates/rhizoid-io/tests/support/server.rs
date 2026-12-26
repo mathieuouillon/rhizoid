@@ -43,6 +43,8 @@ pub(crate) struct Behaviour {
     pub(crate) requests: AtomicU64,
     /// Body bytes sent in `206` responses.
     pub(crate) range_bytes: AtomicU64,
+    /// The bytes of ranges in each `206` response sent whole, in order.
+    pub(crate) answers: Mutex<Vec<u64>>,
     /// What `PUT` requests stored, by path, with their `Authorization`.
     pub(crate) put: Mutex<HashMap<String, Put>>,
     pub(crate) puts: AtomicU64,
@@ -300,10 +302,12 @@ fn serve(
             let _ = out.shutdown(Shutdown::Both);
             return Ok(());
         }
-        b.range_bytes.fetch_add(
-            ranges.iter().map(|(a, e)| e - a + 1).sum::<u64>(),
-            Ordering::Relaxed,
-        );
+        let bytes = ranges.iter().map(|(a, e)| e - a + 1).sum::<u64>();
+        b.range_bytes.fetch_add(bytes, Ordering::Relaxed);
+        b.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(bytes);
         respond(&mut out, "206 Partial Content", &extra, &body)?;
     }
 }

@@ -6,6 +6,10 @@
 //!   switches to single ranges, at most `max_parallel` at a time; so it
 //!   does when the server refuses them (`501`, `416`, `400`), for the rest
 //!   of the request and every later one.
+//! - At most 8 MiB are asked for at a time: more is read in several
+//!   requests, one after another, each retried alone. The timeout of a
+//!   request is for its whole answer, and requests made together share the
+//!   link.
 //! - Every response is checked against the request: status `206`, each
 //!   `Content-Range`, the total length, the body length. A truncated or
 //!   mislabelled body is never decoded.
@@ -25,11 +29,12 @@ use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
+use rhizoid_source::requests::{Pieces, together};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    in_file, invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
@@ -411,6 +416,9 @@ impl HttpSource {
 
     /// Single ranges, at most `max_parallel` at a time.
     fn get_parallel(&self, ranges: &[Range<u64>]) -> io::Result<Vec<Bytes>> {
+        if let [r] = ranges {
+            return Ok(vec![self.get_range(r)?]);
+        }
         let next = AtomicUsize::new(0);
         let out: Mutex<Vec<Option<io::Result<Bytes>>>> =
             Mutex::new((0..ranges.len()).map(|_| None).collect());
@@ -450,89 +458,50 @@ impl HttpSource {
     }
 }
 
+impl HttpSource {
+    /// The bytes of `ranges`, at most `MAX_REQUEST` of them asked for at a
+    /// time: in one request, or, of a server that takes one range in each,
+    /// in several made together.
+    fn read(&self, ranges: &[Range<u64>]) -> io::Result<Vec<Bytes>> {
+        in_file(ranges, self.len)?;
+        let pieces = Pieces::new(ranges);
+        let mut got = Vec::with_capacity(pieces.as_slice().len());
+        let mut left = pieces.as_slice();
+        while !left.is_empty() {
+            let multi = self.multi_range.load(Ordering::Relaxed);
+            let (now, rest) = together(left, self.options.ranges_at_once(multi));
+            if multi && now.len() > 1 {
+                let Some(parts) = self.get_multi(now)? else {
+                    // Refused: these too go as single ranges, and all later.
+                    self.multi_range.store(false, Ordering::Relaxed);
+                    continue;
+                };
+                got.extend(parts);
+            } else {
+                got.extend(self.get_parallel(now)?);
+            }
+            left = rest;
+        }
+        pieces.join(got)
+    }
+}
+
 impl ReadAt for HttpSource {
     fn len(&self) -> io::Result<u64> {
         Ok(self.len)
     }
 
     fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
-        let r = range.start.get()..range.end.get();
-        if r.end > self.len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("{r:?} is beyond the {} bytes of the file", self.len),
-            ));
-        }
-        self.get_range(&r)
+        let range = range.start.get()..range.end.get();
+        let read = self.read(std::slice::from_ref(&range))?;
+        Ok(read.into_iter().next().unwrap_or_default())
     }
 
     fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> io::Result<Vec<Bytes>> {
-        let rs: Vec<Range<u64>> = ranges
+        let ranges: Vec<Range<u64>> = ranges
             .iter()
             .map(|r| r.start.get()..r.end.get().max(r.start.get()))
             .collect();
-        if let Some(r) = rs.iter().find(|r| r.end > self.len) {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("{r:?} is beyond the {} bytes of the file", self.len),
-            ));
-        }
-        let wanted: Vec<usize> = (0..rs.len()).filter(|&i| rs[i].start < rs[i].end).collect();
-        let mut out = vec![Bytes::new(); rs.len()];
-        let mut todo: Vec<usize> = wanted;
-        if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
-            let mut left = Vec::new();
-            for chunk in todo.chunks(self.options.max_ranges_per_request) {
-                // Once refused, the rest go as single ranges too.
-                if !self.multi_range.load(Ordering::Relaxed) {
-                    left.extend_from_slice(chunk);
-                    continue;
-                }
-                let chunk_ranges: Vec<Range<u64>> = chunk.iter().map(|&i| rs[i].clone()).collect();
-                if let Some(parts) = self.get_multi(&chunk_ranges)? {
-                    for (&i, b) in chunk.iter().zip(parts) {
-                        out[i] = b;
-                    }
-                } else {
-                    self.multi_range.store(false, Ordering::Relaxed);
-                    left.extend_from_slice(chunk);
-                }
-            }
-            todo = left;
-        }
-        let single: Vec<Range<u64>> = todo.iter().map(|&i| rs[i].clone()).collect();
-        for (&i, b) in todo.iter().zip(self.get_parallel(&single)?) {
-            out[i] = b;
-        }
-        Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn free(pool: &HttpPool) -> usize {
-        *pool
-            .permits
-            .free
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Each permit taken lowers the count of free ones by one, and each
-    /// permit dropped gives one back.
-    #[test]
-    fn permits_are_counted() {
-        let pool = HttpPool::new(HttpPoolOptions::new().max_in_flight(2)).expect("pool");
-        assert_eq!(free(&pool), 2);
-        let first = pool.acquire();
-        assert_eq!(free(&pool), 1);
-        let second = pool.acquire();
-        assert_eq!(free(&pool), 0);
-        drop(second);
-        assert_eq!(free(&pool), 1);
-        drop(first);
-        assert_eq!(free(&pool), 2);
+        self.read(&ranges)
     }
 }

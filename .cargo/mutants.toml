@@ -498,7 +498,7 @@ exclude_re = [
     # run on. Only they have a loop; the whole functions are anchored on
     # their lines, as the Unix versions have the same name and column.
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: (delete !|replace match guard e\\.kind\\(\\) == io::ErrorKind::Interrupted with (true|false)|replace (\\+=|==) with (-=|\\*=|!=)) in (read_exact_at|write_all_at)$",
-    "rhizoid-source/src/lib\\.rs:(238|260|564|581):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "rhizoid-source/src/lib\\.rs:(241|263|567|584):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # When the buffer is already exactly as long as the write's end, the
     # resize is to the length it already has, so nothing changes.
     "replace < with <= in <impl WriteAt for Vec<u8>>::write_all_at",
@@ -521,7 +521,7 @@ exclude_re = [
     # A field more than MAX_DEPTH deep is Unsupported and plans nothing, and
     # every other field's sub-fields are fewer than MAX_DEPTH deep, so the
     # depth check never fires: a depth that stays at 0 plans the same pages.
-    "ntuple/mod\\.rs:\\d+:\\d+: replace \\+ with \\* in RNTuple::plan_field",
+    "ntuple/mod\\.rs:\\d+:23: replace \\+ with \\* in RNTuple::plan_field",
     # An async file opens only from a valid file, which is never empty:
     # is_empty is always false.
     "replace AsyncFile<S>::is_empty -> bool with false",
