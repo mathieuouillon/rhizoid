@@ -225,7 +225,13 @@ fn columns_that_do_not_fit_are_refused() {
         },
     )
     .expect("batch");
-    assert_eq!(kind(t.write(&wrong)), ErrorKind::TypeMismatch);
+    let e = t.write(&wrong).expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    assert_eq!(
+        e.to_string(),
+        "the offsets in the column do not fit its values: offsets start at 0, \
+         never go back, and end with the values (in column `pt`, in key `t`)"
+    );
     // A column missing, or too few columns.
     let fewer = Batch::from_columns(
         good.columns()
@@ -406,13 +412,52 @@ fn nested_columns_of_another_type_are_refused() {
     let refused = |nt: &mut rhizoid_io::ColumnWriter<'_>, at: usize, c: Column| {
         let mut own = good.clone();
         own[at] = &c;
-        nt.write_columns(&own).expect_err("refused").kind()
+        let e = nt.write_columns(&own).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+        e.to_string()
     };
     let two = Column::Jagged {
         offsets: vec![0, 2, 2, 2],
         values: Scalars::I16(vec![7, -8]),
     };
-    assert_eq!(refused(&mut nt, 2, two), ErrorKind::TypeMismatch);
+    let e = refused(&mut nt, 2, two);
+    assert!(e.starts_with("the column holds Vec<i16>, not "), "{e}");
+    // Offsets that go back: found before the lengths of lists are taken
+    // from them, to compare with the type.
+    let back = Column::Jagged {
+        offsets: vec![0, 1, 0, 1],
+        values: Scalars::I16(vec![7]),
+    };
+    assert_eq!(
+        refused(&mut nt, 2, back),
+        "the offsets in the column do not fit its values: offsets start at 0, \
+         never go back, and end with the values (in column `maybe`, in key `nt`)"
+    );
+    // Three pairs, and one value more.
+    let uneven = Column::Fixed {
+        len: 2,
+        values: Scalars::I16(vec![0; 7]),
+    };
+    assert_eq!(
+        refused(&mut nt, 2, uneven),
+        "the arrays in the column are not whole: their length is not 0, and divides \
+         the number of values (in column `maybe`, in key `nt`)"
+    );
+    // The fault of a column in another: its points have no third `tags`.
+    let mut points = columns[1].clone();
+    if let Column::List { items, .. } = &mut points
+        && let Column::Struct { fields, .. } = &mut **items
+    {
+        fields[1].1 = Column::List {
+            offsets: vec![0, 0, 2],
+            items: Box::new(strings(&["p", "q"])),
+        };
+    }
+    assert_eq!(
+        refused(&mut nt, 1, points),
+        "the fields of a record in the column do not fit it: each has as many entries \
+         as the record (in column `points`, in key `nt`)"
+    );
     let unpicked = Column::Union {
         tags: vec![2, 2, 2],
         alternatives: vec![
@@ -420,7 +465,11 @@ fn nested_columns_of_another_type_are_refused() {
             strings(&["s", "t", "u"]),
         ],
     };
-    assert_eq!(refused(&mut nt, 4, unpicked), ErrorKind::TypeMismatch);
+    assert_eq!(
+        refused(&mut nt, 4, unpicked),
+        "the tags in the column do not fit its alternatives: 0 is no value, 1 the first \
+         alternative, and each holds a value for each of its tags (in column `seed`, in key `nt`)"
+    );
     assert!(nt.is_empty());
     nt.finish().expect("write");
     f.finish().expect("write");

@@ -7,7 +7,6 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
 
@@ -56,7 +55,7 @@ fn main() -> rhizoid_io::Result<()> {
     let nt = file.rntuple("EventsNT")?;
     let mut muons = 0;
     for batch in nt.reader().projection(["run", "Muon_pt"]).build()? {
-        muons += batch?.get::<Jagged<f32>>("Muon_pt")?.values().len();
+        muons += batch?.get::<Vec<f32>>("Muon_pt")?.values().len();
     }
     println!("{muons} muons");
 

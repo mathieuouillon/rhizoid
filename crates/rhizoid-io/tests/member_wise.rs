@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
-use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::objects::{Hist1, Named, Object};
 use rhizoid_io::{
     DynObject, ErrorKind, File, FileWriter, ReadOptions, Root, Tree, Value, WriteOptions,
@@ -291,7 +291,7 @@ fn every_container_of_numbers_is_an_array() {
         assert_eq!(event, wanted);
     }
     let tree = tree();
-    let li = tree.column::<Jagged<f32>>("li").expect("a list");
+    let li = tree.column::<Vec<f32>>("li").expect("a list");
     assert_eq!(
         li.read(..).expect("read").get(3),
         Some(&[0.0, 0.5, 1.0][..])

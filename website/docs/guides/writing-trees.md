@@ -111,7 +111,6 @@ Vectors of numbers, of strings, of arrays, of vectors and of records are columns
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
 
 let run = vec![1_i32, 1];
@@ -124,7 +123,7 @@ f.finish()?;
 
 let tree = File::open("columns.root", ReadOptions::new())?.tree("Events")?;
 assert_eq!(tree.len(), 2);
-assert_eq!(tree.column::<Jagged<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
+assert_eq!(tree.column::<Vec<f32>>("pt")?.read(..)?.get(1), Some(&[7.0][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

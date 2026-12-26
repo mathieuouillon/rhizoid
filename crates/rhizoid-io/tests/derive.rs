@@ -326,7 +326,7 @@ fn rows_of_a_tree() {
         .expect("read");
     assert_eq!(rows.len(), 1001);
     let jet_pt = tree
-        .column::<rhizoid_io::columnar::Jagged<f32>>("jet_pt")
+        .column::<Vec<f32>>("jet_pt")
         .expect("b")
         .read(..)
         .expect("read");
