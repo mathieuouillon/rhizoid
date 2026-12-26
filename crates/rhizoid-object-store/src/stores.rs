@@ -923,6 +923,44 @@ mod tests {
         assert_eq!(sizes(), [4 << 20, 8 << 20, 8 << 20]);
     }
 
+    /// An object whose `ETag` is weak is read: `If-Match` never matches
+    /// one, so the date pins the version, if there is one.
+    #[cfg(feature = "http")]
+    #[test]
+    fn an_object_with_a_weak_etag_is_read() {
+        use rhizoid_source::{AsyncReadAt as _, FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        "W/\"v1\"".clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        let open = || store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let part = FileOffset::new(2)..FileOffset::new(5);
+        for date in ["", "Tue, 01 Dec 2026 10:00:00 GMT"] {
+            date.clone_into(&mut server.behaviour.modified.lock().expect("lock"));
+            let (store, path) = open();
+            let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+            assert_eq!(source.read_at(part.clone()).expect("read")[..], b"234"[..]);
+            let since = server
+                .behaviour
+                .unmodified_since
+                .lock()
+                .expect("lock")
+                .take();
+            assert_eq!(since.as_deref(), (!date.is_empty()).then_some(date));
+
+            let (store, path) = open();
+            let read = rt.block_on(async {
+                let source = crate::AsyncObjectStoreSource::new(store, path).await?;
+                source.read_at(part.clone()).await
+            });
+            assert_eq!(read.expect("read")[..], b"234"[..]);
+        }
+    }
+
     /// The options of `from_url` are the environment's variables of
     /// Unicode name and value, all of them, each with its value. Failures
     /// name keys and counts only: values may be secrets.

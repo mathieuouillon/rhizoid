@@ -106,6 +106,13 @@ All notable changes, per release.
 
 ### Fixed
 
+- Three faults of remote reads. An answer of several ranges over HTTP whose
+  `Content-Range` holds a number too large is an error, where it panicked.
+  `HttpSource` and `AsyncHttpSource` open a file whose server refuses `HEAD`
+  in any way, not only with 405 or 501, by asking for its first byte: a link
+  signed for `GET` may answer 403 to `HEAD`. `ObjectStoreSource` and
+  `AsyncObjectStoreSource` read an object whose `ETag` is weak: they sent it
+  in `If-Match`, which never matches a weak one, and now send the date.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come

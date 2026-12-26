@@ -34,7 +34,8 @@ use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    in_file, invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    in_file, invalid, parse_multipart, range_spec, refuses_head, refuses_multi_range, transport,
+    validator,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
@@ -281,9 +282,7 @@ impl HttpSource {
                 .head(&self.url)
                 .send()
                 .map_err(|e| transport(&e))?;
-            if resp.status() == StatusCode::METHOD_NOT_ALLOWED
-                || resp.status() == StatusCode::NOT_IMPLEMENTED
-            {
+            if refuses_head(resp.status()) {
                 return Ok(None);
             }
             check_status(resp.status(), resp.headers())?;

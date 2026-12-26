@@ -68,8 +68,9 @@
 //!   [`Coalesce`](rhizoid_io::io::Coalesce) for merging within rhizoid's
 //!   bounds, and in [`ReadCache`](rhizoid_io::io::ReadCache) for a cache
 //!   of the head and recent metadata reads, as the example above does.
-//! - Every request carries the `ETag` seen at open (`If-Match`), so a file
-//!   replaced while it is read is an error, not a mix of two versions.
+//! - Every request carries the `ETag` seen at open (`If-Match`), or the date
+//!   when the `ETag` is weak, so a file replaced while it is read is an
+//!   error, not a mix of two versions.
 //! - Every response's length is checked against the request.
 //! - Use one store object for sync sources and sinks, and another for
 //!   async sources. A connection pooled by a tokio runtime that is not
@@ -88,7 +89,7 @@ use bytes::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use object_store::path::Path;
-use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt as _};
+use object_store::{GetOptions, GetRange, ObjectMeta, ObjectStore, ObjectStoreExt as _};
 use rhizoid_source::requests::Pieces;
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
@@ -205,14 +206,28 @@ impl Runtime {
     }
 }
 
-/// An object, its length and `ETag` as seen at open: what both sources
-/// read.
+/// An object and its length as seen at open: what both sources read.
 #[derive(Debug)]
 struct Object {
     store: Arc<dyn ObjectStore>,
     path: Path,
     len: u64,
-    e_tag: Option<String>,
+    /// The precondition that pins the version seen at open.
+    pinned: GetOptions,
+}
+
+/// The precondition that pins the version of `meta`: its `ETag`, or its date
+/// when that is weak, which `If-Match` never matches (RFC 9110, 13.1.1), as
+/// `HttpSource` does.
+fn pinned(meta: &ObjectMeta) -> GetOptions {
+    let weak = meta.e_tag.as_ref().is_some_and(|t| t.starts_with("W/"));
+    // `object_store` gives 1970 for a server that says no date.
+    let dated = meta.last_modified.timestamp() != 0;
+    GetOptions {
+        if_match: meta.e_tag.clone().filter(|_| !weak),
+        if_unmodified_since: (weak && dated).then_some(meta.last_modified),
+        ..GetOptions::default()
+    }
 }
 
 fn store_error(e: &object_store::Error) -> io::Error {
@@ -239,23 +254,18 @@ impl Object {
             store,
             path,
             len: meta.size,
-            e_tag: meta.e_tag,
+            pinned: pinned(&meta),
         })
     }
 
     /// One range, not empty, in one request.
     fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + use<> {
-        let (store, path, e_tag) = (
-            Arc::clone(&self.store),
-            self.path.clone(),
-            self.e_tag.clone(),
-        );
+        let (store, path) = (Arc::clone(&self.store), self.path.clone());
+        let options = GetOptions {
+            range: Some(GetRange::Bounded(r.clone())),
+            ..self.pinned.clone()
+        };
         async move {
-            let options = GetOptions {
-                range: Some(GetRange::Bounded(r.clone())),
-                if_match: e_tag,
-                ..GetOptions::default()
-            };
             let bytes = store
                 .get_opts(&path, options)
                 .await

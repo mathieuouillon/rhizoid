@@ -39,6 +39,10 @@ pub(crate) struct Behaviour {
     pub(crate) wrong_range_next: AtomicUsize,
     /// The current `ETag`.
     pub(crate) etag: Mutex<String>,
+    /// The `Last-Modified` date; none when empty.
+    pub(crate) modified: Mutex<String>,
+    /// The last `If-Unmodified-Since` of a `GET`.
+    pub(crate) unmodified_since: Mutex<Option<String>>,
     /// Requests served.
     pub(crate) requests: AtomicU64,
     /// Body bytes sent in `206` responses.
@@ -161,13 +165,19 @@ fn serve(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let mut validators = format!("ETag: {etag}\r\n");
+        let modified = b.modified.lock().unwrap_or_else(PoisonError::into_inner);
+        if !modified.is_empty() {
+            let _ = write!(validators, "Last-Modified: {modified}\r\n");
+        }
+        drop(modified);
         let respond = |out: &mut TcpStream,
                        status: &str,
                        extra: &[(&str, String)],
                        body: &[u8]|
          -> std::io::Result<()> {
             let mut head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: {etag}\r\nAccept-Ranges: bytes\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{validators}Accept-Ranges: bytes\r\n",
                 body.len()
             );
             for (k, v) in extra {
@@ -217,7 +227,7 @@ fn serve(
                 respond(&mut out, "405 Method Not Allowed", &[], b"")?;
             } else {
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: {etag}\r\nAccept-Ranges: bytes\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{validators}Accept-Ranges: bytes\r\n\r\n",
                     data.len()
                 );
                 out.write_all(head.as_bytes())?;
@@ -225,7 +235,12 @@ fn serve(
             }
             continue;
         }
-        if headers.get("if-match").is_some_and(|m| *m != etag) {
+        *b.unmodified_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = headers.get("if-unmodified-since").cloned();
+        // A weak one never matches (RFC 9110, 13.1.1).
+        let matches = |m: &String| *m == etag && !m.starts_with("W/");
+        if headers.get("if-match").is_some_and(|m| !matches(m)) {
             respond(&mut out, "412 Precondition Failed", &[], b"")?;
             continue;
         }
@@ -289,7 +304,7 @@ fn serve(
         }
         if take(&b.truncate_next) {
             let mut head = format!(
-                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nETag: {etag}\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\n{validators}",
                 body.len()
             );
             for (k, v) in &extra {

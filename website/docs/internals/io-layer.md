@@ -66,6 +66,10 @@ file's length before sending, so a 416 there is no range past the end. A 501 to 
 range is not retried. Every
 part's `Content-Range` is checked, and parts may come in any order.
 
+A file is opened with a `HEAD`. A server may refuse it and allow `GET`, as
+for a link signed for `GET`, so any refusal but 404, 410 and 429 is followed by a `GET` of
+the first byte, whose answer decides.
+
 The clients are reqwest's, built by rhizoid with its user agent, timeout and TLS. A
 client of the caller's starts from the same builder (`HttpPool::client_builder`,
 `AsyncHttpSource::client_builder`). reqwest is built with `rustls-no-provider`: it
@@ -212,9 +216,9 @@ A URL of a store whose feature is off is `Unsupported`, naming the feature; erro
 URLs without their query or password. `https://` on a processor graviola cannot run on
 fails at once, where `object_store` would retry it.
 
-Each range is one `get`, ten at a time, each carrying the `ETag` seen at open so that
-a file replaced while it is read is an error. `object_store`'s own `get_ranges` is not
-used: it merges ranges across gaps of 1 MiB, which on interleaved baskets downloads
+Each range is one `get`, ten at a time, each carrying the `ETag` seen at open (the date
+when it is weak, as `If-Match` never matches a weak one) so that a file replaced while it
+is read is an error. `object_store`'s own `get_ranges` is not used: it merges ranges across gaps of 1 MiB, which on interleaved baskets downloads
 most of a file. `Coalesce` merges within rhizoid's bounds instead.
 
 ## Async {#async}

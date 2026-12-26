@@ -125,7 +125,9 @@ fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
     let (a, b) = span.split_once('-')?;
     let (a, b): (u64, u64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
     let total = total.trim().parse().ok();
-    (a <= b).then_some((a, b + 1, total))
+    // The last byte there can be has no number after it.
+    let end = b.checked_add(1)?;
+    (a <= b).then_some((a, end, total))
 }
 
 pub(super) fn header(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
@@ -146,6 +148,19 @@ pub(super) fn refuses_multi_range(status: StatusCode) -> bool {
         status,
         StatusCode::NOT_IMPLEMENTED | StatusCode::RANGE_NOT_SATISFIABLE | StatusCode::BAD_REQUEST
     )
+}
+
+/// Whether a status answering a `HEAD` may be about `HEAD` alone, so that a
+/// `GET` is to be tried: `501`, and any 4xx (a link signed for `GET` gives
+/// `403`) but `404` and `410`, which say the file is not there, and `429`,
+/// which is retried. If it is not, the `GET` gets the same answer.
+pub(super) fn refuses_head(status: StatusCode) -> bool {
+    status == StatusCode::NOT_IMPLEMENTED
+        || status.is_client_error()
+            && !matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::TOO_MANY_REQUESTS
+            )
 }
 
 /// Classifies a response status: success passes, the rest fail.
@@ -352,16 +367,15 @@ pub(super) fn parse_multipart(body: &Bytes, boundary: &str) -> io::Result<Vec<(u
                     .eq_ignore_ascii_case("content-range")
                     .then(|| parse_content_range(value))?
             })
-            .ok_or_else(|| invalid("a multipart part has no Content-Range"))?;
+            .ok_or_else(|| invalid("a multipart part has no valid Content-Range"))?;
         let start = headers_end + 4;
         let len = usize::try_from(range.1 - range.0).map_err(io::Error::other)?;
-        let end = start + len;
-        if end > body.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "truncated multipart body",
-            ));
-        }
+        let end = start
+            .checked_add(len)
+            .filter(|end| *end <= body.len())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "truncated multipart body")
+            })?;
         parts.push((range.0, range.1, body.slice(start..end)));
         pos = find(end, delim.as_bytes()).ok_or_else(|| invalid("unterminated multipart body"))?;
     }
@@ -406,6 +420,27 @@ mod tests {
         assert_eq!(validator(&h), Some((IF_UNMODIFIED_SINCE, date.to_owned())));
         h.insert(ETAG, reqwest::header::HeaderValue::from_static("\"v1\""));
         assert_eq!(validator(&h), Some((IF_MATCH, "\"v1\"".to_owned())));
+    }
+
+    /// A `HEAD` that says the file is not there, or to ask later, is not
+    /// followed by a `GET`; nor is one that failed for a passing reason.
+    #[test]
+    fn a_head_refused_for_the_file_is_not_a_refusal_of_head() {
+        for (status, refuses) in [
+            (200, false),
+            (400, true),
+            (403, true),
+            (404, false),
+            (405, true),
+            (410, false),
+            (429, false),
+            (500, false),
+            (501, true),
+            (503, false),
+        ] {
+            let code = StatusCode::from_u16(status).expect("a status");
+            assert_eq!(refuses_head(code), refuses, "{status}");
+        }
     }
 
     fn outcome(r: Result<(), Failure>) -> Option<String> {

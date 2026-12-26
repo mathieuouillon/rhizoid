@@ -195,8 +195,8 @@ tokio::task::spawn_blocking(move || {
   `object_store`'s own `get_ranges` is not used: it merges across 1 MiB gaps, which on
   interleaved baskets may fetch most of a file. Coalescing happens within
   [rhizoid's bounds](remote-files.md#coalescing).
-- Every request carries the `ETag` seen at open, so a file replaced meanwhile is
-  an error.
+- Every request carries the `ETag` seen at open, or the date when the `ETag` is
+  weak, so a file replaced meanwhile is an error.
 - Dropping the last clone of a `Runtime` tells its threads to stop and does not
   wait for them, inside an async runtime too. A DNS lookup still running ends on
   its own.
