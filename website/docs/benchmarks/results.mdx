@@ -59,13 +59,17 @@ to decompression, so these compare the codecs more than the libraries.
 
 | Operation | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |
 |---|---:|---:|---:|---:|---:|
-| read 169 branches, LZMA | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE |
-| read 169 branches, Zstandard | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE | TO MEASURE |
+| read 169 branches, LZMA | 367 ms | 365 ms | 261 ms | 1.0× | **0.7×** |
+| read 169 branches, Zstandard | 29 ms | 55 ms | 50 ms | 1.9× | 1.7× |
 
-TO MEASURE: the maintainer fills this table on a machine with nothing else running, with
-the [commands of the next page](running.md#against-uproot-and-root). On 171 branches of
-16,000 events of a real NanoAOD file, with LZMA, one thread, ROOT took 359 ms and rhizoid
-498 ms (an 8-core desktop, 25 December 2026): ROOT is the faster one there.
+26 December 2026, after 2.0.0, with structured-zstd reading Zstandard, on a faster machine
+than the tables above and below: AMD Ryzen 7 9700X (8 cores), Fedora 45. ROOT 6.42.02,
+uproot 5.7.8. The third of three runs: rhizoid's Zstandard time was 25 ms in the first and
+28 to 29 ms in the others; the rest moved by 2 % or less.
+
+**ROOT reads LZMA faster**, and does on real files too: on 171 branches of 16,000 events of a
+NanoAOD file, one thread of an 8-core desktop, it took 359 ms and rhizoid 498 ms
+(25 December 2026).
 
 ## rhizoid alone
 
