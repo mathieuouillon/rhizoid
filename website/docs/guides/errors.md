@@ -101,7 +101,7 @@ assert_eq!(
 | Kind | Typical cause | What to do |
 |---|---|---|
 | `Io` | disk, network, a locked file, a TLS certificate that does not check | the system's error, if any, is in `source()` |
-| `UnexpectedEof` | a truncated file, read | get the file again |
+| `UnexpectedEof` | a truncated file, read; an answer of a server cut short | get the file again; try again |
 | `NotRootFile` | not a ROOT file | check the path |
 | `Malformed` | an inconsistent structure | report it, with the file, if ROOT reads it |
 | `UnsupportedVersion` | a structure newer than this release | update, or report it |
@@ -161,3 +161,7 @@ assert!(file.diagnostics().is_empty());
 ```
 
 `Strictness::Strict` turns each of them into an error.
+
+A read that fails (a lost connection, a refused request, a disk error) is not an
+irregularity: it is an error in either mode, and the file is not recovered from the
+part that could be read.

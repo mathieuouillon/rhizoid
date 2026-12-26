@@ -26,8 +26,8 @@ provoke.
 | `rhizoid-source` | 12 | sources and sinks, inverted ranges, shared sources |
 | `streamer::encode` | 13 | collections as ROOT writes them, pointers in them, how deep they nest; packed numbers; two layouts |
 | `ntuple::write` | 11 | pages and metadata as ROOT writes them |
-| `streamer`, `tree::objects` | 10 each | the embedded descriptions; split objects |
-| `tree::basket`, `streamer::frame`, `write::merge`, `read`, `io::xrootd`, `core::error`, `class`, `objects::function::formula` | 8 or 9 each | baskets; frames; attribute sets merged; selections; demultiplexing; messages; record descriptions as ROOT's; formulas parsed |
+| `streamer`, `tree::objects`, `core::error` | 10 each | the embedded descriptions; split objects; messages, and what is an error of the source |
+| `tree::basket`, `streamer::frame`, `write::merge`, `read`, `io::xrootd`, `class`, `objects::function::formula` | 8 or 9 each | baskets; frames; attribute sets merged; selections; demultiplexing; record descriptions as ROOT's; formulas parsed |
 | `io::dcap`, `file`, `columnar`, `fuzz` | 7 each | URLs, door lines, plans, ids as libdcap gives them; cycles, limits, `file://` URLs; column types; inputs the fuzzers found, on a thread whose stack is not measured |
 | others | 1 to 6 each | |
 

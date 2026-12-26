@@ -205,6 +205,32 @@ impl Error {
         self.0.kind
     }
 
+    /// Whether the source of the bytes failed (a lost connection, a refused
+    /// request, a disk error), whatever the kind of its error, and not what
+    /// the bytes say. Nothing is known then of the bytes that were not read:
+    /// they are not to be taken for damage, nor made up for.
+    pub(crate) fn source_failed(&self) -> bool {
+        // Codecs that read a stream give an `io::Error` too, for a block
+        // that is corrupt.
+        self.0.kind != ErrorKind::Decompress
+            && self
+                .0
+                .source
+                .as_ref()
+                .is_some_and(|e| e.is::<std::io::Error>())
+    }
+
+    /// The error, saying that `what` was being read if the source failed:
+    /// its own message names nothing in the file. Damage is described where
+    /// it is found, and stays as it is.
+    #[must_use]
+    pub(crate) fn reading(mut self, what: &str) -> Self {
+        if self.source_failed() {
+            self.0.message = format!("cannot read {what}: {}", self.0.message);
+        }
+        self
+    }
+
     /// Returns the innermost file offset recorded in the context, if any.
     pub fn offset(&self) -> Option<FileOffset> {
         self.context().find_map(|c| match c {
@@ -524,6 +550,30 @@ mod tests {
         let e: Error = std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into();
         assert_eq!(e.kind(), ErrorKind::UnexpectedEof);
         assert!(e.source().is_some());
+    }
+
+    /// An error of the source is told from damage, of the same kind or not:
+    /// by where it comes from.
+    #[test]
+    fn errors_of_the_source_are_not_damage() {
+        use std::io::ErrorKind as Io;
+        for kind in [Io::UnexpectedEof, Io::TimedOut, Io::PermissionDenied] {
+            let e = Error::from(std::io::Error::from(kind)).with_context(Context::Key("k".into()));
+            assert!(e.source_failed(), "{kind:?}");
+            let message = format!("cannot read the key list: {e}");
+            assert_eq!(e.reading("the key list").to_string(), message);
+        }
+        for e in [
+            Error::unexpected_eof("past the end"),
+            Error::malformed("bad"),
+            Error::decompress("corrupt"),
+            Error::decompress("corrupt").with_source(std::io::Error::other("bad block")),
+            Error::malformed("bad").with_source(Error::malformed("worse")),
+        ] {
+            assert!(!e.source_failed(), "{e:?}");
+            let message = e.to_string();
+            assert_eq!(e.reading("the key list").to_string(), message);
+        }
     }
 
     #[test]

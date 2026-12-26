@@ -205,7 +205,7 @@ pub fn merge<P: AsRef<Path>>(
         return Err(Error::invalid_input("no files to merge"));
     }
     let read = (options.read.clone()).with_deep(Deep::merge(options.read.deep().threads()));
-    let mut again = sets_written_again(&from, &read);
+    let mut again = sets_written_again(&from, &read)?;
     super::replace(to, |create| {
         let mut merge: Option<Merge> = None;
         for path in &from {
@@ -372,15 +372,27 @@ impl Opened {
 /// `RNTupleMerger` writes them: those whose fields or columns are not alike
 /// in every file that has them, each named by its `RNTuple`'s path then its
 /// own name. The others are copied. Only anchors, headers and footers are
-/// read; what cannot be is left to the merge, which refuses it, saying why.
-fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(String, String)> {
+/// read; what is damaged is left to the merge, which refuses it, saying why.
+///
+/// # Errors
+///
+/// Those of reading the files: the merge may not meet them again, and would
+/// copy sets that are not alike.
+fn sets_written_again(
+    from: &[PathBuf],
+    options: &ReadOptions,
+) -> Result<HashSet<(String, String)>> {
     let mut first: HashMap<(String, String), (Vec<u8>, format::Schema)> = HashMap::new();
     let mut again = HashSet::new();
     for path in from {
-        let Ok(file) = File::open(path, options.clone()) else {
+        let Some(file) = undamaged(
+            path,
+            File::open_local(path, PathUse::CopyFrom, options.clone()),
+        )?
+        else {
             continue;
         };
-        let Ok(mut mover) = Mover::new(&file) else {
+        let Some(mut mover) = undamaged(path, Mover::new(&file))? else {
             continue;
         };
         let mut entered = HashSet::new();
@@ -397,7 +409,7 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(Strin
                 if key.is_directory() {
                     // A crafted file may have a directory in itself.
                     if entered.insert(key.seek_key.get())
-                        && let Ok(sub) = dir.subdir(&key.name)
+                        && let Some(sub) = undamaged(path, dir.subdir(&key.name))?
                     {
                         dirs.push(sub);
                     }
@@ -409,10 +421,10 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(Strin
                 ) {
                     continue;
                 }
-                let Ok(object) = file.read_object(key, &key.name) else {
+                let Some(object) = undamaged(path, file.read_object(key, &key.name))? else {
                     continue;
                 };
-                let Ok(read) = Opened::new(&mut mover, object) else {
+                let Some(read) = undamaged(path, Opened::new(&mut mover, object))? else {
                     continue;
                 };
                 let main_key = mover.max_key;
@@ -424,7 +436,8 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(Strin
                         set.locator.nbytes,
                         u64::from(set.anchor_len),
                     );
-                    let Ok(set) = object.and_then(|o| Opened::new(&mut mover, o)) else {
+                    let set = object.and_then(|o| Opened::new(&mut mover, o));
+                    let Some(set) = undamaged(path, set)? else {
                         continue;
                     };
                     match first.get(&id) {
@@ -441,7 +454,16 @@ fn sets_written_again(from: &[PathBuf], options: &ReadOptions) -> HashSet<(Strin
             }
         }
     }
-    again
+    Ok(again)
+}
+
+/// What was read of the file at `path`, or `None` if it is damaged.
+fn undamaged<T>(path: &Path, read: Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.source_failed() => Err(e.with_context(Context::file(path))),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The columns of an `RNTuple` of header `header` and schema extension
@@ -1853,6 +1875,25 @@ mod tests {
         let at = usize::try_from(at).expect("small");
         bytes[at..at + object.len()].copy_from_slice(&object);
         std::fs::write(to, bytes).expect("write");
+    }
+
+    /// A file that is damaged is left to the merge; a read that fails is an
+    /// error, as the merge may not meet it again. A directory is a path whose
+    /// reads fail (on Windows, it does not open).
+    #[test]
+    fn the_first_pass_returns_failed_reads() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let damaged =
+            std::env::temp_dir().join(format!("rhizoid-merge-damaged-{}.root", std::process::id()));
+        std::fs::write(&damaged, b"root, but no more").expect("write");
+        let from = [damaged.clone()];
+        let sets = sets_written_again(&from, &ReadOptions::new());
+        std::fs::remove_file(&damaged).ok();
+        assert_eq!(sets.expect("left to the merge"), HashSet::new());
+        let e = sets_written_again(std::slice::from_ref(&data), &ReadOptions::new())
+            .expect_err("a directory");
+        assert!(e.source_failed(), "{e:?}");
+        assert!(e.to_string().contains(&*data.to_string_lossy()), "{e}");
     }
 
     /// The header of `nt` in the file at `path`.

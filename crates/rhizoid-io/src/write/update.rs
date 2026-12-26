@@ -534,13 +534,16 @@ pub(crate) fn open_sink(
     let old_free = reader.free_list()?;
     let mut gaps = Vec::new();
     let mut at = begin.get();
-    walk(source, begin, header.end, &[], &mut |s| match s {
-        Step::Gap { len } => {
-            gaps.push((at, at.saturating_add(len)));
-            at = at.saturating_add(len);
+    walk(source, begin, header.end, &[], &mut |s| {
+        match s {
+            Step::Gap { len } => {
+                gaps.push((at, at.saturating_add(len)));
+                at = at.saturating_add(len);
+            }
+            Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
         }
-        Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
-    });
+        Ok(())
+    })?;
     let free = old_free
         .iter()
         .filter(|s| s.last < header.end)
@@ -717,7 +720,8 @@ fn payload(
                 {
                     blobs.push((k.seek_key.get(), k.nbytes));
                 }
-            });
+                Ok(())
+            })?;
             let mut out = Vec::new();
             for at in meta.blob_offsets(reader)? {
                 let i = blobs.partition_point(|&(seek, _)| seek <= at);
