@@ -1,11 +1,12 @@
 //! Objects copied from one file to another that name other things in their
-//! file: a tree in a list names its baskets. Files ROOT wrote; with `RHIZOID_ROOT`, ROOT reads the copies.
+//! file: a tree in a list names its baskets, a reference the process of its
+//! object. Files ROOT wrote; with `RHIZOID_ROOT`, ROOT reads the copies.
 
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::{
-    CompactOptions, DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions,
+    CompactOptions, DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated,
     UpdateOptions, Value, WriteOptions,
 };
 
@@ -202,4 +203,223 @@ fn objects_past_the_limit_are_refused() {
     let f = FileWriter::create(dir.path("out.root"), WriteOptions::new()).expect("create");
     let e = f.copy_from(&from, "list").expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+}
+
+const FILES: [&str; 2] = [
+    "root_process_references_1.root",
+    "root_process_references_2.root",
+];
+
+/// What the references of the files `FILES` name in the file at `path`,
+/// where the objects of the first are in `dirs[0]`, and those of the
+/// second in `dirs[1]`, as ROOT follows them, and as rhizoid does.
+fn follows(path: &Path, dirs: [&str; 2]) {
+    let file = open(path);
+    assert!(file.check().expect("check").is_ok());
+    let all = file.references().expect("references");
+    let name = |object: Option<&DynObject>| {
+        let name = object.and_then(|o| o.get("fName")?.as_str());
+        name.unwrap_or("none").to_owned()
+    };
+    let mut body = "auto name = [](TObject *o) { return o ? o->GetName() : \"none\"; };".to_owned();
+    let mut want = Vec::new();
+    for (dir, tag) in dirs.iter().zip(1..) {
+        let get = |what: &str| file.get_dyn(&format!("{dir}{what}{tag}")).expect(what);
+        assert_eq!(name(all.get(&get("ref"))), format!("obj{tag}"));
+        let refs: Vec<String> = all.get_all(&get("refs")).into_iter().map(name).collect();
+        assert_eq!(refs, [format!("obj{tag}"), format!("other{tag}")]);
+        let list = get("list");
+        let Some(Value::List(items)) = list.get("fObjects") else {
+            unreachable!("a list");
+        };
+        let to_in = items[1].as_object().expect("a reference");
+        assert_eq!(name(all.get(to_in)), format!("in{tag}"));
+        let says = format!(
+            "f.Get(\"{dir}obj{tag}\"); f.Get(\"{dir}other{tag}\"); \
+             auto l{tag} = (TList *)f.Get(\"{dir}list{tag}\"); \
+             auto a{tag} = (TRefArray *)f.Get(\"{dir}refs{tag}\"); \
+             printf(\"\\nSAYS %s %s %s %s\\n\", \
+             name(((TRef *)f.Get(\"{dir}ref{tag}\"))->GetObject()), name(a{tag}->At(0)), \
+             name(a{tag}->At(1)), name(((TRef *)l{tag}->At(1))->GetObject()));"
+        );
+        body += &says;
+        want.push(format!("obj{tag} obj{tag} other{tag} in{tag}"));
+    }
+    if let Some(found) = root_says(path, &body) {
+        assert_eq!(found, want, "{}", path.display());
+    }
+}
+
+/// How many processes the file at `path` has.
+fn processes(path: &Path) -> usize {
+    let file = open(path);
+    let keys = file.keys().filter(|k| k.class_name() == "TProcessID");
+    keys.count()
+}
+
+/// The references of merged files name their own file's objects, though
+/// each file's process is its first (`hadd` writes them so).
+#[test]
+fn references_of_merged_files_name_their_objects() {
+    let dir = Dir::new("merged-references");
+    let to = dir.path("out.root");
+    rhizoid_io::merge(FILES.map(data), &to, MergeOptions::new()).expect("merge");
+    follows(&to, ["", ""]);
+    assert_eq!(processes(&to), 2);
+    // Of one process, as those of one file are, there is one.
+    let options = MergeOptions::new().repeated(Repeated::Cycles);
+    rhizoid_io::merge([FILES[1], FILES[0], FILES[1]].map(data), &to, options).expect("merge");
+    follows(&to, ["", ""]);
+    assert_eq!(processes(&to), 2);
+}
+
+/// Two objects of the same bytes that refer to objects of two processes are
+/// two; one that refers to nothing is one.
+#[test]
+fn the_same_bytes_of_two_processes_are_two_objects() {
+    let dir = Dir::new("same-bytes");
+    let (from, other, to) = (data(FILES[0]), dir.path("other.root"), dir.path("out.root"));
+    let title = |path: &Path| {
+        let file = open(path);
+        let mut keys = file.keys().filter(|k| k.name() == "ProcessID0");
+        keys.next().expect("a process").title().to_owned()
+    };
+    let mut bytes = std::fs::read(&from).expect("read");
+    let (old, new) = (title(&from), title(&data(FILES[1])));
+    let found = bytes.windows(old.len()).enumerate();
+    let places: Vec<usize> =
+        (found.filter(|(_, w)| *w == old.as_bytes()).map(|(i, _)| i)).collect();
+    for at in places {
+        bytes[at..at + new.len()].copy_from_slice(new.as_bytes());
+    }
+    std::fs::write(&other, bytes).expect("write");
+    assert_eq!(title(&other), new);
+
+    let refused = rhizoid_io::merge([&from, &other], &to, MergeOptions::new());
+    let e = refused.expect_err("two objects");
+    assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
+    let options = MergeOptions::new().repeated(Repeated::Cycles);
+    rhizoid_io::merge([&from, &other], &to, options).expect("merge");
+    let file = open(&to);
+    let all = file.references().expect("references");
+    let number = |cycle: u16| {
+        let r#ref = file.get_dyn(&format!("ref1;{cycle}")).expect("ref1");
+        assert!(cycle == 1 || all.get(&r#ref).is_some());
+        r#ref.get("fPID").and_then(Value::as_i64)
+    };
+    assert_eq!((number(1), number(2)), (Some(0), Some(1)));
+    let cycles = |name: &str| file.keys().filter(|k| k.name() == name).count();
+    assert_eq!((cycles("obj1"), cycles("plain1")), (2, 1));
+}
+
+/// So do those of objects copied into one file, one by one or by directory,
+/// new or there before.
+#[test]
+fn references_of_copied_objects_name_their_objects() {
+    let dir = Dir::new("copied-references");
+    let to = dir.path("out.root");
+    let names = |file: &File| -> Vec<String> { file.keys().map(|k| k.name().to_owned()).collect() };
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    let first = open(&data(FILES[0]));
+    // Every key, that of the process included.
+    for key in names(&first) {
+        f.copy_from(&first, &key).expect("copy");
+    }
+    f.finish().expect("finish");
+    assert_eq!(processes(&to), 1);
+    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update");
+    let second = open(&data(FILES[1]));
+    let sub = f.mkdir("second").expect("mkdir");
+    // `plain2` is not referred to: it brings no process.
+    sub.copy_from(&second, "plain2").expect("copy");
+    f.finish().expect("finish");
+    assert_eq!(processes(&to), 1);
+    let f = FileWriter::update(&to, UpdateOptions::new()).expect("update");
+    let sub = f.mkdir("more").expect("mkdir");
+    for key in names(&second) {
+        if key != "ProcessID0" {
+            sub.copy_from(&second, &key).expect("copy");
+        }
+    }
+    f.finish().expect("finish");
+    follows(&to, ["", "more/"]);
+    assert_eq!(processes(&to), 2);
+
+    // A directory.
+    let all = dir.path("all.root");
+    let f = FileWriter::create(&all, WriteOptions::new()).expect("create");
+    for key in names(&second) {
+        f.copy_from(&second, &key).expect("copy");
+    }
+    f.copy_from(&open(&to), "more").expect("copy");
+    f.finish().expect("finish");
+    let twice = dir.path("twice.root");
+    let f = FileWriter::create(&twice, WriteOptions::new()).expect("create");
+    for key in names(&first) {
+        f.copy_from(&first, &key).expect("copy");
+    }
+    f.copy_from(&open(&all), "more").expect("copy");
+    f.finish().expect("finish");
+    follows(&twice, ["", "more/"]);
+}
+
+/// The names of the objects that the references of the tree `t` name, as
+/// ROOT follows them (a tree of `root_branch_ref.C`), the last entry first.
+fn followed(path: &Path) -> Option<Vec<String>> {
+    let body = "auto t = f.Get<TTree>(\"t\"); TRef *r = nullptr; \
+         t->SetBranchAddress(\"to_named\", &r); \
+         for (int e = t->GetEntries() - 1; e >= 0; --e) { \
+         t->GetBranch(\"to_named\")->GetEntry(e); \
+         auto o = r->GetObject(); printf(\"\\nSAYS %s\\n\", o ? o->GetName() : \"none\"); }";
+    root_says(path, body)
+}
+
+/// ROOT takes the numbers of processes in a tree's baskets as they are: a
+/// tree with references is copied where its file's processes have the same,
+/// and refused elsewhere. One without is copied anywhere.
+#[test]
+fn trees_with_references_are_copied_where_their_processes_keep_their_numbers() {
+    let dir = Dir::new("copied-trees");
+    let trees = ["root_branch_ref.root", "root_branch_ref_other.root"].map(data);
+    let named = |tag: u32| (0..3).rev().map(move |e| format!("named {tag}:{e}"));
+    let to = dir.path("out.root");
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    f.copy_from(&open(&trees[0]), "t").expect("copy");
+    f.copy_from(&open(&data(FILES[0])), "ref1").expect("copy");
+    f.copy_from(&open(&data(FILES[0])), "obj1").expect("copy");
+    let sub = f.mkdir("other").expect("mkdir");
+    // The first file's again.
+    sub.copy_from(&open(&trees[0]), "t").expect("copy");
+    let sub = f.mkdir("refused").expect("mkdir");
+    let e = sub.copy_from(&open(&trees[1]), "t").expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    assert!(
+        e.to_string()
+            .contains("a TTree whose baskets may hold references"),
+        "{e}"
+    );
+    // A tree of numbers, of a file with another process.
+    let mixed = dir.path("mixed.root");
+    std::fs::copy(data(FILES[1]), &mixed).expect("copy");
+    let up = FileWriter::update(&mixed, UpdateOptions::new()).expect("update");
+    up.copy_from(&open(&data("root_shared_trees.root")), "l")
+        .expect("copy");
+    up.finish().expect("finish");
+    f.copy_from(&open(&mixed), "l").expect("numbers");
+    f.finish().expect("finish");
+    assert!(open(&to).check().expect("check").is_ok());
+    assert_eq!(processes(&to), 2);
+    if let Some(found) = followed(&to) {
+        assert_eq!(found, named(1).collect::<Vec<_>>());
+    }
+
+    // Merged after objects that refer to others, whose process is another.
+    let merged = dir.path("merged.root");
+    let from = [&data(FILES[0]), &trees[0], &trees[1], &data(FILES[1])];
+    rhizoid_io::merge(from, &merged, MergeOptions::new()).expect("merge");
+    assert_eq!(processes(&merged), 4);
+    follows(&merged, ["", ""]);
+    if let Some(found) = followed(&merged) {
+        assert_eq!(found, named(4).chain(named(1)).collect::<Vec<_>>());
+    }
 }

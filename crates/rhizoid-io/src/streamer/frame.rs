@@ -252,15 +252,19 @@ pub(crate) fn begin_object(w: &mut WBuffer, version: i16) -> usize {
     start
 }
 
+/// A process ID's index, and where it is in the buffer.
+type Placed = (u16, usize);
+
 /// Reads a `TObject`: its unique ID, its bits, and, of an object a `TRef`
 /// or a `TRefArray` refers to (`kIsReferenced`), the index of its process
-/// ID in the file (`pidf`).
-pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<u16>)> {
+/// ID in the file (`pidf`), and where that is in the buffer.
+pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<Placed>)> {
     let h = read_header(r)?;
     let unique_id = r.read_u32()?;
     let bits = r.read_u32()?;
     let pid = if bits & IS_REFERENCED != 0 {
-        Some(r.read_u16()?)
+        let at = r.position();
+        Some((r.read_u16()?, at))
     } else {
         None
     };

@@ -7,7 +7,7 @@
 //! pages. Each is rewritten in place, in the bytes it was read from, so
 //! everything around it stays what the file's writer made it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use crate::compress::{self, Compression};
@@ -25,7 +25,7 @@ use crate::tree::{BasketRef, Loc, basket_refs};
 use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
-use super::merge::{each_branch, has};
+use super::merge::{Named, each_branch, has};
 use super::used::{baskets_in, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
@@ -187,6 +187,35 @@ pub(super) struct Mover {
     /// references in the records copied name, in their keys: those of the
     /// files merged before, as `hadd` counts them (`TKey::fPidOffset`).
     pub(super) pid_offset: u16,
+    /// Its processes (`TProcessID`s) by number, if what is copied goes among
+    /// those of other files (see [`among_others`](Self::among_others)).
+    pub(super) processes: BTreeMap<u16, KeyHeader>,
+}
+
+/// An object read to be copied: what it is, where the places of baskets are
+/// in it, of every tree it is or holds, and what its references name.
+pub(super) struct Decoded {
+    read: Value,
+    watched: Vec<Watched>,
+    processes: Named,
+}
+
+impl Decoded {
+    /// Where its references name processes, or `None` if a part of it that is
+    /// not decoded may.
+    pub(super) fn named(self) -> Named {
+        let read = self.read;
+        self.processes
+            .filter(|_| !holds_opaque(&read, &["TTreeIndex"]))
+    }
+
+    /// Whether it, a tree or an object that holds one, or the baskets of its
+    /// trees may name processes.
+    pub(super) fn may_refer(&self) -> bool {
+        self.processes.as_ref().is_none_or(|p| !p.is_empty())
+            || holds_opaque(&self.read, &["TTreeIndex", "TBasket"])
+            || baskets_may_refer(&self.read)
+    }
 }
 
 /// Puts `bytes` at `at` in `buffer`.
@@ -218,6 +247,7 @@ impl Mover {
             max_key: 0,
             beside: HashMap::new(),
             pid_offset: 0,
+            processes: BTreeMap::new(),
         })
     }
 
@@ -276,18 +306,29 @@ impl Mover {
 
     /// Copies an object that is no tree, under `key`, into directory `at`:
     /// as it is stored, but for one that holds a tree (a list may), whose
-    /// baskets are copied before it, and their places rewritten in it.
+    /// baskets are copied before it, and their places rewritten in it, and
+    /// for the numbers of the processes its references name.
     fn object(&mut self, out: &mut WritableFile, key: &KeyHeader, at: usize) -> Result<KeyHeader> {
         match self.file.read_object(key, &key.name) {
             Ok(mut object) if names_a_branch(&object) => {
-                let (read, watched) = self.decode(key, &object)?;
-                let Value::Object(read) = read else {
+                let decoded = self.decode(key, &object)?;
+                self.keep_references(out, key, &decoded)?;
+                let Value::Object(read) = decoded.read else {
                     return Err(hidden(&key.class_name));
                 };
                 in_this_file(&read)?;
                 let compression = self.compression_of(key, out)?;
-                self.move_baskets(out, at, (&key.name, &mut object), watched)?;
+                self.move_baskets(out, at, (&key.name, &mut object), decoded.watched)?;
                 return out.copy_object(at, key, &object, compression);
+            }
+            Ok(mut object) if !self.processes.is_empty() => {
+                // What cannot be decoded may refer to any.
+                let named = self.decode(key, &object).ok().and_then(Decoded::named);
+                let mut key = key.clone();
+                if self.rename_processes(out, &mut key, &mut object, named)? {
+                    let compression = self.compression_of(&key, out)?;
+                    return out.copy_object(at, &key, &object, compression);
+                }
             }
             Ok(_) => {}
             // Damaged: it cannot be read in the copy either, whatever it held.
@@ -309,9 +350,8 @@ impl Mover {
         Ok(moved)
     }
 
-    /// Reads `object`, that of `key`, and where the places of baskets are in
-    /// it, of every tree it is or holds.
-    fn decode(&self, key: &KeyHeader, object: &[u8]) -> Result<(Value, Vec<Watched>)> {
+    /// Reads `object`, that of `key`.
+    pub(super) fn decode(&self, key: &KeyHeader, object: &[u8]) -> Result<Decoded> {
         let (set, registered) = (self.file.streamer_set()?, self.file.decoders());
         let mut decoder = Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
             .deep(self.file.deep())
@@ -319,7 +359,12 @@ impl Mover {
             .watching(BASKET_SEEKS);
         let mut r = RBuffer::new(object, u32::from(key.key_len));
         let read = decoder.key(&mut r, &key.class_name)?;
-        Ok((read, decoder.into_watched()))
+        let (watched, processes) = decoder.into_watched();
+        Ok(Decoded {
+            read,
+            watched,
+            processes,
+        })
     }
 
     /// Whether `class` is `TTree` or derives from it, through any number of
@@ -419,8 +464,9 @@ impl Mover {
             ..key.clone()
         };
         let mut object = self.file.read_object(key, &key.name)?;
-        let (read, watched) = self.decode(key, &object)?;
-        let Value::Object(mut read) = read else {
+        let decoded = self.decode(key, &object)?;
+        self.keep_references(out, key, &decoded)?;
+        let Value::Object(mut read) = decoded.read else {
             return Err(hidden(&key.class_name));
         };
         let compression = self.compression_of(key, out)?;
@@ -433,7 +479,7 @@ impl Mover {
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
         in_this_file(&read)?;
-        self.move_baskets(out, at, (&key.name, &mut object), watched)?;
+        self.move_baskets(out, at, (&key.name, &mut object), decoded.watched)?;
         out.copy_object(at, &moved_key, &object, compression)
     }
 
@@ -1256,6 +1302,95 @@ fn names_another_file(tree: &mut DynObject, deep: Deep) -> Result<bool> {
     Ok(found)
 }
 
+/// Whether one of the objects in `value`, at any depth, is as `f` says, or
+/// what is not decoded, of a class and its bytes.
+fn any_in(value: &Value, f: impl Fn(Part<'_>) -> bool) -> bool {
+    let mut left = vec![value];
+    let mut objects: Vec<&DynObject> = Vec::new();
+    while let Some(value) = left.pop() {
+        match value {
+            Value::Opaque { class, .. } if f(Part::Opaque(class)) => return true,
+            Value::Object(o) => objects.push(o),
+            Value::List(items) => left.extend(items),
+            _ => {}
+        }
+        while let Some(o) = objects.pop() {
+            if f(Part::Object(o)) {
+                return true;
+            }
+            objects.extend(o.bases());
+            left.extend(o.members().map(|(_, value)| value));
+        }
+    }
+    false
+}
+
+/// A part of a value: see [`any_in`].
+enum Part<'a> {
+    Object(&'a DynObject),
+    /// The class of what is not decoded.
+    Opaque(&'a str),
+}
+
+/// Whether a part of `value` is not decoded, of another class than `known`,
+/// which hold no reference.
+fn holds_opaque(value: &Value, known: &[&str]) -> bool {
+    any_in(
+        value,
+        |part| matches!(part, Part::Opaque(class) if !known.contains(&class)),
+    )
+}
+
+/// Whether the baskets of a branch in `value` may hold references: those of
+/// a table of references, and of objects. Numbers, strings and collections
+/// of them have none.
+fn baskets_may_refer(value: &Value) -> bool {
+    any_in(value, |part| match part {
+        Part::Object(o) if o.class() == "TBranchElement" => {
+            // Only what has baskets has data: a split object's branch has
+            // none, and its members' have.
+            let empty = ints(o, "fBasketSeek").iter().all(|&seek| seek == 0)
+                && items(o, "fBaskets").iter().all(Value::is_null);
+            // A collection's own branch (3, 4) holds how many items it has;
+            // of the types, the basic ones are up to 60 (`kOffsetP`).
+            let counts = matches!(int(o, "fType"), 3 | 4);
+            let basic = (1..61).contains(&int(o, "fStreamerType"));
+            !(empty || counts || basic || of_values(text(o, "fClassName")))
+        }
+        Part::Object(o) => o.class().starts_with("TBranch") && o.class() != "TBranch",
+        Part::Opaque(_) => false,
+    })
+}
+
+/// Whether the C++ type `class` is a collection of numbers or strings.
+fn of_values(class: &str) -> bool {
+    let words = class.split(|c: char| "<>, ".contains(c));
+    let mut words = words.filter(|w| !w.is_empty()).peekable();
+    words.peek().is_some()
+        && words.all(|word| {
+            matches!(
+                word.strip_prefix("std::").unwrap_or(word),
+                "vector"
+                    | "list"
+                    | "deque"
+                    | "set"
+                    | "map"
+                    | "pair"
+                    | "string"
+                    | "bool"
+                    | "char"
+                    | "short"
+                    | "int"
+                    | "long"
+                    | "unsigned"
+                    | "float"
+                    | "double"
+                    | "Long64_t"
+                    | "ULong64_t"
+            )
+        })
+}
+
 /// How many entries a tree has: an integer, or a whole double in trees of
 /// ROOT 3's layout.
 pub(super) fn tree_entries(tree: &DynObject) -> Result<i64> {
@@ -1361,6 +1496,74 @@ mod tests {
             }
         }
         None
+    }
+
+    /// Baskets of numbers, of strings and of collections of them hold no
+    /// references; those of objects and of a table of references may.
+    #[test]
+    fn baskets_of_objects_may_hold_references() {
+        let may = |class: &str, (kind, streamer, of): (i32, i32, &str), seek: i64| {
+            let table = DynObject::new("TBranch").with("fBasketSeek", Scalars::I64(vec![0, seek]));
+            let branch = DynObject::new(class)
+                .with_base(table)
+                .with("fType", kind)
+                .with("fStreamerType", streamer)
+                .with("fClassName", of);
+            let list = Value::List(vec![Value::Null, Value::Object(Box::new(branch))]);
+            baskets_may_refer(&Value::Object(Box::new(
+                DynObject::new("TTree").with("fBranches", list),
+            )))
+        };
+        let element = "TBranchElement";
+        assert!(may(element, (0, 61, "Event"), 100));
+        assert!(!may(element, (0, 61, "Event"), 0), "no baskets");
+        assert!(!may(element, (3, 61, "Event"), 100), "counts");
+        assert!(!may(element, (4, 61, "Event"), 100), "counts");
+        for (streamer, refers) in [(0, true), (1, false), (60, false), (61, true)] {
+            assert_eq!(may(element, (0, streamer, "Event"), 100), refers);
+        }
+        for (class, refers) in [
+            ("vector<float>", false),
+            ("std::map<std::string, vector<unsigned int> >", false),
+            ("vector<TRef>", true),
+            ("", true),
+        ] {
+            assert_eq!(may(element, (0, 300, class), 100), refers, "{class}");
+        }
+        assert!(!may("TBranch", (0, 0, ""), 100));
+        assert!(may("TBranchRef", (0, 0, ""), 0));
+        assert!(may("TBranchObject", (0, 0, ""), 100));
+    }
+
+    /// What is not decoded may refer to a process, but for what is known to
+    /// hold numbers.
+    #[test]
+    fn what_is_not_decoded_may_refer_to_others() {
+        let decoded = |class: &str| Decoded {
+            read: Value::Object(Box::new(DynObject::new("TList").with(
+                "fObjects",
+                Value::List(vec![Value::Opaque {
+                    class: class.to_owned(),
+                    bytes: Vec::new(),
+                }]),
+            ))),
+            watched: Vec::new(),
+            processes: Some(Vec::new()),
+        };
+        // A tree's basket is one of a branch, whose class says what is in it.
+        for (class, refers, known) in [
+            ("Mine", true, false),
+            ("TBasket", false, false),
+            ("TTreeIndex", false, true),
+        ] {
+            assert_eq!(decoded(class).may_refer(), refers, "{class}");
+            assert_eq!(decoded(class).named().is_some(), known, "{class}");
+        }
+        for processes in [None, Some(vec![(0, 0)])] {
+            let mut one = decoded("TTreeIndex");
+            one.processes = processes;
+            assert!(one.may_refer());
+        }
     }
 
     /// A tree in a list that keeps baskets in another file is refused: only

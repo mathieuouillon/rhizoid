@@ -221,6 +221,12 @@ pub(crate) struct Decoder<'s> {
     /// places.
     watch: Option<&'static str>,
     watched: Vec<Watched>,
+    /// With `watch`, where the indices of process IDs are in the buffer,
+    /// and what each is there.
+    processes: Vec<(usize, u16)>,
+    /// Whether a registered decoder asked for `pid_offset`: it read an index
+    /// that is not among `processes`.
+    asked_offset: core::cell::Cell<bool>,
     /// Whether decoders of hand-written streamers are asked: not when an
     /// object is read to be written back.
     use_decoders: bool,
@@ -387,6 +393,8 @@ impl<'s> Decoder<'s> {
             depth: 0,
             watch: None,
             watched: Vec::new(),
+            processes: Vec::new(),
+            asked_offset: core::cell::Cell::new(false),
             pid_offset: 0,
             own: Own::None,
             names: Names::Own(HashSet::new()),
@@ -505,16 +513,20 @@ impl<'s> Decoder<'s> {
     }
 
     /// The same decoder, noting where every counted array named `member`
-    /// is in the buffer: what moves a file's records needs the places of
-    /// the offsets that name them.
+    /// is in the buffer, and every index of a process ID: what moves a
+    /// file's records needs the places of the offsets that name them, and
+    /// of the references.
     pub(crate) fn watching(mut self, member: &'static str) -> Self {
         self.watch = Some(member);
         self
     }
 
-    /// Where the watched arrays were.
-    pub(crate) fn into_watched(self) -> Vec<Watched> {
-        self.watched
+    /// Where the watched arrays were, and the indices of process IDs, with
+    /// what each is: `None` if there may be others, or those may be
+    /// something else, as something was read otherwise than it says.
+    pub(crate) fn into_watched(self) -> (Vec<Watched>, Option<Vec<(usize, u16)>>) {
+        let known = self.diagnostics.is_empty() && !self.asked_offset.get();
+        (self.watched, known.then_some(self.processes))
     }
 
     /// The same decoder, decoding to at most `bytes`.
@@ -2115,16 +2127,64 @@ impl<'s> Decoder<'s> {
         }
     }
 
+    /// A `TObject`, as a base.
+    fn tobject(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
+        let (unique_id, bits, pid) = read_tobject(r)?;
+        let mut base = DynObject::with_version("TObject", 1)
+            .with("fUniqueID", unique_id)
+            .with("fBits", bits);
+        // Of an object referred to: where its process ID is.
+        if let Some((pid, at)) = pid {
+            self.note_process(at, pid);
+            base.set("fPID", pid);
+        }
+        Ok(base)
+    }
+
+    /// The index of a process ID among its file's, as a reference has it.
+    fn process(&mut self, r: &mut RBuffer<'_>) -> Result<u16> {
+        let at = r.position();
+        let pid = r.read_u16()?;
+        self.note_process(at, pid);
+        Ok(pid)
+    }
+
+    fn note_process(&mut self, at: usize, pid: u16) {
+        if self.watch.is_some() {
+            self.processes.push((at, pid));
+        }
+    }
+
+    /// The start of a hand-written collection: its header, the object with its
+    /// `TObject` base, and its name.
+    fn list_header(
+        &mut self,
+        r: &mut RBuffer<'_>,
+        class: &str,
+    ) -> Result<(Header, DynObject, String)> {
+        let h = read_header(r)?;
+        let mut obj = DynObject::with_version(class, h.version);
+        if h.version > 2 {
+            obj.push_base(self.tobject(r)?);
+        }
+        let name = if h.version > 1 {
+            r.read_string()?
+        } else {
+            String::new()
+        };
+        Ok((h, obj, name))
+    }
+
     /// A `TRefArray`: its name, how many, its lower bound, the index of the
     /// process ID of its objects, and their unique IDs (0: none).
     fn ref_array(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TRefArray";
         let h = read_header(r)?;
-        let base = tobject_base(r)?;
+        let base = self.tobject(r)?;
         let name = r.read_string()?;
         let n = r.read_count("TRefArray size")?;
         let lower = r.read_i32()?;
-        let pid = r.read_u16()?;
+        let pid = self.process(r)?;
         self.spend(r, n.saturating_mul(4))?;
         let uids = read_array(r, Scalar::U32, n)?;
         self.close_frame(r, h.end, class)?;
@@ -2144,7 +2204,7 @@ impl<'s> Decoder<'s> {
     fn ex_map(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TExMap";
         let h = read_header(r)?;
-        let base = tobject_base(r)?;
+        let base = self.tobject(r)?;
         let slots = h.version >= 2;
         if slots {
             r.read_i32()?; // the table's size
@@ -2184,14 +2244,14 @@ impl<'s> Decoder<'s> {
             ));
         }
         let obj = match class {
-            "TObject" => tobject_base(r)?,
+            "TObject" => self.tobject(r)?,
             // `TQObject::Streamer` (core/base/src/TQObject.cxx) reads and
             // writes nothing: as a base (of `TPad`), it takes no bytes.
             "TQObject" => DynObject::with_version(class, 1),
             // TRef: TObject (fUniqueID is the referenced object's id), then
             // the process-ID index, or, of an object of a UUID, the UUID.
             "TRef" => {
-                let base = tobject_base(r)?;
+                let base = self.tobject(r)?;
                 let bits = base.get("fBits").and_then(Value::as_i64).unwrap_or(0);
                 let mut r#ref = DynObject::with_version(class, 1).with_base(base);
                 // Its own members: `with` would set a referenced base's
@@ -2199,7 +2259,7 @@ impl<'s> Decoder<'s> {
                 if bits & i64::from(frame::HAS_UUID) != 0 {
                     r#ref.push_member("fUUID", Value::String(r.read_string()?));
                 } else {
-                    r#ref.push_member("fPID", Value::U16(r.read_u16()?));
+                    r#ref.push_member("fPID", Value::U16(self.process(r)?));
                 }
                 r#ref
             }
@@ -2315,7 +2375,7 @@ impl<'s> Decoder<'s> {
     fn bits(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TBits";
         let h = read_header(r)?;
-        let base = tobject_base(r)?;
+        let base = self.tobject(r)?;
         let nbits = r.read_u32()?;
         let nbytes = r.read_u32()?;
         let n = usize::try_from(nbytes).map_err(|_| Error::malformed("TBits size"))?;
@@ -2394,7 +2454,7 @@ impl<'s> Decoder<'s> {
     /// and `second`, as `std::map` entries are.
     fn map(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         let class = "TMap";
-        let (h, mut obj, name) = list_header(r, class)?;
+        let (h, mut obj, name) = self.list_header(r, class)?;
         let n = r.read_count("map size")?;
         // Each entry takes at least eight bytes: bound the allocation.
         let mut items = Vec::with_capacity((n.min(r.remaining() / 8)).min(ROOM));
@@ -2415,7 +2475,7 @@ impl<'s> Decoder<'s> {
     /// `kBypassStreamer` is off; each behind a byte then, 0 for none.
     fn clones(&mut self, r: &mut RBuffer<'_>) -> Result<DynObject> {
         const BYPASS: i64 = 1 << 12;
-        let (h, mut obj, name) = list_header(r, "TClonesArray")?;
+        let (h, mut obj, name) = self.list_header(r, "TClonesArray")?;
         let bits = obj
             .base("TObject")
             .and_then(|base| base.get("fBits"))
@@ -2455,7 +2515,7 @@ impl<'s> Decoder<'s> {
 
     /// `TList`, `THashList` and `TObjArray`.
     fn collection(&mut self, r: &mut RBuffer<'_>, class: &str) -> Result<DynObject> {
-        let (h, mut obj, name) = list_header(r, class)?;
+        let (h, mut obj, name) = self.list_header(r, class)?;
         let n = r.read_count("collection size")?;
         let is_array = class == "TObjArray";
         let lower_bound = if is_array { r.read_i32()? } else { 0 };
@@ -2523,7 +2583,11 @@ impl Nested for Decoder<'_> {
         Decoder::note(self, r, message);
     }
     fn pid_offset(&self) -> u16 {
+        self.asked_offset.set(true);
         self.pid_offset
+    }
+    fn process(&mut self, r: &mut RBuffer<'_>) -> Result<u16> {
+        Ok(Decoder::process(self, r)?.wrapping_add(self.pid_offset))
     }
     fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
         Decoder::spend(self, r, bytes)
@@ -2534,22 +2598,6 @@ impl Nested for Decoder<'_> {
     fn kept(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>> {
         self.kept.get(&id).cloned()
     }
-}
-
-/// The start of a hand-written collection: its header, the object with its
-/// `TObject` base, and its name.
-fn list_header(r: &mut RBuffer<'_>, class: &str) -> Result<(Header, DynObject, String)> {
-    let h = read_header(r)?;
-    let mut obj = DynObject::with_version(class, h.version);
-    if h.version > 2 {
-        obj.push_base(tobject_base(r)?);
-    }
-    let name = if h.version > 1 {
-        r.read_string()?
-    } else {
-        String::new()
-    };
-    Ok((h, obj, name))
 }
 
 /// The option a `TList` (and `THashList`) writes after each entry, from
@@ -2592,19 +2640,6 @@ impl LoopItems {
             Self::Objects
         }
     }
-}
-
-/// A `TObject`, as a base.
-fn tobject_base(r: &mut RBuffer<'_>) -> Result<DynObject> {
-    let (unique_id, bits, pid) = read_tobject(r)?;
-    let mut base = DynObject::with_version("TObject", 1)
-        .with("fUniqueID", unique_id)
-        .with("fBits", bits);
-    // Of an object referred to: where its process ID is.
-    if let Some(pid) = pid {
-        base.set("fPID", pid);
-    }
-    Ok(base)
 }
 
 fn read_scalar(r: &mut RBuffer<'_>, s: Scalar) -> Result<Value> {
@@ -4818,6 +4853,44 @@ mod tests {
         assert_eq!(
             (pid(&r#ref), r#ref.get("fPID")),
             (Some(Value::U16(5)), Some(&Value::U16(10)))
+        );
+    }
+
+    /// Where the indices of process IDs are is noted, with a member watched:
+    /// not known once a registered decoder reads one by itself, or when what
+    /// is read is not what is said.
+    #[test]
+    fn process_ids_are_found_in_the_buffer() {
+        let none = StreamerSet::default();
+        let decoders = Decoders::default().register("Mine", |r| {
+            let pid = r.read_u16()?.wrapping_add(r.pid_offset());
+            Ok(Value::U16(pid))
+        });
+        let read = |bytes: &[u8], class: &str| {
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Reposition)
+                .decoders(&decoders)
+                .watching("fBasketSeek");
+            d.key(&mut RBuffer::new(bytes, 0), class).expect(class);
+            d.into_watched().1
+        };
+        // A referenced `TRef`: the index of its `TObject`, and its own.
+        let referenced = [0, 1, 0, 0, 0, 5, 0, 0, 0, 0x10, 0, 2, 0, 7];
+        assert_eq!(read(&referenced, "TRef"), Some(vec![(10, 2), (12, 7)]));
+        let mut refs = vec![0x40, 0, 0, 25, 0, 1, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0];
+        refs.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0]);
+        // Two bytes after the array, which its byte count has.
+        refs[3] = 23;
+        assert_eq!(read(&refs[..27], "TRefArray"), Some(vec![(25, 7)]));
+        refs[3] = 25;
+        assert_eq!(read(&refs, "TRefArray"), None);
+        // `SmartRef`: a `TObject`, the index, and an entry.
+        let mut smart = vec![0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 0, 3];
+        smart.extend_from_slice(&[0; 8]);
+        assert_eq!(read(&smart, "JM::SmartRef"), Some(vec![(10, 3)]));
+        assert_eq!(read(&[0, 1], "Mine"), None);
+        assert_eq!(
+            read(&[0, 1, 0, 0, 0, 5, 0, 0, 0, 0], "TObject"),
+            Some(Vec::new())
         );
     }
 

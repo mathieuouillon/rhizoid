@@ -4,12 +4,12 @@
 //! written again, for all of them.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::compact::{Mover, like, rewrite_anchor, tree_entries};
+use super::compact::{Decoded, Mover, like, put, rewrite_anchor, tree_entries};
 use super::used::names_a_branch;
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
@@ -126,10 +126,15 @@ impl MergeOptions {
 /// As `hadd` merges them too: a tree's table of references (`TBranchRef`)
 /// is a branch like the others, and the processes of each file
 /// (`TProcessID`s, which references name) are written again with each tree,
-/// numbered after those before (`ProcessID0`, `ProcessID1`, …), a basket's
+/// numbered after those before (`ProcessID0`, `ProcessID1`, …), unless they
+/// are there, a basket's
 /// long key (one past 2 GiB) saying how many those were (`TKey`'s pid
 /// offset; a short key has no room for it, and no reader uses it in a
-/// basket); a process that no tree brings is not kept. A tree without a
+/// basket). An object that refers to others, or is referred to, brings the
+/// processes it names, each once, and is written again with their new
+/// numbers; a process that nothing brings is not kept. Those of the first
+/// file with a tree are the first, whatever comes before it: ROOT takes the
+/// numbers in a basket as they are. A tree without a
 /// table after one with is merged, its table holding fewer entries than
 /// the tree. A branch with fewer entries than its tree (filled alone)
 /// keeps them, as the tree's first. An
@@ -169,7 +174,8 @@ impl MergeOptions {
 /// `AlreadyExists` for an object that several files have; `ClassMismatch`
 /// for a name that stands for different things; `Unsupported` for what
 /// [`compact`](super::compact) refuses, a tree that holds another tree (in
-/// its `fUserInfo`), a branch with fewer entries than
+/// its `fUserInfo`), an object not all decoded that may refer to a process
+/// whose number is another in the merged file, a branch with fewer entries than
 /// its tree in a file other than the last that adds entries to it (`hadd`
 /// writes it so that ROOT reads values past its last basket), a tree with
 /// a table of references after one without (`hadd` writes a table ROOT
@@ -209,18 +215,21 @@ pub fn merge<P: AsRef<Path>>(
     }
     let read = (options.read.clone()).with_deep(Deep::merge(options.read.deep().threads()));
     let mut again = sets_written_again(&from, &read)?;
+    let brings = first_with_processes(&from, &read)?;
     super::replace(to, |create| {
         let mut merge: Option<Merge> = None;
         for path in &from {
             let in_file = |e: Error| e.with_context(Context::file(path));
             let file = File::open_local(path, PathUse::CopyFrom, read.clone())?;
-            let merge = match &mut merge {
-                Some(merge) => merge,
-                None => merge.insert(Merge::new(
-                    &file,
-                    (core::mem::take(&mut options), core::mem::take(&mut again)),
-                    &mut *create,
-                )?),
+            let merge = if let Some(merge) = &mut merge {
+                merge
+            } else {
+                let options = (core::mem::take(&mut options), core::mem::take(&mut again));
+                let merge = merge.insert(Merge::new(&file, options, &mut *create)?);
+                if let Some(brings) = &brings {
+                    brings.copy_processes(&mut merge.out, 0)?;
+                }
+                merge
             };
             merge.add(&file).map_err(in_file)?;
         }
@@ -461,6 +470,33 @@ fn sets_written_again(
     Ok(again)
 }
 
+/// The first of the files at `from` with a tree and processes
+/// (`TProcessID`s), whose numbers the tree's baskets have. What is damaged
+/// is left to the merge.
+fn first_with_processes(from: &[PathBuf], options: &ReadOptions) -> Result<Option<Mover>> {
+    for path in from {
+        let file = File::open_local(path, PathUse::CopyFrom, options.clone());
+        let Some(file) = undamaged(path, file)? else {
+            continue;
+        };
+        if processes_of(file.root().raw_keys()).is_empty() {
+            continue;
+        }
+        let Some(mover) = undamaged(path, Mover::new(&file))? else {
+            continue;
+        };
+        for dir in file.root().walk() {
+            let Some(dir) = undamaged(path, dir)? else {
+                break;
+            };
+            if dir.raw_keys().iter().any(|k| mover.is_tree(&k.class_name)) {
+                return Ok(Some(mover.among_others()));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// What was read of the file at `path`, or `None` if it is damaged.
 fn undamaged<T>(path: &Path, read: Result<T>) -> Result<Option<T>> {
     match read {
@@ -526,8 +562,6 @@ struct Merge {
     order: Vec<(usize, String)>,
     /// The directories of the file being added, by where their keys are.
     entered: HashSet<u64>,
-    /// The processes (`TProcessID`s) written so far.
-    processes: u16,
     /// The attribute sets written again, by their `RNTuple`'s path and
     /// their name (see [`sets_written_again`]); the others are copied.
     again: HashSet<(String, String)>,
@@ -550,13 +584,12 @@ impl Merge {
             items: HashMap::new(),
             order: Vec::new(),
             entered: HashSet::new(),
-            processes: 0,
             again,
         })
     }
 
     fn add(&mut self, file: &File) -> Result<()> {
-        let mut mover = Mover::new(file)?;
+        let mut mover = Mover::new(file)?.among_others();
         let set = file.streamer_set()?;
         self.out.add_descriptions(&set)?;
         self.entered.clear();
@@ -666,7 +699,17 @@ impl Merge {
         found: Option<&Item>,
     ) -> Result<Item> {
         let bytes = mover.file.read_object(key, &key.name)?;
-        let hash = (!names_a_branch(&bytes)).then(|| xxhash_rust::xxh3::xxh3_128(&bytes));
+        // The same bytes are another object if they refer to one of another
+        // process.
+        let hash = if names_a_branch(&bytes) {
+            None
+        } else {
+            let mut all = bytes;
+            for title in mover.processes_in(key, &all)? {
+                all.extend_from_slice(title.as_bytes());
+            }
+            Some(xxhash_rust::xxh3::xxh3_128(&all))
+        };
         if let Some(&Item::Object(first)) = found {
             match self.options.repeated {
                 _ if first.is_some() && first == hash => return Ok(Item::Object(first)),
@@ -701,53 +744,11 @@ impl Merge {
     ) -> Result<DynObject> {
         let mut tree = mover.tree_alone(dir, key)?;
         let entries = tree_entries(&tree)?;
-        mover.pid_offset = self.processes(mover)?;
+        mover.pid_offset = mover.shift_processes(&mut self.out)?;
         let copied = mover.tree_baskets(&mut self.out, at, &mut tree, entries);
         mover.pid_offset = 0;
         copied?;
         Ok(tree)
-    }
-
-    /// Writes the processes (`TProcessID`s) of the file `mover` copies, of
-    /// its top directory, as `ProcessID0`, `ProcessID1`, … after those
-    /// written before. Returns how many those were.
-    fn processes(&mut self, mover: &Mover) -> Result<u16> {
-        let before = self.processes;
-        let root = mover.file.root();
-        for key in root
-            .raw_keys()
-            .iter()
-            .filter(|k| k.class_name == "TProcessID")
-        {
-            let in_key = |e: Error| e.with_context(Context::Key(key.name.clone()));
-            let object = mover.file.read_object(key, &key.name).map_err(in_key)?;
-            let compression = mover.compression_of(key, &self.out).map_err(in_key)?;
-            let name = format!("ProcessID{}", self.processes);
-            // A process holds no position, which its key's length would
-            // move: its key is made long past 2 GiB.
-            let large = key.is_large()
-                || self.out.end.is_large()
-                || self.out.dirs[0].record.seek_dir.is_large();
-            let key_len = KeyHeader::encoded_len(&key.class_name, &name, &key.title, large);
-            let renamed = KeyHeader {
-                key_len: u16::try_from(key_len)
-                    .map_err(|_| Error::malformed("a process's title too long for a key"))?,
-                version: if large {
-                    KEY_VERSION + LARGE_KEY
-                } else {
-                    KEY_VERSION
-                },
-                cycle: 1,
-                name,
-                ..key.clone()
-            };
-            let written = self.out.copy_object(0, &renamed, &object, compression)?;
-            self.out.list_key(0, written);
-            self.processes = self.processes.checked_add(1).ok_or_else(|| {
-                Error::limit_exceeded("more than 65535 processes (`TProcessID`s) in one file")
-            })?;
-        }
-        Ok(before)
     }
 
     /// Adds the clusters of an `RNTuple`, whose pages are copied, to those
@@ -922,11 +923,11 @@ fn append_clusters(
         }
         // The header it belongs to, then each cluster's first entry and
         // each column's first element.
-        super::compact::put(&mut list, 8, &all.checksum.to_le_bytes())?;
+        put(&mut list, 8, &all.checksum.to_le_bytes())?;
         for cluster in &clusters {
             let first = before.0.checked_add(cluster.first_entry);
             let first = first.ok_or_else(too_many)?;
-            super::compact::put(&mut list, cluster.at, &first.to_le_bytes())?;
+            put(&mut list, cluster.at, &first.to_le_bytes())?;
             all.entries = all.entries.max(first.saturating_add(cluster.entries));
             if all.elements.len() < cluster.columns.len() {
                 all.elements.resize(cluster.columns.len(), 0);
@@ -943,7 +944,7 @@ fn append_clusters(
                 };
                 let first = shift.checked_add(first).ok_or_else(too_many)?;
                 let stored = i64::try_from(first).map_err(|_| too_many())?;
-                super::compact::put(&mut list, column.at, &stored.to_le_bytes())?;
+                put(&mut list, column.at, &stored.to_le_bytes())?;
                 let own: u64 = column.pages.iter().map(|p| p.elements).sum();
                 *total = (*total).max(first.saturating_add(own));
             }
@@ -1367,6 +1368,235 @@ fn default_column(name: &str, ty: &FieldType, n: usize) -> Result<Column> {
     })
 }
 
+/// The number of a process (`TProcessID`), by which references name it: ROOT
+/// finds number 3 under the name `ProcessID3`.
+fn process_number(key: &KeyHeader) -> Option<u16> {
+    let number = key.name.strip_prefix("ProcessID")?;
+    (key.class_name == "TProcessID")
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+fn too_many_processes() -> Error {
+    Error::limit_exceeded("more than 65535 processes (`TProcessID`s) in one file")
+}
+
+/// The processes (`TProcessID`s) of a file, whose top directory has `keys`,
+/// by number: of each, the last cycle.
+fn processes_of(keys: &[KeyHeader]) -> BTreeMap<u16, KeyHeader> {
+    let mut all: BTreeMap<u16, KeyHeader> = BTreeMap::new();
+    for key in keys {
+        if let Some(number) = process_number(key)
+            && all.get(&number).is_none_or(|k| k.cycle < key.cycle)
+        {
+            all.insert(number, key.clone());
+        }
+    }
+    all
+}
+
+/// What the references in an object name: where the number of each one's
+/// process is in it, and that number, or `None` if it is not all decoded.
+pub(super) type Named = Option<Vec<(usize, u16)>>;
+
+impl Mover {
+    /// The same, of what goes into a file that may have others' processes:
+    /// references are made to name their own there.
+    pub(super) fn among_others(mut self) -> Self {
+        self.processes = processes_of(self.file.root().raw_keys());
+        self
+    }
+
+    /// Whether `out` has each process of the file under its number here and
+    /// `shift`, or has that number free, after all of its own.
+    fn fits(&self, out: &WritableFile, shift: u16) -> bool {
+        let next = out.next_process().ok();
+        self.processes.iter().all(|(n, key)| {
+            let place = n.checked_add(shift);
+            place.is_some_and(|place| match out.process_at(place) {
+                Some(there) => there.title == key.title,
+                None => next.is_some_and(|next| place >= next),
+            })
+        })
+    }
+
+    /// Writes the processes of the file under their numbers here and
+    /// `shift`, but those that are there: see [`fits`](Self::fits).
+    pub(super) fn copy_processes(&self, out: &mut WritableFile, shift: u16) -> Result<()> {
+        for (number, key) in &self.processes {
+            let place = number.checked_add(shift).ok_or_else(too_many_processes)?;
+            if out.process_at(place).is_none() {
+                self.copy_process(out, key, place)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the process under `key` in the top directory of `out`, under
+    /// `number`.
+    fn copy_process(&self, out: &mut WritableFile, key: &KeyHeader, number: u16) -> Result<()> {
+        let in_key = |e: Error| e.with_context(Context::Key(key.name.clone()));
+        let object = self.file.read_object(key, &key.name).map_err(in_key)?;
+        let compression = self.compression_of(key, out).map_err(in_key)?;
+        let name = format!("ProcessID{number}");
+        // A process holds no position, which its key's length would
+        // move: its key is made long past 2 GiB.
+        let large = key.is_large() || out.end.is_large() || out.dirs[0].record.seek_dir.is_large();
+        let key_len = KeyHeader::encoded_len(&key.class_name, &name, &key.title, large);
+        let renamed = KeyHeader {
+            key_len: u16::try_from(key_len)
+                .map_err(|_| Error::malformed("a process's title too long for a key"))?,
+            version: if large {
+                KEY_VERSION + LARGE_KEY
+            } else {
+                KEY_VERSION
+            },
+            cycle: 1,
+            name,
+            ..key.clone()
+        };
+        let written = out.copy_object(0, &renamed, &object, compression)?;
+        out.list_key(0, written);
+        Ok(())
+    }
+
+    /// The titles (UUIDs) of the processes that the references in `object`,
+    /// that of `key`, name: of the whole file if it is not all decoded.
+    fn processes_in(&self, key: &KeyHeader, object: &[u8]) -> Result<Vec<&str>> {
+        if self.processes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted = self.wanted(key, self.decode(key, object).ok().and_then(Decoded::named))?;
+        let titles = wanted.iter().filter_map(|n| self.processes.get(n));
+        Ok(titles.map(|k| k.title.as_str()).collect())
+    }
+
+    /// The numbers of the processes that `named` names, in an object of
+    /// `key`: all there are if that is not known.
+    fn wanted(&self, key: &KeyHeader, named: Named) -> Result<BTreeSet<u16>> {
+        let Some(named) = named else {
+            return Ok(self.processes.keys().copied().collect());
+        };
+        let numbers = named.iter().map(|&(_, n)| n.wrapping_add(key.pid_offset));
+        let wanted: BTreeSet<u16> = numbers.collect();
+        match wanted.iter().find(|n| !self.processes.contains_key(n)) {
+            Some(n) => Err(Error::malformed(format!(
+                "a reference to an object of process {n}, and the file has no `ProcessID{n}`"
+            ))),
+            None => Ok(wanted),
+        }
+    }
+
+    /// Where the processes `wanted` are in `out`, by their numbers here:
+    /// those it has not are written, each once, though the file has one under
+    /// two numbers (`hadd` writes a file's again with each tree).
+    fn bring(&self, out: &mut WritableFile, wanted: &BTreeSet<u16>) -> Result<BTreeMap<u16, u16>> {
+        let mut places = BTreeMap::new();
+        for (&number, key) in self.processes.iter().filter(|(n, _)| wanted.contains(n)) {
+            let same = out.process_at(number).filter(|k| k.title == key.title);
+            let place = if same.is_some() {
+                number
+            } else if let Some(place) = out.process_of(&key.title) {
+                place
+            } else {
+                let next = out.next_process()?;
+                self.copy_process(out, key, next)?;
+                next
+            };
+            places.insert(number, place);
+        }
+        Ok(places)
+    }
+
+    /// Makes the references `named` in `object`, that of `key`, name the
+    /// processes of their objects in `out`, which are written if it has them
+    /// not. Whether the object, or what `key` says of it, changed.
+    pub(super) fn rename_processes(
+        &self,
+        out: &mut WritableFile,
+        key: &mut KeyHeader,
+        object: &mut [u8],
+        named: Named,
+    ) -> Result<bool> {
+        if self.processes.is_empty() {
+            return Ok(false);
+        }
+        let Some(named) = named else {
+            if self.fits(out, 0) {
+                self.copy_processes(out, 0)?;
+                return Ok(false);
+            }
+            return Err(Error::unsupported(format!(
+                "an object of class {} that is not all decoded, of a file with processes \
+                 (`TProcessID`s): references in it may name one, whose number is another in \
+                 the file it is copied into. Copy it first, into a file of its own",
+                key.class_name
+            )));
+        };
+        let wanted = self.wanted(key, Some(named.clone()))?;
+        let places = self.bring(out, &wanted)?;
+        if places.iter().all(|(from, to)| from == to) {
+            return Ok(false);
+        }
+        for (at, number) in named {
+            let place = places.get(&number.wrapping_add(key.pid_offset));
+            let place =
+                place.ok_or_else(|| Error::malformed("a process that was not looked for"))?;
+            put(object, at, &place.to_be_bytes())?;
+        }
+        key.pid_offset = 0;
+        Ok(true)
+    }
+
+    /// Writes the processes of the file in `out`, under the numbers they have
+    /// here, if `decoded`, a tree or an object that holds one, may refer to
+    /// them: ROOT takes the numbers in a basket as they are, whatever its key
+    /// adds to them.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if they have others in `out`.
+    pub(super) fn keep_references(
+        &self,
+        out: &mut WritableFile,
+        key: &KeyHeader,
+        decoded: &Decoded,
+    ) -> Result<()> {
+        if self.processes.is_empty() || !decoded.may_refer() {
+            return Ok(());
+        }
+        if !self.fits(out, 0) {
+            return Err(Error::unsupported(format!(
+                "a {} whose baskets may hold references, of a file whose processes \
+                 (`TProcessID`s) have other numbers in the file it is copied into, which has \
+                 others: ROOT would find other objects by them. Copy it first, before what \
+                 brings those, or into a file of its own",
+                key.class_name
+            )));
+        }
+        self.copy_processes(out, 0)
+    }
+
+    /// What is added to the numbers of the processes of the file, in `out`,
+    /// for what a tree's baskets refer to, where a key alone can say it.
+    /// Those that are not there are written; all of them, after those there,
+    /// if one number does not do, as `hadd` writes them for each tree.
+    pub(super) fn shift_processes(&self, out: &mut WritableFile) -> Result<u16> {
+        let Some((&first, key)) = self.processes.first_key_value() else {
+            return Ok(0);
+        };
+        let there = out.process_of(&key.title);
+        let there = there.and_then(|place| place.checked_sub(first));
+        let shift = match there {
+            _ if self.fits(out, 0) => 0,
+            Some(shift) if self.fits(out, shift) => shift,
+            _ => out.next_process()?,
+        };
+        self.copy_processes(out, shift)?;
+        Ok(shift)
+    }
+}
+
 impl WritableFile {
     /// Copies what `from` has under `path` into directory `at`.
     pub(super) fn copy_from(&mut self, at: usize, from: &File, path: &str) -> Result<()> {
@@ -1386,6 +1616,17 @@ impl WritableFile {
             Error::not_found(message)
         })?;
         self.check_dir(at)?;
+        // A process has the number that is free, unless it is there: what
+        // refers to its objects may have brought it.
+        if key.class_name == "TProcessID" && at == 0 {
+            if self.process_of(&key.title).is_none() {
+                self.add_descriptions(&from.streamer_set()?)
+                    .and_then(|()| self.next_process())
+                    .and_then(|next| Mover::new(from)?.copy_process(self, key, next))
+                    .map_err(|e| e.with_context(Context::Key(path.to_owned())))?;
+            }
+            return Ok(());
+        }
         self.check_open(at, base)?;
         if let Some(there) = self.find_key(at, base) {
             return Err(Error::already_exists(format!(
@@ -1394,7 +1635,7 @@ impl WritableFile {
                 there.class_name
             )));
         }
-        let mut mover = Mover::new(from)?;
+        let mut mover = Mover::new(from)?.among_others();
         self.add_descriptions(&from.streamer_set()?)
             .map_err(|e| e.with_context(Context::Key(path.to_owned())))?;
         let copied = if key.is_directory() {
@@ -1405,6 +1646,27 @@ impl WritableFile {
             copy.map(|copy| self.list_key(at, copy))
         };
         copied.map_err(|e| e.with_context(Context::Key(path.to_owned())))
+    }
+
+    /// The number the next process (`TProcessID`) has: one more than the
+    /// largest there is.
+    fn next_process(&self) -> Result<u16> {
+        let numbers = self.dirs[0].keys.iter().filter_map(process_number);
+        numbers
+            .max()
+            .map_or(Ok(0), |n| n.checked_add(1).ok_or_else(too_many_processes))
+    }
+
+    /// The process of number `number`, if it is there.
+    fn process_at(&self, number: u16) -> Option<&KeyHeader> {
+        let mut keys = self.dirs[0].keys.iter();
+        keys.find(|k| process_number(k) == Some(number))
+    }
+
+    /// The number of the process of title (its UUID) `title`, if it is there.
+    fn process_of(&self, title: &str) -> Option<u16> {
+        let mut keys = self.dirs[0].keys.iter().filter(|k| k.title == title);
+        keys.find_map(process_number)
     }
 
     /// Takes the class descriptions of a file whose records are copied.
@@ -2016,10 +2278,7 @@ mod tests {
             ("text".into(), FieldType::of::<Option<String>>()),
             ("arrays".into(), FieldType::of::<[Vec<i32>; 2]>()),
             ("hits".into(), FieldType::Vec(Box::new(class))),
-            (
-                "pick".into(),
-                FieldType::of::<Vec<std::collections::BTreeMap<i8, u8>>>(),
-            ),
+            ("pick".into(), FieldType::of::<Vec<BTreeMap<i8, u8>>>()),
         ];
         let path =
             std::env::temp_dir().join(format!("rhizoid-defaults-{}.root", std::process::id()));
@@ -2490,12 +2749,157 @@ mod tests {
         }
     }
 
+    /// The file of `root_process_references.C` of tag 1, copied among others.
+    fn with_references() -> Mover {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_process_references_1.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        Mover::new(&file).expect("mover").among_others()
+    }
+
+    /// A process there before, of another title, takes the number: an object
+    /// is then given the next, and refused if it is not known what it
+    /// names. A number that no process has is an error.
+    #[test]
+    fn references_take_the_numbers_there() {
+        let mover = with_references();
+        let mut process = mover.processes[&0].clone();
+        process.title = "another".to_owned();
+        let out = |process: Option<&KeyHeader>| {
+            let options = WriteOptions::new();
+            let mut out =
+                WritableFile::to_sink(Box::new(Nowhere), "out.root", options).expect("out");
+            if let Some(process) = process {
+                out.list_key(0, process.clone());
+            }
+            out
+        };
+        let mut key = mover.file.root().raw_keys()[0].clone();
+        // Of a key that adds 1 to the numbers, the one stored is 65535.
+        key.pid_offset = 1;
+        let named = || Some(vec![(1, u16::MAX)]);
+        let mut object = [9; 4];
+
+        let mut alone = out(None);
+        let changed = mover.rename_processes(&mut alone, &mut key, &mut object, named());
+        assert!(!changed.expect("the same number"));
+        assert_eq!((object, key.pid_offset), ([9; 4], 1));
+        assert_eq!(alone.process_of(&mover.processes[&0].title), Some(0));
+        let changed = mover.rename_processes(&mut alone, &mut key, &mut object, None);
+        assert!(!changed.expect("whatever it names"));
+
+        let mut among = out(Some(&process));
+        let e = mover.rename_processes(&mut among, &mut key, &mut object, None);
+        let e = e.expect_err("not known");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert!(e.to_string().contains("not all decoded"), "{e}");
+        assert_eq!(among.next_process().expect("one"), 1, "nothing is written");
+        let changed = mover.rename_processes(&mut among, &mut key, &mut object, named());
+        assert!(changed.expect("another number"));
+        assert_eq!((object, key.pid_offset), ([9, 0, 1, 9], 0));
+        assert_eq!(among.next_process().expect("two"), 2);
+        assert_eq!(mover.shift_processes(&mut among).expect("there"), 1);
+        assert_eq!(among.next_process().expect("two"), 2);
+
+        let e = mover.rename_processes(&mut among, &mut key, &mut object, Some(vec![(0, 3)]));
+        let e = e.expect_err("no such process");
+        assert_eq!(e.kind(), ErrorKind::Malformed);
+        assert_eq!(
+            e.to_string(),
+            "a reference to an object of process 3, and the file has no `ProcessID3`"
+        );
+
+        // The largest number is taken: no room for one more.
+        process.name = "ProcessID65535".to_owned();
+        let mut full = out(Some(&process));
+        let e = mover.rename_processes(&mut full, &mut key, &mut object, Some(vec![(0, 0)]));
+        assert_eq!(e.expect_err("full").kind(), ErrorKind::LimitExceeded);
+    }
+
+    /// Of the cycles of a process the last is its, in any order.
+    #[test]
+    fn the_last_cycle_of_a_process_is_taken() {
+        let first = with_references().processes[&0].clone();
+        let mut last = first.clone();
+        last.cycle += 1;
+        for keys in [[first.clone(), last.clone()], [last.clone(), first]] {
+            assert_eq!(processes_of(&keys)[&0].cycle, last.cycle);
+        }
+    }
+
+    /// A file of `hadd` has a process again with each tree: under each
+    /// number, or, of what an object names, once.
+    #[test]
+    fn a_process_of_two_numbers_is_found_by_both() {
+        let mut mover = with_references();
+        let first = mover.processes[&0].clone();
+        mover.processes.insert(1, first.clone());
+        let new = || {
+            WritableFile::to_sink(Box::new(Nowhere), "out.root", WriteOptions::new()).expect("out")
+        };
+        let mut key = mover.file.root().raw_keys()[0].clone();
+        let mut object = [0, 0, 0, 1];
+        let named = Some(vec![(0, 0), (2, 1)]);
+        let mut out = new();
+        let changed = mover.rename_processes(&mut out, &mut key, &mut object, named);
+        assert!(changed.expect("one process"));
+        assert_eq!(object, [0; 4]);
+        assert_eq!(out.next_process().expect("one"), 1);
+
+        let mut out = new();
+        assert_eq!(mover.shift_processes(&mut out).expect("written"), 0);
+        assert_eq!(out.next_process().expect("both"), 2);
+        let mut object = [0, 0, 0, 1];
+        let changed =
+            mover.rename_processes(&mut out, &mut key, &mut object, Some(vec![(0, 0), (2, 1)]));
+        assert!(!changed.expect("both are there"));
+
+        // Another process first: both after it, and found there again.
+        let mut other = first;
+        other.title = "other".to_owned();
+        let mut out = new();
+        out.list_key(0, other);
+        for _ in 0..2 {
+            assert_eq!(mover.shift_processes(&mut out).expect("written"), 1);
+            assert_eq!(out.next_process().expect("three"), 3);
+        }
+    }
+
+    /// Where the processes of a tree's file are by no one difference in
+    /// number, all are written after those there.
+    #[test]
+    fn processes_apart_are_written_again_together() {
+        let mut mover = with_references();
+        let mut second = mover.processes[&0].clone();
+        second.title = "second".to_owned();
+        mover.processes.insert(1, second.clone());
+        let mut out =
+            WritableFile::to_sink(Box::new(Nowhere), "out.root", WriteOptions::new()).expect("out");
+        out.list_key(0, second);
+        assert_eq!(mover.shift_processes(&mut out).expect("written"), 1);
+        assert_eq!(out.next_process().expect("three"), 3);
+
+        // The first is there, and the number after it is another's.
+        let mut third = mover.processes[&0].clone();
+        (third.name, third.title) = ("ProcessID3".to_owned(), "third".to_owned());
+        out.list_key(0, third.clone());
+        mover.processes.insert(2, mover.processes[&0].clone());
+        assert_eq!(mover.shift_processes(&mut out).expect("written"), 4);
+        assert_eq!(out.next_process().expect("seven"), 7);
+
+        // One of number 7 alone keeps it where that is free.
+        third.title = "fourth".to_owned();
+        mover.processes = BTreeMap::from([(7, third)]);
+        assert_eq!(mover.shift_processes(&mut out).expect("written"), 0);
+        assert_eq!(out.next_process().expect("eight"), 8);
+    }
+
     /// The processes (`TProcessID`s) written past 2 GiB have long keys.
     #[test]
     fn processes_past_2_gib_have_long_keys() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_branch_ref.root");
         let file = File::open(path, ReadOptions::new()).expect("open");
-        let mover = Mover::new(&file).expect("mover");
+        let mover = Mover::new(&file).expect("mover").among_others();
         for (end, version) in [
             (1_u64 << 20, KEY_VERSION),
             (3 << 30, KEY_VERSION + LARGE_KEY),
@@ -2505,7 +2909,7 @@ mod tests {
             })
             .expect("merge");
             merge.out.end = rhizoid_source::FileOffset::new(end);
-            assert_eq!(merge.processes(&mover).expect("written"), 0);
+            mover.copy_processes(&mut merge.out, 0).expect("written");
             let keys = &merge.out.dirs[0].keys;
             assert_eq!(keys.len(), 1, "{keys:?}");
             let key = &keys[0];

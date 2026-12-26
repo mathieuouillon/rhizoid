@@ -1065,16 +1065,13 @@ fn trees_with_tables_of_references_merge() {
     let tree = file.tree("t").expect("tree");
     let es = tree.column::<i32>("e").expect("e").read(..).expect("e");
     assert_eq!(es, (0..400).chain(0..400).collect::<Vec<_>>());
-    // Each tree brings its file's process, as ROOT's `hadd` writes it:
-    // again, of the same file.
+    // Each tree brings its file's process, unless it is there (ROOT's
+    // `hadd` writes it again).
     let keys: Vec<String> = file
         .keys()
         .map(|k| format!("{} {}", k.class_name(), k.name()))
         .collect();
-    assert_eq!(
-        keys,
-        ["TProcessID ProcessID0", "TProcessID ProcessID1", "TTree t"]
-    );
+    assert_eq!(keys, ["TProcessID ProcessID0", "TTree t"]);
     let mut want = named(2, 400);
     want.extend(named(2, 400));
     if let Some(found) = root_follows(&dir, &to) {

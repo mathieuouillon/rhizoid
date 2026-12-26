@@ -69,10 +69,15 @@ From a shell: `rhizoid merge all.root job*.root`.
   own; an `RNTuple`'s blobs are in keys of ROOT's default size. Trees of Geant4's
   g4tools merge too, and keep their layout.
 - A tree's table of references (`TBranchRef`) merges as `hadd` merges it: each tree
-  brings its file's processes (`TProcessID`s), written again after those before. Trees
+  brings its file's processes (`TProcessID`s), written after those before, unless they are there. Trees
   without a table may follow. A tree with a table after one without is refused
   (`Unsupported`): `hadd` writes a table that ROOT finds for no entry, or reads in the
   wrong basket.
+- References (`TRef`, `TRefArray`) in objects name the objects they did, as with `hadd`:
+  the processes they name are written, each once, and their numbers in the objects
+  changed. An object that is not all decoded, and may name one whose number changes, is
+  refused (`Unsupported`). `copy_from` does the same, and refuses a tree with references
+  if its file's processes have other numbers in the new file: copy that tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.

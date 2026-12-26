@@ -106,6 +106,19 @@ All notable changes, per release.
 
 ### Fixed
 
+- **References in copied objects name the object they did.** `merge` and
+  `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
+  `TRefArray` or an object referred to as it was in its file, where another
+  file's process may have it in the new one: of two files with an object and
+  a reference each, both references gave one object. The number is now
+  rewritten, and the process brought, once, if the file has it not, as
+  `hadd` does. An object not all decoded is refused (`Unsupported`) if its
+  file's processes have other numbers there. A tree with
+  references is copied by `copy_from` with its processes, or refused where
+  they have other numbers, as ROOT takes those in a basket as they are; and
+  `merge` gives the processes of the first tree the first numbers, whatever
+  comes before it. `copy_from` copies a `ProcessID` key under the next free number, or
+  not at all if the file has that process.
 - **`compact`, `copy_from` and `merge` copy the baskets of a tree in a list**,
   or in another object, and `compact` and `copy_from` those of a tree in
   another tree's user info. The copy named the places the baskets had in the
