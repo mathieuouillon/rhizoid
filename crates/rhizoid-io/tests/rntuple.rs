@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use corpus::Part;
-use rhizoid_io::columnar::{Column, FieldType, Jagged, Record, Scalar};
+use rhizoid_io::columnar::{Column, FieldType, Record, Scalar};
 use rhizoid_io::{
     DynObject, ErrorKind, File, FileWriter, RNTupleOptions, ReadOptions, UpdateOptions, Value,
     WriteOptions,
@@ -61,7 +61,7 @@ fn reads_uproot_rntuple() {
     // Jagged across the cluster boundary: entry i has i % 3 values,
     // counting from the start of its chunk (0 and 300).
     let jets = nt
-        .column::<Jagged<f32>>("jet_pt")
+        .column::<Vec<f32>>("jet_pt")
         .expect("jets")
         .read(298..303)
         .expect("read");
@@ -69,7 +69,7 @@ fn reads_uproot_rntuple() {
     assert_eq!(lens, [1, 2, 0, 1, 2]);
     assert_eq!(jets.get(3), Some(&[0.0][..]));
     let ids = nt
-        .column::<Jagged<i64>>("ids")
+        .column::<Vec<i64>>("ids")
         .expect("ids")
         .read(..)
         .expect("read");
@@ -596,8 +596,8 @@ fn soa_collections_read() {
                     .member("fY", FieldType::Scalar(Scalar::F32))
             )))
         );
-        let x = nt.column::<Jagged<f32>>("points._0.fX").expect("fX");
-        let y = nt.column::<Jagged<f32>>("points._0.fY").expect("fY");
+        let x = nt.column::<Vec<f32>>("points._0.fX").expect("fX");
+        let y = nt.column::<Vec<f32>>("points._0.fY").expect("fY");
         let (x, y) = (x.read(..).expect("fX"), y.read(..).expect("fY"));
         for e in 0..4_u16 {
             let i = usize::from(e);
@@ -639,7 +639,7 @@ fn record_fields_added_later_read() {
         assert_eq!(names, ["pt", "n", "vec"]);
         let pt = nt.column::<f32>("r.pt").expect("pt").read(..).expect("pt");
         let n = nt.column::<i32>("r.n").expect("n").read(..).expect("n");
-        let vec = nt.column::<Jagged<f32>>("r.vec").expect("vec");
+        let vec = nt.column::<Vec<f32>>("r.vec").expect("vec");
         let vec = vec.read(..).expect("vec");
         for at in 0..5 * times {
             let i = u8::try_from(at % 5).expect("small");
@@ -716,13 +716,13 @@ fn fields_of_no_item_are_refused_by_name() {
     let ints = |column: &str| nt.column::<i32>(column).expect(column).read(..);
     assert_eq!(ints("x").expect("x"), [0, 1, 2, 3]);
     assert_eq!(ints("s.x").expect("s.x"), [100, 101, 102, 103]);
-    let items = nt.column::<Jagged<i32>>("v._0.x").expect("v._0.x");
+    let items = nt.column::<Vec<i32>>("v._0.x").expect("v._0.x");
     let items = items.read(..).expect("v._0.x");
     for (i, at) in (0..4).zip(0..) {
         assert_eq!(items.get(at).expect("entry"), [10 * i, 10 * i + 1]);
     }
     // Of the variant's first alternative, whose record starts with the array.
-    let held = nt.column::<Jagged<i32>>("w._0.x").expect("w._0.x");
+    let held = nt.column::<Vec<i32>>("w._0.x").expect("w._0.x");
     let held = held.read(..).expect("w._0.x");
     for (i, at) in (0..4).zip(0..) {
         assert_eq!(held.get(at).expect("entry"), [1000 + i]);

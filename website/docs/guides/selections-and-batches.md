@@ -71,7 +71,6 @@ entries that pass. Baskets without any such entry are never fetched:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::read::EntrySelection;
 use rhizoid_io::{File, ReadOptions};
 
@@ -81,7 +80,7 @@ let f = tree.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&f).filter(|(_, v)| **v > 240.0).map(|(i, _)| i).collect();
 let cut = EntrySelection::from_entry_list(&passing);
 
-let jets = tree.column::<Jagged<f32>>("jet_pt")?.read(&cut)?;
+let jets = tree.column::<Vec<f32>>("jet_pt")?.read(&cut)?;
 assert_eq!(jets.len(), passing.len());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
@@ -101,7 +100,6 @@ one cluster by default, so each basket is fetched and decompressed once:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::{File, ReadOptions};
 
 let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
@@ -109,7 +107,7 @@ let mut entries = 0;
 for batch in tree.reader().projection(["f32", "jet_pt"]).build()? {
     let batch = batch?;
     let x: Vec<f32> = batch.get::<f32>("f32")?;
-    let jets = batch.get::<Jagged<f32>>("jet_pt")?;
+    let jets = batch.get::<Vec<f32>>("jet_pt")?;
     assert_eq!(x.len(), jets.len());
     entries += batch.len();
 }

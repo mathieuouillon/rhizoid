@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use rhizoid_io::columnar::{Batch, Column, Jagged};
+use rhizoid_io::columnar::{Batch, Column};
 use rhizoid_io::io::{Counted, FileOffset, ReadAt, SourceStats};
 use rhizoid_io::ntuple::{RNTuple, RNTupleOptions};
 use rhizoid_io::read::BatchSize;
@@ -144,7 +144,7 @@ fn a_batch_of_a_tree_is_one_request() {
     let picked = rhizoid_io::read::EntrySelection::from_entry_list(&[3, 290, 310]);
     let read = |t: &Tree| {
         let (run, pt) = t
-            .read_columns::<(i32, Jagged<f64>)>(["run", "pt"], picked.clone())
+            .read_columns::<(i32, Vec<f64>)>(["run", "pt"], picked.clone())
             .expect("read");
         (run, format!("{pt:?}"))
     };
@@ -391,7 +391,7 @@ fn pages_kept_are_not_fetched_again() {
     }
 }
 
-type Three = (i32, Jagged<f64>, String);
+type Three = (i32, Vec<f64>, String);
 
 #[test]
 fn columns_read_together_are_one_request() {
@@ -534,7 +534,7 @@ fn a_basket_past_the_end_is_the_error_of_its_branch() {
         (e.kind(), e.to_string()),
         (wanted.kind(), wanted.to_string())
     );
-    t.read_columns::<(i32, Jagged<f64>)>(["run", "pt"], ..)
+    t.read_columns::<(i32, Vec<f64>)>(["run", "pt"], ..)
         .expect("the others");
 }
 

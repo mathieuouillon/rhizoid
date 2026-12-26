@@ -1,7 +1,7 @@
 //! The compile-time guarantees of the derives and writers: each mistake
 //! is refused with its own message. Compiler
 //! messages change between releases, so this runs with `RHIZOID_UI=1` on
-//! the stable toolchain CI uses (`TRYBUILD=overwrite` refreshes them).
+//! the version of Rust `ci.yml` names (`TRYBUILD=overwrite` refreshes them).
 
 #![cfg(feature = "derive")]
 

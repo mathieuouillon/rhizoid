@@ -410,9 +410,9 @@ fn listings_say_how_columns_read() {
             .map(str::to_owned)
     };
     let var = line("var._0").expect("var._0");
-    assert!(var.ends_with("Jagged<i32>"), "{var}");
+    assert!(var.ends_with("Vec<i32>"), "{var}");
     let x = line("var._2.x").expect("var._2.x");
-    assert!(x.ends_with("Jagged<f32>"), "{x}");
+    assert!(x.ends_with("Vec<f32>"), "{x}");
 }
 
 /// `scan` of every top-level branch leaves out those that hold none of the

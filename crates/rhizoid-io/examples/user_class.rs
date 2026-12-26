@@ -7,7 +7,6 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::objects::Object;
 use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, UpdateOptions, WriteOptions};
 
@@ -80,7 +79,7 @@ fn main() -> rhizoid_io::Result<()> {
     println!("as version 2: {:?}", file.get::<HitV2>("best")?);
 
     let tree = file.tree("Events")?;
-    let ids = tree.column::<Jagged<i32>>("hits.fId")?.read(..)?;
+    let ids = tree.column::<Vec<i32>>("hits.fId")?.read(..)?;
     println!("one member: {:?}", ids.iter().collect::<Vec<_>>());
     for e in tree.rows::<Event>()? {
         let e = e?;

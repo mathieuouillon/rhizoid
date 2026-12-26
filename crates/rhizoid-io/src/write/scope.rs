@@ -10,7 +10,7 @@ use super::{UpdateOptions, WritableFile, WriteOptions};
 use crate::ColumnWriter;
 use crate::columnar::Batch;
 use crate::columnar::{Column, FieldType};
-use crate::core::error::{Context, Error, Result, ResultExt};
+use crate::core::error::{Context, Diagnostic, Error, Result, ResultExt};
 use crate::element::Row;
 use crate::file::File;
 use crate::ntuple::{RNTupleOptions, RNTupleWriter};
@@ -779,9 +779,10 @@ impl FileWriter {
     /// I/O errors of the sink, and in an update of the source. On such an
     /// error a new file stays marked "not closed", and an update is undone,
     /// as [`abort`](Self::abort) does. With `replace_on_finish`, the new file is removed, and the
-    /// error says that the one it was to replace is as it was; only if the
-    /// directory cannot be synced after the rename is the new file in place,
-    /// which the error says.
+    /// error says that the one it was to replace is as it was. If only the
+    /// rename fails, the new file is whole, and stays beside it: the error
+    /// says where. If the directory cannot be synced after the rename, the
+    /// new file is in place, which the error says.
     ///
     /// `InvalidInput` naming each tree or `RNTuple` whose writer was
     /// dropped before its `finish`. The file is then not completed, as
@@ -791,11 +792,46 @@ impl FileWriter {
     /// undone. [`File::open`] recovers what was finished in a new file left
     /// so, with a diagnostic.
     pub fn finish(self) -> Result<()> {
+        self.finish_reported().map(drop)
+    }
+
+    /// As [`finish`](Self::finish), and says whether an update kept bytes it
+    /// no longer needs, and why: something left in the file could not be
+    /// read, and may use them ([`DiagnosticKind::SpaceKept`]). The file is
+    /// whole all the same, only longer than it could be;
+    /// [`compact`](crate::compact) makes one without them, if it can read
+    /// the file. `None` if nothing was kept so, and for a new file.
+    ///
+    /// ```
+    /// use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::objects::Named;
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-kept-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("out.root");
+    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # f.put("a", &Named::new("a", ""))?;
+    /// # f.finish()?;
+    ///
+    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// file.remove("a")?;
+    /// if let Some(kept) = file.finish_reported()? {
+    ///     eprintln!("{kept}");
+    /// }
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`finish`](Self::finish).
+    ///
+    /// [`DiagnosticKind::SpaceKept`]: crate::DiagnosticKind::SpaceKept
+    pub fn finish_reported(self) -> Result<Option<Diagnostic>> {
         self.file
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner)
             .ok_or_else(|| Error::invalid_input("the file is closed"))?
-            .close()
+            .close_reported()
     }
 
     /// Ends the writing without completing the file. An update is undone:

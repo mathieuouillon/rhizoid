@@ -33,7 +33,7 @@ use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
-use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
+use crate::core::error::{Context, Diagnostic, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::walk::{Step, walk};
@@ -776,7 +776,7 @@ impl Stage {
 
 /// Commits an update; one that fails is undone at once, if it was not
 /// committed, and its error says how far it went.
-pub(super) fn commit(mut file: WritableFile) -> Result<()> {
+pub(super) fn commit(mut file: WritableFile) -> Result<Option<Diagnostic>> {
     let mut stage = Stage::Prepared;
     let committed = commit_steps(&mut file, &mut stage);
     committed.map_err(|e| file.aborted(e.hinting(stage.says())))
@@ -784,7 +784,7 @@ pub(super) fn commit(mut file: WritableFile) -> Result<()> {
 
 /// The steps of [`commit`], saying in `stage` how far they went.
 #[expect(clippy::too_many_lines, reason = "the commit protocol, step by step")]
-fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
+fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<Option<Diagnostic>> {
     // Changes reach the root through every directory above them.
     for i in 0..file.dirs.len() {
         if file.dirs[i].dirty && !file.dirs[i].gone {
@@ -803,7 +803,7 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
             file.named(cut)?;
         }
         finish_rename(file, stage)?;
-        return file.close_sink();
+        return file.close_sink().map(|()| None);
     }
 
     // PREPARE 1–2: every changed subdirectory that existed moves: reserve
@@ -923,7 +923,7 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     let (seek_free, nbytes_free, nfree) = file.write_free_list(&free)?;
     freed(file, old_free.0, old_free.1);
     let commit_list = (seek_free, nbytes_free);
-    let garbage = garbage(file, &[(seek_info, nbytes_info), commit_list])?;
+    let (garbage, kept) = garbage(file, &[(seek_info, nbytes_info), commit_list])?;
 
     // PREPARE 6: every byte above is durable.
     sync(file)?;
@@ -978,7 +978,7 @@ fn commit_steps(file: &mut WritableFile, stage: &mut Stage) -> Result<()> {
     }
     finish_rename(file, stage)?;
     *stage = Stage::Closing;
-    file.close_sink()
+    file.close_sink().map(|()| kept)
 }
 
 /// Where directory `d` is (or will be, once committed).
@@ -2045,7 +2045,7 @@ mod tests {
                 let u = w.update.as_mut().expect("an update");
                 (u.freed, u.unshared) = (Vec::new(), Vec::new());
                 if data { &mut u.unshared } else { &mut u.freed }.push(record);
-                let free = garbage(&w, &places).expect("free");
+                let (free, _) = garbage(&w, &places).expect("free");
                 let is_free = record.0 == key.seek_key || (data && baskets.contains(&record));
                 let expected = is_free.then(|| segment(record.0, record.1));
                 assert_eq!(free, Vec::from_iter(expected), "{record:?} {data}");
@@ -2100,7 +2100,7 @@ mod tests {
         w.remove(0, "twin").expect("remove");
         let u = w.update.as_ref().expect("an update");
         assert!(u.unshared.len() > 3 && u.freed.len() == 1);
-        let free = garbage(&w, &[]).expect("free");
+        let (free, _) = garbage(&w, &[]).expect("free");
         assert_eq!(free, [], "no page, nor the anchor");
     }
 

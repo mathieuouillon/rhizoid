@@ -101,7 +101,6 @@ Read a tree, one branch at a time:
 
 ```rust,no_run
 use rhizoid_io::{File, ReadOptions};
-use rhizoid_io::columnar::Jagged;
 
 fn main() -> rhizoid_io::Result<()> {
     let file = File::open("events.root", ReadOptions::new())?;
@@ -111,7 +110,7 @@ fn main() -> rhizoid_io::Result<()> {
     println!("{} events, the first with MET {:?}", met.len(), met.first());
 
     // One slice of muons per event; the first ten are printed.
-    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(..)?;
+    let muons = tree.column::<Vec<f32>>("Muon_pt")?.read(..)?;
     for pts in muons.iter().take(10) {
         println!("{pts:?}");
     }
