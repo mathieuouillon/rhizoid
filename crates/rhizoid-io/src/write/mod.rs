@@ -249,7 +249,8 @@ impl WriteOptions {
     /// It needs room for both. If `finish` fails, or on
     /// [`abort`](FileWriter::abort), the new file is removed, and nothing of
     /// it can be recovered, unless the error says that it is in place (its
-    /// directory could not be synced). A writer dropped without either, or
+    /// directory could not be synced), or that it is kept: it was whole, and
+    /// only the rename failed. A writer dropped without either, or
     /// ended by a panic or a kill, leaves it there, not closed: the next run
     /// with this option writes over it, or you can remove it.
     ///

@@ -185,8 +185,9 @@ impl MergeOptions {
 /// an attribute set of a schema version other than 1.x; `Malformed` and `LimitExceeded` as for
 /// [`compact`](super::compact); the errors of opening a file that a branch
 /// keeps its baskets in ([`OtherFiles`](crate::OtherFiles)). On an error
-/// `to` is as it was, unless the error says that the new file is in place
-/// (its directory could not be synced).
+/// `to` is as it was, unless the error says that the new file is in
+/// place (its directory could not be synced). If only the last rename fails,
+/// the new file, whole, is kept beside it, and the error says where.
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,

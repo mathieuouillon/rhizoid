@@ -44,6 +44,9 @@ All notable changes, per release.
   the lists. `Tree::counters` gives those of a tree that is read, so a skim
   keeps its layout: one of a NanoAOD file has its 1,504 branches, where it
   had 1,967. The skim recipe shows it.
+- With `replace_on_finish`, and in `merge` and `compact`, a new file that is
+  whole is no longer removed when only its rename fails: it stays beside the
+  old one, and the error says where.
 - `FileWriter::finish_reported`: as `finish`, and says when an update kept bytes
   it no longer needs because something left in the file could not be read, how
   many at most, and why (`DiagnosticKind::SpaceKept`).

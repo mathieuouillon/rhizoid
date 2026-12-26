@@ -76,13 +76,24 @@ impl Replacement {
         format!("`{}` is as it was", self.to.display())
     }
 
+    /// What an error says of the new file, which is whole and could not be
+    /// put in place: it may be hours of work, so it stays.
+    fn left(&self) -> String {
+        format!(
+            "the new file is whole, and is kept as `{}`: move it, as the next one written for \
+             this path takes its place",
+            self.new.display()
+        )
+    }
+
     /// Renames the new file, synced, over the one it replaces.
     ///
     /// # Errors
     ///
     /// `Io` if it cannot be renamed, or if there was no file to replace and
-    /// another writer now writes one there: it is then removed. `Io` too if
-    /// the directory cannot be synced: the new file is then in place.
+    /// another writer now writes one there: it then stays beside it, and the
+    /// error says where. `Io` too if the directory cannot be synced: the new
+    /// file is then in place.
     pub(super) fn commit(mut self) -> Result<()> {
         // A file made there meanwhile is not taken from who writes it. (One
         // made between here and the rename still is: a rename cannot refuse.)
@@ -90,10 +101,10 @@ impl Replacement {
             match lock_replaced(&self.to) {
                 Ok(lock) => self.to_lock = Some(lock),
                 Err(e) => {
-                    let e = e.hinting(
-                        "it was not there when this writer started, and the new file is removed",
-                    );
-                    return Err(self.aborted(e));
+                    return Err(e.hinting(format!(
+                        "it was not there when this writer started; {}",
+                        self.left()
+                    )));
                 }
             }
         }
@@ -104,8 +115,8 @@ impl Replacement {
             self.to_lock = None;
         }
         if let Err(e) = std::fs::rename(&self.new, &self.to) {
-            let e = at_path("rename the new file", &self.new, e).hinting(self.kept());
-            return Err(self.aborted(e));
+            let says = format!("{}; {}", self.kept(), self.left());
+            return Err(at_path("rename the new file", &self.new, e).hinting(says));
         }
         update::sync_folder(&self.to).map_err(|e| {
             at_path("sync the directory of", &self.to, e).hinting(

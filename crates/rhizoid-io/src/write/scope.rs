@@ -779,9 +779,10 @@ impl FileWriter {
     /// I/O errors of the sink, and in an update of the source. On such an
     /// error a new file stays marked "not closed", and an update is undone,
     /// as [`abort`](Self::abort) does. With `replace_on_finish`, the new file is removed, and the
-    /// error says that the one it was to replace is as it was; only if the
-    /// directory cannot be synced after the rename is the new file in place,
-    /// which the error says.
+    /// error says that the one it was to replace is as it was. If only the
+    /// rename fails, the new file is whole, and stays beside it: the error
+    /// says where. If the directory cannot be synced after the rename, the
+    /// new file is in place, which the error says.
     ///
     /// `InvalidInput` naming each tree or `RNTuple` whose writer was
     /// dropped before its `finish`. The file is then not completed, as
