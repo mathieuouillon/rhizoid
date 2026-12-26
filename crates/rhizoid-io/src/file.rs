@@ -1081,7 +1081,18 @@ impl File {
     }
 
     /// Walks every record in the file and checks it: key headers, gap
-    /// markers, and decompression of every record's data.
+    /// markers, and decompression of every record's data. A file that
+    /// opening had to recover, as it was not closed or is truncated, is not
+    /// sound, even if no record in it is damaged: the report says so in
+    /// [`CheckReport::recovered`]. Neither is one that opened without
+    /// recovery but whose list of free space is missing or older than its
+    /// header, as in a file that ROOT saved with `AutoSave("SaveSelf")` and
+    /// did not close: that is one of [`CheckReport::errors`].
+    ///
+    /// The walk ends where the header says the file does, which in a file
+    /// that was not closed may be before records that recovery found. Bytes
+    /// after that end are not checked, and are no error: a writer that was
+    /// stopped leaves them after a file that was whole when last saved.
     ///
     /// # Errors
     ///
@@ -1090,18 +1101,34 @@ impl File {
     pub fn check(&self) -> Result<CheckReport> {
         let h = &self.inner.header;
         let end = FileOffset::new(h.end.get().min(self.inner.len));
-        let mut report = CheckReport::default();
-        let free = if h.seek_free.get() > 0 {
-            match self.read_free_list() {
-                Ok(segments) => segments,
-                Err(e) if e.source_failed() => return Err(e),
-                Err(e) => {
-                    report.errors.push((h.seek_free, format!("free list: {e}")));
-                    Vec::new()
-                }
+        let mut report = CheckReport {
+            recovered: self
+                .diagnostics()
+                .into_iter()
+                .find(|d| d.kind() == DiagnosticKind::Recovered),
+            ..CheckReport::default()
+        };
+        let free = match self.free_list() {
+            Ok(segments) if report.recovered.is_some() || self.free_list_is_current(&segments) => {
+                segments
             }
-        } else {
-            Vec::new()
+            // Its segments would hide the records written since.
+            Ok(_) => {
+                report.errors.push((
+                    h.seek_free,
+                    format!(
+                        "the file was not closed, and what was written after its last save is \
+                         lost: it has no list of free space for its end, {}",
+                        h.end
+                    ),
+                ));
+                Vec::new()
+            }
+            Err(e) if e.source_failed() => return Err(e),
+            Err(e) => {
+                report.errors.push((h.seek_free, format!("free list: {e}")));
+                Vec::new()
+            }
         };
         report.free_segments = u64::try_from(free.len()).unwrap_or(u64::MAX);
         let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| {
@@ -1149,6 +1176,17 @@ impl File {
             return Ok(Vec::new());
         }
         self.read_free_list()
+    }
+
+    /// Whether the free list, read as `segments`, was written with the
+    /// header, as closing a file does. ROOT's `AutoSave("SaveSelf")` moves
+    /// the header's end and leaves the list as it was, or missing.
+    fn free_list_is_current(&self, segments: &[FreeSegment]) -> bool {
+        let h = &self.inner.header;
+        // The space past the end is free. Some files of ROOT 6.18 say it
+        // starts 10 bytes before; there, the list is the last record.
+        segments.iter().any(|s| s.first == h.end)
+            || h.seek_free.checked_add(u64::from(h.nbytes_free)) == Some(h.end)
     }
 
     /// The record at `seek` (`nbytes` long): its key and decompressed
@@ -1201,16 +1239,25 @@ pub struct CheckReport {
     pub gap_bytes: u64,
     /// Segments in the free list.
     pub free_segments: u64,
-    /// Records that failed to decode or decompress, with their offsets.
+    /// What is wrong, with its offset: records that failed to decode or
+    /// decompress, a damaged list of free space, or one that is missing or
+    /// older than the header, as the file was not closed.
     pub errors: Vec<(FileOffset, String)>,
     /// Why the walk stopped early, if it did.
     pub stopped: Option<String>,
+    /// What opening the file said, if it had to recover it: the file was not
+    /// closed, is truncated, or its key list is damaged, and what was not
+    /// written yet, or was cut off, is lost. The file's other diagnostics
+    /// ([`DiagnosticKind::Irregular`]) are of objects that were read all the
+    /// same, and are not in the report.
+    pub recovered: Option<Diagnostic>,
 }
 
 impl CheckReport {
-    /// Whether everything checked out.
+    /// Whether the file is sound: it was saved whole, and every record in it
+    /// checked out.
     pub fn is_ok(&self) -> bool {
-        self.errors.is_empty() && self.stopped.is_none()
+        self.errors.is_empty() && self.stopped.is_none() && self.recovered.is_none()
     }
 }
 
@@ -2045,9 +2092,9 @@ mod tests {
         assert_eq!(values, [Value::I32(1), Value::I32(2)]);
     }
 
-    /// A check is ok only with no error and no early stop.
+    /// A check is ok only with no error, no early stop and no recovery.
     #[test]
-    fn a_check_is_ok_only_without_errors_or_a_stop() {
+    fn a_check_is_ok_only_without_errors_a_stop_or_a_recovery() {
         let mut report = CheckReport::default();
         assert!(report.is_ok());
         report.stopped = Some("a record past the end".to_owned());
@@ -2057,6 +2104,29 @@ mod tests {
             .errors
             .push((FileOffset::new(100), "damaged".to_owned()));
         assert!(!report.is_ok());
+        report.errors.clear();
+        report.recovered = Some(Diagnostic::new(
+            DiagnosticKind::Recovered,
+            "not closed",
+            None,
+        ));
+        assert!(!report.is_ok());
+    }
+
+    /// An irregularity met while reading an object is not damage to the
+    /// file: a check made after it says the file is sound.
+    #[test]
+    fn an_irregular_object_does_not_fail_a_check() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        file.add_diagnostics(vec![Diagnostic::new(
+            DiagnosticKind::Irregular,
+            "a byte count that disagrees",
+            None,
+        )]);
+        let report = file.check().expect("check");
+        assert_eq!(report.recovered, None);
+        assert!(report.is_ok(), "{report:?}");
     }
 
     /// A free segment of one byte (first and last the same) is read; one

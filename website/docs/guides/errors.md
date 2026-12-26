@@ -160,7 +160,9 @@ assert!(file.diagnostics().is_empty());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Strictness::Strict` turns each of them into an error.
+`Strictness::Strict` turns each of them into an error. `File::check` fails a
+file with a `DiagnosticKind::Recovered`, which was not closed or is damaged; an
+`Irregular` one is of an object that was read all the same, and does not count.
 
 A read that fails (a lost connection, a refused request, a disk error) is not an
 irregularity: it is an error in either mode, and the file is not recovered from the

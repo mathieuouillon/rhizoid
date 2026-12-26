@@ -112,6 +112,15 @@ All notable changes, per release.
 - An update returns a read that fails while it looks for the file's gaps,
   or for the records of an `RNTuple` it removes: it went on without them,
   and did not use or free their space.
+- `File::check` and `rhizoid check` no longer say that a file is sound when
+  it was not closed, is truncated, or has a damaged key list, and opened only
+  by recovery: `CheckReport::is_ok` is false, the new field
+  `CheckReport::recovered` holds the diagnostic, and the command prints it as
+  an error and exits with 1. It printed a warning, then "OK", and exited
+  with 0. A file that ROOT saved with `AutoSave("SaveSelf")` and did not
+  close opens without recovery, and fails too, with an error in
+  `CheckReport::errors`: its list of free space is missing or older than
+  its header.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:
