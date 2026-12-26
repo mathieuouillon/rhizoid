@@ -421,6 +421,47 @@ fn every_crash_leaves_the_old_file_or_the_new_one() {
     root_opens(&sample);
 }
 
+/// Free space without a marker is in every free list an update writes, the
+/// one the commit makes current first of all: `check` refuses the file else.
+#[test]
+fn every_crash_keeps_free_space_without_a_marker() {
+    let path = std::env::temp_dir().join(format!("rhizoid-crash-gap-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("base");
+    for name in ["a", "gone", "b"] {
+        f.put(name, &Named::new(name, "text")).expect("base");
+    }
+    f.finish().expect("base");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let root = file.root();
+    let at = root.key("gone", None).expect("key").offset().get();
+    let gap = usize::try_from(at).expect("small");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("base");
+    f.remove("gone").expect("base");
+    f.finish().expect("base");
+    let mut base = std::fs::read(&path).expect("read");
+    let _ = std::fs::remove_file(&path);
+    base[gap..gap + 4].fill(0);
+
+    let data = Arc::new(Mutex::new(base.clone()));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let sink = Recorder {
+        data: Arc::clone(&data),
+        log: Arc::clone(&log),
+    };
+    let f = FileWriter::update_in(base.clone(), sink, UpdateOptions::new()).expect("open");
+    f.put("n", &Named::new("n", "new")).expect("put");
+    f.finish().expect("commit");
+    let new = data.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let log = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let (old, new) = (content(&base).expect("old"), content(&new).expect("new"));
+    for (what, image) in crash_images(&base, &log) {
+        let got = content(&image)
+            .map_err(|e| format!("{what}: {e}"))
+            .expect("a crash image");
+        assert!(got == old || got == new, "{what}: neither old nor new");
+    }
+}
+
 /// With `RHIZOID_ROOT`: ROOT opens each sampled file, without recovery,
 /// and reads every object.
 fn root_opens(sample: &[(String, Vec<u8>, bool)]) {

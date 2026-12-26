@@ -559,4 +559,6 @@ exclude_re = [
     # for ever: some test hangs and the run times out, though the formula
     # tests already fail on it.
     "formula\\.rs:\\d+:22: replace \\+ with \\* in scan$",
+    # Of two equal integers, taking the new one changes nothing.
+    "replace > with >= in take_larger$",
 ]

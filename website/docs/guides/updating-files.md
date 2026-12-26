@@ -104,6 +104,23 @@ unless the options say what to do about it. `IfExists::Extend` continues it, wit
 same row type. The old baskets are not touched; a new cycle of the tree describes old
 and new entries together.
 
+The tree keeps its title (unless `TreeOptions::title` gives another), weight, aliases,
+friends, user information and settings, but two: the entries of a cluster
+(`TTree::SetAutoFlush`) and the compression of its branches become those of the new
+entries, from the `TreeOptions` or the file. ROOT follows them if it fills the tree
+further: set them again there first if they do not suit it (a tree extended by one entry
+has clusters of one). Given no entries, the tree is left as it is, its title and index
+too.
+
+A tree that holds an object rhizoid reads but does not write (a `TMap`, a `TClonesArray`
+or a `TRefArray` in its user information) cannot be extended: `tree` says so
+(`Unsupported`), before any row is taken.
+
+Its index (`TTree::BuildIndex`) is dropped: it does not have the new entries, and ROOT,
+which keeps it, does not find them by it. Build it again with ROOT. Its table of references (`TTree::BranchRef`) keeps its rows,
+and has one for each new entry, whose references it says name no branch. A table that has
+fewer rows than the tree has entries (merged with a tree without one) stays as it is.
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;

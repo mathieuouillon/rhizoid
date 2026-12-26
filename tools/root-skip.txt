@@ -34,6 +34,7 @@ root_holders.root
 # (tests/layouts.rs compares with ROOT's reading through each layout's
 # dictionary).
 root_layouts.root
+root_layout_third.root
 # Pointers to, and maps of, classes: they crash ROOT before 6.42.
 root_unread.root before 6.42
 # An RNTuple with a format feature flag that ROOT before 6.42 refuses.
