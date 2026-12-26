@@ -186,14 +186,15 @@ impl EntrySelection {
     /// is the `k`-th entry selected here (parquet's `RowSelection::and_then`).
     #[must_use]
     pub fn and_then(&self, other: &Self) -> Self {
-        let outer = self.intervals();
+        let mut outer = self.intervals().into_iter().peekable();
         let mut out = Vec::new();
+        // One walk over the outer intervals, counting selected entries: the
+        // next of the others starts where the last one ended, or after.
+        let mut seen = 0_u64;
         for (r0, r1) in other.intervals() {
-            // Walk the outer intervals, counting selected entries.
-            let mut seen = 0_u64;
-            for &(a, b) in &outer {
-                let len = b - a;
-                let (lo, hi) = (r0.max(seen), r1.min(seen.saturating_add(len)));
+            while let Some(&(a, b)) = outer.peek() {
+                let after = seen.saturating_add(b - a);
+                let (lo, hi) = (r0.max(seen), r1.min(after));
                 if lo < hi {
                     let end = if b == u64::MAX && hi == r1 && r1 == u64::MAX {
                         u64::MAX
@@ -202,10 +203,11 @@ impl EntrySelection {
                     };
                     out.push((a + (lo - seen), end));
                 }
-                seen = seen.saturating_add(len);
-                if seen >= r1 {
+                if after >= r1 {
                     break;
                 }
+                seen = after;
+                outer.next();
             }
         }
         Self {
@@ -264,6 +266,19 @@ impl EntrySelection {
         }
         Ok(out)
     }
+}
+
+/// The parts of `runs` (sorted, disjoint) that are in `span`: found without
+/// a walk over the runs before it, or after it.
+pub(crate) fn inside<'a>(
+    runs: &'a [Range<u64>],
+    span: &'a Range<u64>,
+) -> impl Iterator<Item = Range<u64>> + use<'a> {
+    runs.get(runs.partition_point(|r| r.end <= span.start)..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|r| r.start < span.end)
+        .map(|r| r.start.max(span.start)..r.end.min(span.end))
 }
 
 impl From<Range<u64>> for EntrySelection {
@@ -1017,14 +1032,8 @@ impl<H: Readable> ReaderBuilder<H> {
                 }
                 clusters
                     .iter()
-                    .map(|c| {
-                        runs.iter()
-                            .filter_map(|r| {
-                                let (a, b) = (r.start.max(c.start), r.end.min(c.end));
-                                (a < b).then_some(a..b)
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    .filter(|c| !c.is_empty())
+                    .map(|c| inside(&runs, c).collect::<Vec<_>>())
                     .filter(|b| !b.is_empty())
                     .collect()
             }
@@ -1440,6 +1449,20 @@ mod tests {
 
     fn runs(s: &EntrySelection, total: u64) -> Vec<Range<u64>> {
         s.resolve(total).expect("resolve")
+    }
+
+    /// The parts of runs in a span are cut at its ends; a run that only
+    /// touches it has none in it.
+    #[test]
+    fn parts_of_runs_inside_a_span() {
+        let runs = [0..3, 5..8, 10..12, 14..20];
+        let cut = |span: Range<u64>| inside(&runs, &span).collect::<Vec<_>>();
+        assert_eq!(cut(0..20), runs);
+        assert_eq!(cut(6..11), [6..8, 10..11]);
+        assert_eq!(cut(3..5), []);
+        assert_eq!(cut(8..14), core::slice::from_ref(&(10..12)));
+        assert_eq!(cut(16..18), core::slice::from_ref(&(16..18)));
+        assert_eq!(cut(20..30), []);
     }
 
     #[test]

@@ -290,6 +290,14 @@ All notable changes, per release.
   copy of the file. It failed with "Interrupted system call", and left the
   file as it was: `std::io::copy` does not call Linux's `copy_file_range`
   again, against its documentation.
+- Entries here and there (one in ten, or the entries that pass a cut) read
+  within the limits that reading all of them is within, from a tree and
+  from an `RNTuple`. Each basket or page counted against what one read may
+  decode to once for each run of entries taken from it, so one column of a
+  3.4-million-entry tree failed with `LimitExceeded` at one entry in 100;
+  it counts once now. `RNTuple::read` and `column` fetch and decode a page
+  once for all the runs in it, no longer once for each: one entry in ten
+  of 30,000 took 911 ms, and takes 1.4 ms (ATLAS file, 2026-12-25).
 - **Project:** the nightly fuzzes with AddressSanitizer's
   `detect_stack_use_after_return` off. With it, locals live on the heap,
   rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
