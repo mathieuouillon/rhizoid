@@ -128,7 +128,8 @@ All notable changes, per release.
   a reference each, both references gave one object. The number is now
   rewritten, and the process brought, once, if the file has it not, as
   `hadd` does. An object not all decoded is refused (`Unsupported`) if its
-  file's processes have other numbers there. A reference to an object of a
+  file's processes have other numbers there, and so is a tree that holds one in
+  its user info. A reference to an object of a
   process that its file has not still names nothing. A reference to
   a merged tree, or to what its user info holds, still names it if it is of the
   first file, whose tree is the one kept. A tree with references is copied
@@ -148,6 +149,14 @@ All notable changes, per release.
   `ReadLimits::max_object_bytes` is then refused; the command line has
   `--max-object-bytes` to allow it. A list copied within the file it is in no
   longer shares its tree's baskets with it.
+- `compact`, `copy_from` and `merge` refuse a tree whose branches keep baskets
+  with references in another file (`TBranch::SetFile`), if that file has
+  processes (`TProcessID`s) that the tree's has not: the references were lost, or
+  named other objects. Only a tree with a table of references was refused, and
+  that even if both files had the same processes.
+- A list with an object that is not decoded, and after it one whose class was
+  first named inside that object, is read: it was an error (`reference to unknown
+  class tag`).
 - `merge` refuses a branch that is signed in one file and unsigned in
   another (`x/I` and `x/i`), as it does other branches that differ: it
   joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still

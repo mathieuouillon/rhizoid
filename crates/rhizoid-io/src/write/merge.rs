@@ -9,7 +9,7 @@ use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::compact::{Mover, like, put, rewrite_anchor, tree_entries};
+use super::compact::{Mover, holds_opaque, like, put, rewrite_anchor, tree_entries};
 use super::used::names_a_branch;
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
@@ -704,7 +704,7 @@ impl Merge {
                 Item::Tree(all)
             } else {
                 // The merged tree is that of the first file.
-                mover.renumber(&mut tree)?;
+                mover.renumber(&mut self.out, &mut tree)?;
                 Item::Tree(Box::new(tree))
             }
         } else {
@@ -1436,7 +1436,7 @@ fn too_many_processes() -> Error {
 
 /// The processes (`TProcessID`s) of a file, whose top directory has `keys`,
 /// by number: of each, the last cycle.
-fn processes_of(keys: &[KeyHeader]) -> BTreeMap<u16, KeyHeader> {
+pub(super) fn processes_of(keys: &[KeyHeader]) -> BTreeMap<u16, KeyHeader> {
     let mut all: BTreeMap<u16, KeyHeader> = BTreeMap::new();
     for key in keys {
         if let Some(number) = process_number(key)
@@ -1658,7 +1658,20 @@ impl Mover {
     /// name say the number of their process in the new file, where
     /// [`keep_references`](Self::keep_references) or
     /// [`shift_processes`](Self::shift_processes) wrote it.
-    pub(super) fn renumber(&self, tree: &mut DynObject) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if a part of it that is not decoded may hold such a
+    /// number, and the processes of the file have others in `out`.
+    pub(super) fn renumber(&mut self, out: &mut WritableFile, tree: &mut DynObject) -> Result<()> {
+        if self.there.is_some() && holds_opaque(tree) && !self.keep_numbers(out)? {
+            return Err(Error::unsupported(format!(
+                "a {} that is not all decoded, of a file whose processes (`TProcessID`s) have \
+                 other numbers in the new file: references in what it holds (its `fUserInfo`) \
+                 may name one. Merge its file, or copy it, before the others",
+                tree.class()
+            )));
+        }
         let Some(there) = &self.there else {
             return Ok(());
         };

@@ -177,10 +177,9 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         r.read_cstring(MAX_CLASS_NAME)?
     } else {
         let at = tag & !CLASS_MASK;
-        classes
-            .0
-            .get(&at)
-            .cloned()
+        let known = classes.0.get(&at).cloned();
+        known
+            .or_else(|| class_named_at(r, at))
             .ok_or_else(|| Error::malformed(format!("reference to unknown class tag {at}")))?
     };
     // The byte count covers the tag and the class name: one that ends
@@ -203,6 +202,20 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         position,
         end,
     })
+}
+
+/// The class named at the map position `at`, before where `r` is: in an
+/// object that was passed over, not decoded.
+fn class_named_at(r: &RBuffer<'_>, at: u32) -> Option<String> {
+    let back = r
+        .key_position()
+        .ok()?
+        .checked_sub(at.checked_sub(MAP_OFFSET)?)?;
+    let mut r = r.clone();
+    r.seek(r.position().checked_sub(usize::try_from(back).ok()?)?)
+        .ok()?;
+    let named = r.read_u32().ok()? == NEW_CLASS_TAG;
+    named.then(|| r.read_cstring(MAX_CLASS_NAME).ok()).flatten()
 }
 
 /// The classes written so far in one key's buffer.

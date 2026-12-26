@@ -78,9 +78,10 @@ From a shell: `rhizoid merge all.root job*.root`.
   changed. A reference to an object of a process that its file has not names nothing, as
   there. A merged tree is the first file's, with its user info: references to these name
   them still, and those to the trees of the files after name nothing. An object that is
-  not all decoded, and may name one whose number changes, is
-  refused (`Unsupported`). `copy_from` does the same, and refuses a tree with references
-  if its file's processes have other numbers in the new file: copy that tree first.
+  not all decoded, or a tree with one in its user info, is refused (`Unsupported`) if it
+  may name one whose number changes: give the file of that tree first. `copy_from` does
+  the same, and refuses a tree with references if its file's processes have other numbers
+  in the new file: copy that tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.

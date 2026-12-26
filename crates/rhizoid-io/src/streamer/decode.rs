@@ -193,6 +193,17 @@ pub(crate) fn is_not_writable(class: &str) -> bool {
         )
 }
 
+/// What becomes of the items of the collections read.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Items {
+    Kept,
+    /// Left out, once read: only the places noted are of use.
+    LeftOut,
+    /// The same, but kept while a decoder of a hand-written streamer runs,
+    /// which may look at them.
+    ForDecoder,
+}
+
 /// Decodes objects of one key.
 pub(crate) struct Decoder<'s> {
     file: &'s StreamerSet,
@@ -227,9 +238,7 @@ pub(crate) struct Decoder<'s> {
     /// Whether an index may have been read that is not among `processes`: a
     /// registered decoder asked for `pid_offset`.
     unplaced: core::cell::Cell<bool>,
-    /// Whether the items of collections are left out of what is read, once
-    /// read: `watch` alone is of use.
-    only_places: bool,
+    items: Items,
     /// Whether decoders of hand-written streamers are asked: not when an
     /// object is read to be written back.
     use_decoders: bool,
@@ -398,7 +407,7 @@ impl<'s> Decoder<'s> {
             watched: Vec::new(),
             processes: Vec::new(),
             unplaced: core::cell::Cell::new(false),
-            only_places: false,
+            items: Items::Kept,
             pid_offset: 0,
             own: Own::None,
             names: Names::Own(HashSet::new()),
@@ -529,7 +538,9 @@ impl<'s> Decoder<'s> {
     /// alone: a collection is read without its items, so that one of millions
     /// does not take their room.
     pub(crate) fn only_places(mut self, only: bool) -> Self {
-        self.only_places = only;
+        if only {
+            self.items = Items::LeftOut;
+        }
         self
     }
 
@@ -754,6 +765,10 @@ impl<'s> Decoder<'s> {
         let start_key = r.key_position().unwrap_or(u32::MAX);
         let deep = self.deep;
         self.depth += 1;
+        let items = self.items;
+        if items == Items::LeftOut {
+            self.items = Items::ForDecoder;
+        }
         let mut reader = ObjectReader {
             r: end.map_or_else(|| r.clone(), |end| r.until(end)),
             d: self,
@@ -775,6 +790,7 @@ impl<'s> Decoder<'s> {
         }
         let (at, first) = (reader.r.position(), reader.first);
         self.depth -= 1;
+        self.items = items;
         let mut v = match out {
             Ok(v) => v,
             Err(e) if e.kind() == ErrorKind::Unsupported && at == start => {
@@ -1329,7 +1345,7 @@ impl<'s> Decoder<'s> {
                         r.seek(end)?;
                         self.forget_since(r, start)?;
                         // A tree decodes its baskets and its index itself.
-                        if self.only_places && class == "TBasket" {
+                        if self.items != Items::Kept && class == "TBasket" {
                             self.unplaced.set(true);
                         }
                         if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
@@ -2540,7 +2556,7 @@ impl<'s> Decoder<'s> {
         for _ in 0..n {
             self.spend(r, 2 * size_of::<Value>())?;
             let item = self.object_any(r)?;
-            if !self.only_places {
+            if self.items != Items::LeftOut {
                 items.push(item);
             }
             if !is_array && let Some(option) = read_link_option(r, h.version)? {
@@ -4907,8 +4923,8 @@ mod tests {
         assert_eq!(read(&smart, "JM::SmartRef"), Some(vec![(10, 3)]));
         assert_eq!(read(&[0, 1], "Mine"), None);
         // Of a list read without its items, those in them are; not those of
-        // a basket, which is not decoded.
-        let list = |class: &[u8], item: &[u8]| {
+        // a basket, which is not decoded: it is among the items, if kept.
+        let list = |only: bool, class: &[u8], item: &[u8]| {
             let mut bytes = vec![0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
             let len = u8::try_from(4 + class.len() + 1 + item.len()).expect("short");
             bytes.extend_from_slice(&[0x40, 0, 0, len, 0xff, 0xff, 0xff, 0xff]);
@@ -4918,14 +4934,17 @@ mod tests {
             bytes.push(0);
             let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Reposition)
                 .watching("fBasketSeek")
-                .only_places(true);
+                .only_places(only);
             let read = d.key(&mut RBuffer::new(&bytes, 0), "TList").expect("list");
-            let items = read.as_object().and_then(|o| o.get("fObjects").cloned());
-            assert_eq!(items, Some(Value::List(Vec::new())));
+            let items = read.as_object().and_then(|o| o.get("fObjects"));
+            let kept = matches!(items, Some(Value::List(items)) if items.len() == 1);
+            assert_eq!(kept, !only);
             d.into_watched().1
         };
-        assert_eq!(list(b"TRef", &referenced), Some(vec![(40, 2), (42, 7)]));
-        assert_eq!(list(b"TBasket", &referenced), None);
+        let places = Some(vec![(40, 2), (42, 7)]);
+        assert_eq!(list(true, b"TRef", &referenced), places);
+        assert_eq!(list(true, b"TBasket", &referenced), None);
+        assert_eq!(list(false, b"TBasket", &referenced), Some(Vec::new()));
         assert_eq!(
             read(&[0, 1, 0, 0, 0, 5, 0, 0, 0, 0], "TObject"),
             Some(Vec::new())

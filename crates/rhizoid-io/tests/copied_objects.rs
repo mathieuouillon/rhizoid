@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Scalars;
+use rhizoid_io::streamer::Decoders;
 use rhizoid_io::{
     CompactOptions, DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated,
     UpdateOptions, Value, WriteOptions,
@@ -83,8 +84,14 @@ fn seeks(value: &Value, out: &mut Vec<u64>) {
 /// What the baskets that the object under `key` names hold, as stored: of
 /// each, what follows its key, which must be a basket's, there.
 fn baskets(path: &Path, key: &str) -> Vec<Vec<u8>> {
+    baskets_as(path, key, ReadOptions::new())
+}
+
+/// The same, of an object read with `options`.
+fn baskets_as(path: &Path, key: &str, options: ReadOptions) -> Vec<Vec<u8>> {
     let bytes = std::fs::read(path).expect("read");
-    let object = open(path).get_dyn(key).expect(key);
+    let file = File::open(path, options).expect("open");
+    let object = file.get_dyn(key).expect(key);
     let mut places = Vec::new();
     seeks(&Value::Object(Box::new(object)), &mut places);
     places.retain(|&at| at != 0);
@@ -403,14 +410,21 @@ fn references_of_copied_objects_name_their_objects() {
 }
 
 /// The names of the objects that the references of the tree `t` name, as
-/// ROOT follows them (a tree of `root_branch_ref.C`), the last entry first.
-fn followed(path: &Path) -> Option<Vec<String>> {
-    let body = "auto t = f.Get<TTree>(\"t\"); TRef *r = nullptr; \
+/// ROOT follows them (a tree of `root_branch_ref.C`), the last entry first:
+/// each entry is read by `of`, the branch alone or the tree.
+fn followed_in(path: &Path, of: &str) -> Option<Vec<String>> {
+    let body = format!(
+        "auto t = f.Get<TTree>(\"t\"); TRef *r = nullptr; \
          t->SetBranchAddress(\"to_named\", &r); \
-         for (int e = t->GetEntries() - 1; e >= 0; --e) { \
-         t->GetBranch(\"to_named\")->GetEntry(e); \
-         auto o = r->GetObject(); printf(\"\\nSAYS %s\\n\", o ? o->GetName() : \"none\"); }";
-    root_says(path, body)
+         for (int e = t->GetEntries() - 1; e >= 0; --e) {{ {of}->GetEntry(e); \
+         auto o = r->GetObject(); printf(\"\\nSAYS %s\\n\", o ? o->GetName() : \"none\"); }}"
+    );
+    root_says(path, &body)
+}
+
+/// The same, by the tree's table of references.
+fn followed(path: &Path) -> Option<Vec<String>> {
+    followed_in(path, "t->GetBranch(\"to_named\")")
 }
 
 /// ROOT takes the numbers of processes in a tree's baskets as they are: a
@@ -660,4 +674,149 @@ fn undecoded_objects_of_two_processes_are_asked_about() {
         let cycles = open(&to).keys().filter(|k| k.name() == "config").count();
         assert_eq!(cycles, 1);
     }
+}
+
+/// So may one in a tree's user info: the tree is merged where the processes
+/// of its file keep their numbers, and refused where they have others.
+#[test]
+fn trees_with_undecoded_objects_are_refused_among_others() {
+    let dir = Dir::new("undecoded-among");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["hidden"]).expect("copy");
+    assert_eq!(processes(&one), 1);
+    let trees = data("root_branch_ref.root");
+    rhizoid_io::merge([&one, &trees], &to, MergeOptions::new()).expect("its numbers");
+    assert_eq!(processes(&to), 2);
+    let e = rhizoid_io::merge([&trees, &one], &to, MergeOptions::new()).expect_err("refused");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let why = "a TTree that is not all decoded, of a file whose processes";
+    assert!(e.to_string().contains(why), "{e}");
+    assert!(e.to_string().contains("in key `hidden`"), "{e}");
+}
+
+/// A decoder sees the items of the lists it reads when a file is merged
+/// too: the references in what it reads, all of it, name their objects.
+#[test]
+fn decoders_that_read_lists_see_their_items() {
+    let dir = Dir::new("decoders");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["keeper"]).expect("copy");
+    // After the list, a number for each item.
+    let decoders = Decoders::new().register("CoKeeper", |r| {
+        let header = r.read_header()?;
+        let list = r.read_object("TList")?;
+        let Some(Value::List(items)) = list.get("fObjects") else {
+            unreachable!("a list");
+        };
+        assert_eq!(items.len(), 2);
+        for at in 0..2 {
+            assert_eq!(r.read_i32()?, at);
+        }
+        r.finish(header)?;
+        Ok(Value::Object(Box::new(
+            DynObject::new("CoKeeper").with("fList", Value::Object(Box::new(list))),
+        )))
+    });
+    let read = ReadOptions::new().decoders(decoders);
+    let options = MergeOptions::new().read(read.clone());
+    rhizoid_io::merge([&data(FILES[0]), &one], &to, options).expect("merge");
+    let file = File::open(&to, read).expect("open");
+    let keeper = file.get_dyn("keeper").expect("keeper");
+    let list = keeper.get("fList").and_then(Value::as_object);
+    let Some(Value::List(items)) = list.and_then(|l| l.get("fObjects")) else {
+        unreachable!("a list");
+    };
+    for item in items {
+        let number = item.as_object().and_then(|o| o.get("fPID"));
+        assert_eq!(number.and_then(Value::as_i64), Some(1));
+    }
+}
+
+/// An object that is not decoded and holds a tree, whose classes the one
+/// before it names, or that names those of the one after, is refused: the
+/// baskets would stay behind. With a decoder, they are copied.
+#[test]
+fn undecoded_objects_that_hold_a_tree_are_refused() {
+    let dir = Dir::new("holding");
+    let to = dir.path("out.root");
+    let decoders = Decoders::new().register("CoHolder", |r| {
+        let header = r.read_header()?;
+        let tree = r.read_pointer()?;
+        r.finish(header)?;
+        Ok(Value::Object(Box::new(
+            DynObject::new("CoHolder").with("fTree", tree),
+        )))
+    });
+    for key in ["holding", "held"] {
+        let list = open(&data(NAMING)).get_dyn(key).expect(key);
+        let Some(Value::List(items)) = list.get("fObjects") else {
+            unreachable!("a list");
+        };
+        let undecoded = items.iter().filter(|i| matches!(i, Value::Opaque { .. }));
+        assert_eq!((items.len(), undecoded.count()), (2, 1), "{key}");
+        let e = copied(&to, &[], &[key]).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let why = "an object of class CoHolder that is not decoded may hold a tree: give a \
+                   decoder of its class (`ReadOptions::decoders`)";
+        assert!(e.to_string().contains(why), "{e}");
+
+        let read = ReadOptions::new().decoders(decoders.clone());
+        let from = File::open(data(NAMING), read.clone()).expect("open");
+        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        f.copy_from(&from, key).expect("copy");
+        f.finish().expect("finish");
+        let there = baskets_as(&data(NAMING), key, read.clone());
+        assert_eq!(baskets_as(&to, key, read), there, "{key}");
+        // Those of one tree, and of the other.
+        let (one, other) = there.split_at(there.len() / 2);
+        assert!(!one.is_empty() && one == other, "{key}");
+    }
+}
+
+/// References in baskets that are in another file name processes of that
+/// file: the tree is refused, unless its own file has the same.
+#[test]
+fn trees_with_references_in_another_file_are_refused() {
+    let dir = Dir::new("away");
+    let names = ["root_branch_ref_away.root", "root_branch_ref_away_e.root"];
+    let [from, beside] = names.map(|n| dir.path(n));
+    for (name, path) in names.iter().zip([&from, &beside]) {
+        std::fs::copy(data(name), path).expect("copy");
+    }
+    let to = dir.path("out.root");
+    let want: Vec<String> = (0..3).rev().map(|e| format!("named 5:{e}")).collect();
+    let follows = |path: &Path| {
+        let found = followed_in(path, "t");
+        assert!(found.is_none_or(|found| found == want));
+    };
+    follows(&from);
+    let copy = |first: &str| {
+        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        f.copy_from(&open(&data(FILES[0])), first).expect("copy");
+        f.copy_from(&open(&from), "t")?;
+        f.finish()
+    };
+    for refused in [
+        rhizoid_io::compact(&from, &to, CompactOptions::new()).map(drop),
+        rhizoid_io::merge([&from], &to, MergeOptions::new()).map(drop),
+        copy("obj1"),
+    ] {
+        let e = refused.expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let why = "a tree with references whose branch `named` keeps baskets in \
+                   `root_branch_ref_away_e.root`";
+        assert!(e.to_string().contains(why), "{e}");
+    }
+
+    let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+    f.copy_from(&open(&beside), "ProcessID0").expect("copy");
+    f.finish().expect("finish");
+    copy("plain1").expect("no process there");
+    follows(&to);
+    copy("obj1").expect_err("another there");
+    rhizoid_io::merge([&from], &to, MergeOptions::new()).expect("merge");
+    follows(&to);
+    rhizoid_io::compact(&from, &to, CompactOptions::new()).expect("compact");
+    std::fs::remove_file(&beside).expect("alone");
+    follows(&to);
 }

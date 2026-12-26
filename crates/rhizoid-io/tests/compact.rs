@@ -350,6 +350,12 @@ fn files_of_other_writers_compact(part: usize) {
                 assert!(e.to_string().contains("in key `elsewhere`"), "{e}");
                 continue;
             }
+            // Its references name processes of another file.
+            Err(e) if name == "root_branch_ref_away.root" => {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+                assert!(e.to_string().contains("a tree with references"), "{e}");
+                continue;
+            }
             Err(e) => {
                 assert_eq!(e.to_string(), "", "{name} does not compact");
                 continue;
@@ -633,10 +639,10 @@ fn branches_in_one_other_file_are_copied() {
 }
 
 /// The processes (`TProcessID`) of a file that holds baskets only matter to
-/// a tree with a table of references, which is refused then; what else that
-/// file has does not.
+/// a tree with references, which is refused then, as one with a table of
+/// them is; what else that file has does not.
 #[test]
-fn processes_beside_a_tree_matter_to_its_table_only() {
+fn processes_beside_a_tree_matter_to_its_references_only() {
     let dir = Dir::new("processes");
     let to = dir.0.join("out.root");
     let refs = File::open(data("root_branch_ref.root"), ReadOptions::new()).expect("open");

@@ -14,6 +14,10 @@
 //   its baskets are in the file `<path>`, this one.
 // - `hidden`: a tree with a `CoHidden` in its user info, whose streamer the
 //   file does not describe; `config`: a `CoHidden` under a key.
+// - `holding`: a list (one key) of a tree and a `CoHolder`, not described
+//   either, that holds another; `held`: the same, the `CoHolder` first.
+// - `keeper`: a `CoKeeper`, not described either: a list of a TNamed `kept`
+//   and a TRef to it, then a number for each of the two.
 //
 // Run where it is to be, as the file holds its own name:
 //
@@ -43,6 +47,7 @@ class CoValues {
 public:
    Int_t fN = 0;
    std::vector<float> fV;
+   std::vector<Double32_t> fD;
    std::string fS;
    TString fName;
    virtual ~CoValues() {}
@@ -69,10 +74,57 @@ void CoHidden::Streamer(TBuffer &b)
    }
 }
 
+class CoHolder : public TObject {
+public:
+   TTree *fTree = nullptr;
+   ClassDef(CoHolder, 1)
+};
+
+void CoHolder::Streamer(TBuffer &b)
+{
+   if (b.IsReading()) {
+      UInt_t start, count;
+      b.ReadVersion(&start, &count);
+      b >> fTree;
+      b.CheckByteCount(start, count, CoHolder::IsA());
+   } else {
+      UInt_t count = b.WriteVersion(CoHolder::IsA(), kTRUE);
+      b << fTree;
+      b.SetByteCount(count, kTRUE);
+   }
+}
+
+class CoKeeper : public TObject {
+public:
+   TList fList;
+   ClassDef(CoKeeper, 1)
+};
+
+void CoKeeper::Streamer(TBuffer &b)
+{
+   Int_t n = 0;
+   if (b.IsReading()) {
+      UInt_t start, count;
+      b.ReadVersion(&start, &count);
+      fList.Streamer(b);
+      for (Int_t i = 0; i < fList.GetSize(); ++i)
+         b >> n;
+      b.CheckByteCount(start, count, CoKeeper::IsA());
+   } else {
+      UInt_t count = b.WriteVersion(CoKeeper::IsA(), kTRUE);
+      fList.Streamer(b);
+      for (; n < fList.GetSize(); ++n)
+         b << n;
+      b.SetByteCount(count, kTRUE);
+   }
+}
+
 #ifdef __ROOTCLING__
 #pragma link C++ class CoHit + ;
 #pragma link C++ class CoValues + ;
 #pragma link C++ class CoHidden - ;
+#pragma link C++ class CoHolder - ;
+#pragma link C++ class CoKeeper - ;
 #endif
 
 static TTree *filled(const char *name)
@@ -110,6 +162,7 @@ void root_copied_objects(const char *path)
    for (int e = 0; e < 3; ++e) {
       v->fN = e;
       v->fV.assign(e, 0.5f);
+      v->fD.assign(e, 0.25);
       v->fS = v->fName = Form("s%d", e);
       values.Fill();
    }
@@ -156,8 +209,29 @@ void root_copied_objects(const char *path)
    hidden->Write();
    config->Write("config");
 
+   auto beside = filled("beside");
+   CoHolder holder;
+   holder.fTree = filled("within");
+   TList holding, held;
+   holding.Add(beside);
+   holding.Add(&holder);
+   holding.Write("holding", TObject::kSingleKey);
+   held.Add(&holder);
+   held.Add(beside);
+   held.Write("held", TObject::kSingleKey);
+
+   CoKeeper keeper;
+   TNamed kept("kept", "");
+   TRef to_kept(&kept);
+   keeper.fList.Add(&kept);
+   keeper.fList.Add(&to_kept);
+   keeper.Write("keeper");
+   keeper.fList.Clear("nodelete");
+
    referring.Clear("nodelete");
    elsewhere.Clear("nodelete");
+   holding.Clear("nodelete");
+   held.Clear("nodelete");
    outer->GetUserInfo()->Clear("nodelete");
    gSystem->Unlink("beside.root");
 }
