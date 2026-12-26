@@ -235,6 +235,7 @@ both. What becomes of it, and of the file at the path:
 | `finish` | the new file, whole | renamed over the old one, whose permissions it has |
 | `abort`, or a `finish` that fails | what was there, or nothing | removed: nothing of it can be recovered |
 | a `finish` whose error says that the new file is in place (its directory could not be synced) | the new file, whole | renamed over the old one |
+| a `finish` whose error says that the new file is kept (only the rename failed) | what was there, or nothing | left there, whole: move it before the next run with the option, which writes over it |
 | a drop, a panic, or the job killed | what was there, or nothing | left there, not closed: `File::open` recovers it; the next run with the option writes over it |
 
 - A second writer of the same path is refused at once (`Io`, "it is locked"): any

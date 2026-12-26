@@ -74,28 +74,60 @@ impl Column {
     /// start at 0, never go back and end with the items, and fields of as
     /// many entries. Readers give such columns; a caller may not.
     pub(crate) fn is_sound(&self) -> bool {
+        self.fault().is_none()
+    }
+
+    /// What is not as [`Self::is_sound`] wants it, for the caller who made
+    /// the column: the first such part, in a sentence.
+    pub(crate) fn fault(&self) -> Option<&'static str> {
         let offsets = |offsets: &[usize], items: usize| {
-            offsets.first() == Some(&0)
+            let fit = offsets.first() == Some(&0)
                 && offsets.last() == Some(&items)
-                && offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b))
+                && offsets.windows(2).all(|w| matches!(w, [a, b] if a <= b));
+            (!fit).then_some(
+                "the offsets in the column do not fit its values: \
+                 offsets start at 0, never go back, and end with the values",
+            )
+        };
+        let arrays = |len: usize, items: usize| {
+            (len == 0 || !items.is_multiple_of(len)).then_some(
+                "the arrays in the column are not whole: \
+                 their length is not 0, and divides the number of values",
+            )
         };
         match self {
-            Self::Values(_) | Self::Strings(_) | Self::Objects(_) => true,
-            Self::Fixed { len, values } => *len > 0 && values.len().is_multiple_of(*len),
+            Self::Values(_) | Self::Strings(_) | Self::Objects(_) => None,
+            Self::Fixed { len, values } => arrays(*len, values.len()),
             Self::Jagged { offsets: o, values } => offsets(o, values.len()),
-            Self::List { offsets: o, items } => offsets(o, items.len()) && items.is_sound(),
-            Self::Array { len, items } => {
-                *len > 0 && items.len().is_multiple_of(*len) && items.is_sound()
-            }
-            Self::Struct { len, fields, .. } => fields
-                .iter()
-                .all(|(_, field)| field.len() == *len && field.is_sound()),
+            Self::List { offsets: o, items } => offsets(o, items.len()).or_else(|| items.fault()),
+            Self::Array { len, items } => arrays(*len, items.len()).or_else(|| items.fault()),
+            Self::Struct { len, fields, .. } => fields.iter().find_map(|(_, field)| {
+                if field.len() == *len {
+                    field.fault()
+                } else {
+                    Some(
+                        "the fields of a record in the column do not fit it: \
+                         each has as many entries as the record",
+                    )
+                }
+            }),
             Self::Union { tags, alternatives } => {
-                alternatives.iter().zip(1u32..).all(|(column, tag)| {
-                    column.is_sound() && tags.iter().filter(|&&t| t == tag).count() == column.len()
-                }) && tags
+                let picked = |tag: u32| tags.iter().filter(|&&t| t == tag).count();
+                let fit = alternatives
                     .iter()
-                    .all(|&t| usize::try_from(t).is_ok_and(|t| t <= alternatives.len()))
+                    .zip(1u32..)
+                    .all(|(column, tag)| picked(tag) == column.len())
+                    && tags
+                        .iter()
+                        .all(|&t| usize::try_from(t).is_ok_and(|t| t <= alternatives.len()));
+                if fit {
+                    alternatives.iter().find_map(Self::fault)
+                } else {
+                    Some(
+                        "the tags in the column do not fit its alternatives: 0 is no value, \
+                         1 the first alternative, and each holds a value for each of its tags",
+                    )
+                }
             }
         }
     }

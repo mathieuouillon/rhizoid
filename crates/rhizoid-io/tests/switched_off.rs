@@ -6,7 +6,7 @@
 //! (i, j + 0.5, i j)) whose `v.fZ` is off; `both`, a split `Both` (bases
 //! `Left` and `Right`, member `fB`) whose base `Left` is off.
 
-use rhizoid_io::columnar::{Column, Jagged};
+use rhizoid_io::columnar::Column;
 
 use rhizoid_io::{Chain, DynObject, ErrorKind, File, ReadOptions, Value};
 
@@ -128,7 +128,7 @@ fn branches_of_no_entries_read_only_empty() {
     assert!(tree.read("v.fZ", 5..).expect("empty").is_empty());
     assert!(tree.read("v.fZ", 6..).is_err());
     // Read with others, the check at the read itself.
-    let read = tree.read_columns::<(Jagged<f64>,)>(["v.fZ"], 0..2);
+    let read = tree.read_columns::<(Vec<f64>,)>(["v.fZ"], 0..2);
     refused(read.map(|_| ()).expect_err("refused"));
     // Rows, at the first one read.
     let mut rows = tree.rows_of::<(Vec<f64>,)>(["v.fZ"]).expect("rows");

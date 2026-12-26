@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
-use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::{DynObject, ErrorKind, File, RNTuple, ReadOptions, Value};
 
@@ -221,7 +221,7 @@ fn collections_nest() {
             assert_eq!(o.get("_1"), Some(&Value::I32(i32::from(i + j))));
         }
     }
-    let opt = nt.column::<Jagged<f32>>("opt").expect("opt").read(..);
+    let opt = nt.column::<Vec<f32>>("opt").expect("opt").read(..);
     let opt: Vec<Vec<f32>> = opt.expect("opt").iter().map(<[f32]>::to_vec).collect();
     assert_eq!(
         opt,
@@ -260,7 +260,7 @@ fn projected_fields_read_across_clusters() {
         .read(..)
         .expect("size64");
     assert_eq!(size64, [0, 1, 2, 3, 0, 1]);
-    let xs = nt.column::<Jagged<f32>>("xs").expect("xs").read(..);
+    let xs = nt.column::<Vec<f32>>("xs").expect("xs").read(..);
     let xs: Vec<Vec<f32>> = xs.expect("xs").iter().map(<[f32]>::to_vec).collect();
     assert_eq!(
         xs,
@@ -449,7 +449,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
     );
 
     let x = nt
-        .column::<Jagged<f32>>("vp._0.x")
+        .column::<Vec<f32>>("vp._0.x")
         .expect("x")
         .read(..)
         .expect("read");
@@ -459,7 +459,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
         .collect();
     assert_eq!(got, member("x"));
     let n = nt
-        .column::<Jagged<i32>>("vp._0.n")
+        .column::<Vec<i32>>("vp._0.n")
         .expect("n")
         .read(..)
         .expect("read");
@@ -471,7 +471,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
 
     // Over part of the entries, across the two clusters, and in a reader.
     let part = nt
-        .column::<Jagged<f32>>("vp._0.x")
+        .column::<Vec<f32>>("vp._0.x")
         .expect("x")
         .read(2..5)
         .expect("read");
@@ -488,7 +488,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
     {
         seen += batch
             .expect("batch")
-            .get::<Jagged<i32>>("vp._0.n")
+            .get::<Vec<i32>>("vp._0.n")
             .expect("n")
             .len();
     }
@@ -496,7 +496,7 @@ fn members_of_a_collection_read_as_jagged_columns() {
 
     // In a record of a record inside the collection too.
     let deep = nt
-        .column::<Jagged<f32>>("child.points._0.x")
+        .column::<Vec<f32>>("child.points._0.x")
         .expect("deep")
         .read(..)
         .expect("read");

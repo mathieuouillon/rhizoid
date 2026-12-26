@@ -32,7 +32,7 @@ Opening a tree reads its description (branches and where every basket is) and no
 data. A `Tree` is cheap to clone and can be shared between threads.
 
 `field_type()` says what a branch holds, as the type of a [row](typed-rows.md)'s field:
-`Vec<f32>`, which `column` reads as `Jagged<f32>`. A branch this version cannot read
+`Vec<f32>`, for example. A branch this version cannot read
 gives an `Unsupported` error there, and the other branches are unaffected.
 `tree.readable_branches()` lists every one that does read, sub-branches
 included. It leaves out the branches that hold none of the tree's entries
@@ -53,7 +53,6 @@ Name the type, check it once, read what you want:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::{File, ReadOptions};
 
 let file = File::open("events.root", ReadOptions::new())?;
@@ -61,7 +60,7 @@ let tree = file.tree("events")?;
 
 let x: Vec<f32> = tree.column::<f32>("f32")?.read(..)?;           // a number
 let p: Vec<[f32; 3]> = tree.column::<[f32; 3]>("xyz")?.read(..)?;  // a fixed array
-let pt = tree.column::<Jagged<f32>>("jet_pt")?.read(0..100)?;      // a variable array
+let pt = tree.column::<Vec<f32>>("jet_pt")?.read(0..100)?;         // a variable array
 
 assert_eq!((x.len(), p.len(), pt.len()), (1001, 1001, 100));
 
@@ -81,11 +80,14 @@ println!("{total}");
 |---|---|---|
 | `x/F` | `f32` | `Vec<f32>` |
 | `x[3]/F` | `[f32; 3]` | `Vec<[f32; 3]>` |
-| `x[n]/F`, `vector<float>` | `Jagged<f32>` | `JaggedVec<f32>` |
+| `x[n]/F`, `vector<float>` | `Vec<f32>` | `JaggedVec<f32>` |
 | `s/C`, `string`, `TString` | `String` | `Vec<String>` |
 | objects, nested collections | `Value` | `Vec<Value>` |
 | a split object (`event.`) | `Value` | `Vec<Value>`: the object of each entry |
 | the count of a split collection (`tracks`) | `i32`, or `Value` | the counts, or the items of each entry |
+
+The type is what one entry holds. Lists come back as a `JaggedVec`, one slice for each
+entry; lists of arrays (`x[n][3]/F`, listed as `Vec<f32> (×3)`) read flat, as `Vec<f32>`.
 
 Any branch reads as `Value` too, one an entry; but a split object of ROOT 3's style
 (`TTree::BranchOld`), which holds nothing of its own, reads only by its sub-branches. A branch says what to ask for:
@@ -103,7 +105,7 @@ use rhizoid_io::{ErrorKind, File, ReadOptions};
 let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
 let e = tree.column::<f64>("jet_pt").unwrap_err();
 assert_eq!(e.kind(), ErrorKind::TypeMismatch);
-assert!(e.to_string().contains("holds Jagged<f32>"));
+assert!(e.to_string().contains("holds Vec<f32>"));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -115,11 +117,10 @@ assert!(e.to_string().contains("holds Jagged<f32>"));
 
 ```rust
 # let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::{File, ReadOptions};
 
 let tree = File::open(path, ReadOptions::new())?.tree("events")?;
-let (x, pt) = tree.read_columns::<(f32, Jagged<f32>)>(["f32", "jet_pt"], 0..100)?;
+let (x, pt) = tree.read_columns::<(f32, Vec<f32>)>(["f32", "jet_pt"], 0..100)?;
 assert_eq!((x.len(), pt.len()), (100, 100));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
@@ -178,8 +179,7 @@ let runs: Vec<i32> = tree.column::<i32>("event.fRun")?.read(..)?;
 assert_eq!(runs, [100, 101, 102, 103, 104]);
 
 // A std::vector<Hit> is split into one jagged branch per member.
-use rhizoid_io::columnar::Jagged;
-let ids = tree.column::<Jagged<i32>>("hits.fId")?.read(..)?;
+let ids = tree.column::<Vec<i32>>("hits.fId")?.read(..)?;
 assert_eq!(ids.get(2), Some(&[20, 21][..]));
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

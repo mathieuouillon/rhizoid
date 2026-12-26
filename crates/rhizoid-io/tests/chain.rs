@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use rhizoid_io::Chain;
 use rhizoid_io::RNTupleChain;
 use rhizoid_io::columnar::FieldType;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
@@ -108,7 +107,7 @@ fn a_chain_reads_like_one_tree() {
         .expect("read");
     assert_eq!(runs, (0..34).collect::<Vec<_>>());
     let pt = chain
-        .column::<Jagged<f64>>("pt")
+        .column::<Vec<f64>>("pt")
         .expect("pt")
         .read(8..12)
         .expect("read");
@@ -408,7 +407,7 @@ fn rntuples_chain_too() {
     let runs = same.column::<i64>("run").expect("run").read(..);
     assert_eq!(runs.expect("read"), [2, 2]);
     let (run, pt) = same
-        .read_columns::<(i64, Jagged<f32>)>(["run", "pt"], 1..)
+        .read_columns::<(i64, Vec<f32>)>(["run", "pt"], 1..)
         .expect("read");
     assert_eq!((run, pt.values()), (vec![2], &[0.5][..]));
 }

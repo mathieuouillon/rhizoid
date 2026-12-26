@@ -804,7 +804,7 @@ fn compare_file(python: &str, (path, part): (&str, Part), total: &mut Tally) -> 
                 .any(|(f, br, _)| *f == fname && *br == b.name())
                 || (fname == "AliESDs.root"
                     && b.name().ends_with(']')
-                    && b.reads_as().starts_with("Jagged"));
+                    && b.reads_as().starts_with("Vec<"));
             match compare_branch(&tree, b, counts, values, over_read) {
                 Outcome::Match => t.matched += 1,
                 Outcome::Loose => {
