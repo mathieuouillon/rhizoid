@@ -35,6 +35,7 @@ pub(crate) mod write;
 pub use write::{TreeOptions, TreeWriter};
 
 use core::fmt;
+use core::iter::Peekable;
 use core::ops::Range;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,7 +52,7 @@ use crate::core::error::{
     Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result, ResultExt,
 };
 use crate::core::names::instead;
-use crate::file::File;
+use crate::file::{Beside, File, Room};
 use crate::read::{EntrySelection, inside};
 use crate::streamer::{
     self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
@@ -65,6 +66,95 @@ use crate::streamer::{
 pub struct Tree {
     inner: Arc<Inner>,
     file: File,
+    /// Of a reader's handle.
+    kept: Option<Kept>,
+}
+
+/// The baskets a reader keeps, decoded, from one batch of entries to the
+/// next: of each branch, the one the batch ended in, if it holds more.
+#[derive(Clone, Default)]
+struct Kept {
+    /// Those the batch before ended in. The same for the plan of a batch and
+    /// for all its reads: what the one leaves out, the others find.
+    before: Arc<HashMap<Vec<usize>, KeptBasket>>,
+    /// Those this batch ends in; `None` for what none follows.
+    next: Option<Arc<Mutex<KeptBaskets>>>,
+    /// The number of this batch.
+    batch: u64,
+}
+
+/// A basket of each branch, by the branch's place in the tree.
+#[derive(Default)]
+struct KeptBaskets {
+    baskets: HashMap<Vec<usize>, KeptBasket>,
+    /// What they take in memory, with those of the batch before: these are
+    /// held until the batch ends.
+    bytes: u64,
+    /// The number of the batch that began last.
+    batch: u64,
+}
+
+struct KeptBasket {
+    at: BasketRef,
+    basket: Arc<basket::Basket>,
+    /// What it adds to the bytes held.
+    adds: u64,
+}
+
+impl Kept {
+    /// For the batch that begins, and may be the `last`.
+    fn begin(&self, last: bool) -> Self {
+        let begun = self.next.as_ref().map(|next| {
+            let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = core::mem::take(&mut next.baskets);
+            next.bytes = before.values().map(|k| k.basket.held_bytes()).sum();
+            next.batch = next.batch.saturating_add(1);
+            (Arc::new(before), next.batch)
+        });
+        let (before, batch) = begun.unwrap_or_default();
+        Self {
+            before,
+            next: self.next.clone().filter(|_| !last),
+            batch,
+        }
+    }
+
+    /// To read a counter with, over other entries than the batch's, where
+    /// the next one does not begin: what is kept of it is not this.
+    fn aside(&self) -> Self {
+        Self {
+            before: Arc::clone(&self.before),
+            next: None,
+            batch: self.batch,
+        }
+    }
+
+    /// Keeps `basket` for the branch at `branch`, in place of the one it
+    /// had; unless all take more than `most` bytes with it: it is then read
+    /// again when it is needed. Nor does a batch read after a later one
+    /// began: that one does not look for it, and it is not counted.
+    fn keep(&self, branch: &[usize], at: &BasketRef, basket: Arc<basket::Basket>, most: u64) {
+        let Some(next) = &self.next else { return };
+        let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.batch != next.batch {
+            return;
+        }
+        if let Some(old) = next.baskets.remove(branch) {
+            next.bytes = next.bytes.saturating_sub(old.adds);
+        }
+        let before = self.before.get(branch);
+        let adds = match before {
+            Some(before) if Arc::ptr_eq(&before.basket, &basket) => 0,
+            _ => basket.held_bytes(),
+        };
+        let bytes = next.bytes.saturating_add(adds);
+        if bytes <= most {
+            next.bytes = bytes;
+            let at = at.clone();
+            let kept = KeptBasket { at, basket, adds };
+            next.baskets.insert(branch.to_vec(), kept);
+        }
+    }
 }
 
 struct Inner {
@@ -1453,6 +1543,7 @@ impl Tree {
         };
         Ok(Self {
             file,
+            kept: None,
             inner: Arc::new(Inner {
                 name: tree.str("fName")?.to_owned(),
                 title: tree.str("fTitle")?.to_owned(),
@@ -1477,7 +1568,54 @@ impl Tree {
         Self {
             inner: Arc::clone(&self.inner),
             file: self.file.with_source(source),
+            kept: self.kept.clone(),
         }
+    }
+
+    /// The same tree, to read one of several branches with
+    /// (see `File::apart`).
+    pub(crate) fn apart(&self, beside: Option<&Beside>) -> Self {
+        Self {
+            file: self.file.apart(beside),
+            ..self.clone()
+        }
+    }
+
+    /// The same tree, for a reader: what it reads keeps the baskets that
+    /// [`next_batch`](Self::next_batch) begins in.
+    pub(crate) fn keeping(&self) -> Self {
+        Self {
+            kept: Some(Kept {
+                next: Some(Arc::default()),
+                ..Kept::default()
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// The same tree, for a batch that begins: with the baskets kept since
+    /// the one before began. The `last` keeps none.
+    pub(crate) fn next_batch(&self, last: bool) -> Self {
+        Self {
+            kept: self.kept.as_ref().map(|kept| kept.begin(last)),
+            ..self.clone()
+        }
+    }
+
+    /// Basket `b` of `branch`, if the batch before ended in it.
+    fn kept_basket(&self, branch: &Branch, b: &BasketRef) -> Option<Arc<basket::Basket>> {
+        let kept = self.kept.as_ref()?.before.get(&branch.index)?;
+        (kept.at == *b).then(|| Arc::clone(&kept.basket))
+    }
+
+    /// What keeps basket `b` for the next batch, if there is one, and this
+    /// batch ends at entry `end`, inside of it. One in the tree object is
+    /// in memory already.
+    fn keeper(&self, b: &BasketRef, end: u64) -> Option<&Kept> {
+        let more = b.entries.end > end && matches!(b.loc, Loc::Disk { .. });
+        self.kept
+            .as_ref()
+            .filter(|kept| more && kept.next.is_some())
     }
 
     /// The tree's aliases (`TTree::SetAlias`): names, and the formulas they
@@ -1531,20 +1669,21 @@ impl Tree {
 
     /// The byte ranges reading `branch` over `runs` fetches: the baskets
     /// that some run touches, its own and those of the branches its reading
-    /// reads. With `whole`, it is read as the objects its sub-branches make.
-    /// None, when that is refused.
+    /// reads, but those kept from the batch before. With `whole`, it is read
+    /// as the objects its sub-branches make. None, when that is refused.
     pub(crate) fn plan(
         &self,
         branch: &Branch,
         whole: bool,
         runs: &[Range<u64>],
     ) -> Vec<Range<FileOffset>> {
-        let disk = |k: &BasketRef| match k.loc {
-            Loc::Disk { seek, bytes } => Some(seek..seek.checked_add(u64::from(bytes))?),
-            Loc::Embedded(_) => None,
-        };
         let mut out = Vec::new();
         for need in self.reads(branch, whole, runs) {
+            let disk = |k: &BasketRef| match k.loc {
+                _ if self.kept_basket(need.branch, k).is_some() => None,
+                Loc::Disk { seek, bytes } => Some(seek..seek.checked_add(u64::from(bytes))?),
+                Loc::Embedded(_) => None,
+            };
             // Those in another file are read from it, when they are.
             if need.branch.file_name.is_some() {
                 continue;
@@ -1609,9 +1748,18 @@ impl Tree {
                 // Whether the baskets have offsets, only they say.
                 Codec::Plain { .. } => {
                     if let Ok(Some(counter)) = self.offsets_counter(branch) {
-                        let at = core::ptr::from_ref(counter);
-                        let more = &mut out.entry(at).or_insert_with(|| need(counter)).more;
-                        more.extend(branch.touched(runs).map(|k| k.entries.clone()));
+                        // One that was kept has them.
+                        let new = |k: &&BasketRef| self.kept_basket(branch, k).is_none();
+                        let new: Vec<_> = branch
+                            .touched(runs)
+                            .filter(new)
+                            .map(|k| k.entries.clone())
+                            .collect();
+                        if !new.is_empty() {
+                            let at = core::ptr::from_ref(counter);
+                            let need = out.entry(at).or_insert_with(|| need(counter));
+                            need.more.extend(new);
+                        }
                     }
                 }
                 Codec::LeafList(fields) => {
@@ -1988,7 +2136,7 @@ impl Tree {
                 }
             }
             let baskets: Vec<&BasketRef> = branch.touched(runs).collect();
-            let mut records = self.fetch(&self.file_of(branch)?, &baskets)?;
+            let baskets = self.fetch(&self.file_of(branch)?, branch, &baskets)?;
             let mut cx = DecodeCx {
                 set: if matches!(
                     branch.codec,
@@ -2012,25 +2160,35 @@ impl Tree {
             if let Some(lists) = lists {
                 out.kind = Kind::Lists(lists);
             }
-            let fetched: usize = records.as_slice().iter().map(bytes::Bytes::len).sum();
+            let bytes = baskets.iter().map(|(_, stored)| match stored {
+                Stored::Kept(basket) => basket.uncompressed,
+                Stored::Record(record) => {
+                    let len = record.as_ref().map_or(0, bytes::Bytes::len);
+                    len.saturating_mul(MAX_EXPANSION)
+                }
+            });
             out.expected = Some(Expected {
                 entries: wanted,
-                bytes: fetched.saturating_mul(MAX_EXPANSION),
+                bytes: bytes.fold(0, usize::saturating_add),
             });
             // Decompressed a window at a time, in parallel with the
             // `rayon` feature; their values taken in order, so that of
             // damaged baskets the first is found.
-            let mut rest = baskets.as_slice();
-            while !rest.is_empty() {
-                for (b, decoded) in self.decode_window(&mut rest, &mut records)? {
-                    let (mut basket, at) = decoded?;
-                    if basket.offsets.is_none() {
-                        self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
-                    }
+            let end = runs.last().map_or(0, |r| r.end);
+            let mut rest = baskets.into_iter().peekable();
+            while rest.peek().is_some() {
+                let (window, _room) = self.decode_window(&mut rest)?;
+                for (b, decoded) in window {
+                    let keeper = self.keeper(b, end);
+                    let kept = keeper.is_some();
+                    let basket = self.whole_basket(branch, &interp, b, decoded?, kept)?;
                     let pushed = out.push(&basket, &b.entries, runs);
-                    match at {
-                        Some(seek) => pushed.context(Context::Offset(seek))?,
-                        None => pushed?,
+                    match b.loc {
+                        Loc::Disk { seek, .. } => pushed.context(Context::Offset(seek))?,
+                        Loc::Embedded(_) => pushed?,
+                    }
+                    if let Some(keeper) = keeper {
+                        keeper.keep(&branch.index, b, basket, self.file.max_object_bytes());
                     }
                 }
             }
@@ -2249,8 +2407,24 @@ fn is_number(i: &Interpretation) -> bool {
     )
 }
 
-/// A basket decoded, with its position when it has one.
-type DecodedBasket = (basket::Basket, Option<FileOffset>);
+/// What a basket is decoded from.
+enum Stored {
+    /// Nothing: the batch before did.
+    Kept(Arc<basket::Basket>),
+    /// Its record; `None` for one in the tree object, or that the source did
+    /// not give.
+    Record(Option<bytes::Bytes>),
+}
+
+/// A basket decoded.
+enum DecodedBasket {
+    /// As it is stored: entries without offsets have none yet. And whether
+    /// its bytes are a part of what the source gave, not its own.
+    New(basket::Basket, bool),
+    Kept(Arc<basket::Basket>),
+}
+
+type DecodedJob<'b> = (&'b BasketRef, Result<DecodedBasket>);
 
 impl Tree {
     /// The file a branch's baskets are in: the tree's, or another.
@@ -2306,24 +2480,31 @@ impl Tree {
         Ok(file)
     }
 
-    /// Fetches the records of the baskets on disk, in one vector read. They
-    /// are decoded a window at a time ([`decode_window`](Self::decode_window)),
-    /// so that no more decompressed bytes are alive at once than the
-    /// largest basket allowed.
-    fn fetch(
+    /// Fetches the records of the baskets of `branch` that are on disk, and
+    /// were not kept, in one vector read. They are decoded a window at a time
+    /// ([`decode_window`](Self::decode_window)), so that no more decompressed
+    /// bytes are alive at once than the largest basket allowed, those of the
+    /// columns read at the same time included.
+    fn fetch<'b>(
         &self,
         file: &File,
-        baskets: &[&BasketRef],
-    ) -> Result<std::vec::IntoIter<bytes::Bytes>> {
+        branch: &Branch,
+        baskets: &[&'b BasketRef],
+    ) -> Result<Vec<(&'b BasketRef, Stored)>> {
+        let kept: Vec<_> = baskets
+            .iter()
+            .map(|b| self.kept_basket(branch, b))
+            .collect();
         let ranges: Vec<Range<FileOffset>> = baskets
             .iter()
-            .filter_map(|b| match b.loc {
-                Loc::Disk { seek, bytes } => Some(
+            .zip(&kept)
+            .filter_map(|(b, kept)| match b.loc {
+                Loc::Disk { seek, bytes } if kept.is_none() => Some(
                     seek.checked_add(u64::from(bytes))
                         .map(|e| seek..e)
                         .ok_or_else(|| Error::malformed("basket position overflows")),
                 ),
-                Loc::Embedded(_) => None,
+                _ => None,
             })
             .collect::<Result<_>>()?;
         let records = if ranges.is_empty() {
@@ -2334,78 +2515,76 @@ impl Tree {
             }
             file.source().read_ranges(&ranges)?
         };
-        Ok(records.into_iter())
+        let mut records = records.into_iter();
+        let stored = |(b, kept): (&&'b BasketRef, Option<_>)| {
+            let stored = match (kept, &b.loc) {
+                (Some(kept), _) => Stored::Kept(kept),
+                (None, Loc::Disk { .. }) => Stored::Record(records.next()),
+                (None, Loc::Embedded(_)) => Stored::Record(None),
+            };
+            (*b, stored)
+        };
+        Ok(baskets.iter().zip(kept).map(stored).collect())
     }
 
-    /// Decodes the next baskets of `rest`, from the next of `records` for
-    /// those on disk: as many as [`par_window`](crate::par_window) says, of
-    /// no more than the largest object together (but always one), so that
-    /// no more is held decompressed than one basket could be. In parallel
-    /// with the `rayon` feature, if any is compressed (those stored as
-    /// they are only take a copy, not worth waking threads for).
+    /// Decodes the next baskets of `rest`: as many as
+    /// [`par_window`](File::par_window) says, of no more than the largest
+    /// object together (but always one), so that no more is held
+    /// decompressed than one basket could be. In parallel with the `rayon`
+    /// feature, if any is compressed (those stored as they are only take a
+    /// copy, not worth waking threads for). With the room they take beside
+    /// the columns read at the same time, to be held while they are.
     fn decode_window<'b>(
         &self,
-        rest: &mut &[&'b BasketRef],
-        records: &mut std::vec::IntoIter<bytes::Bytes>,
-    ) -> Result<Vec<(&'b BasketRef, Result<DecodedBasket>)>> {
-        let (most, limit) = (crate::par_window(), self.file.max_object_bytes());
-        // What a basket holds decompressed, by its record's key.
-        let size = |b: &BasketRef, records: &std::vec::IntoIter<bytes::Bytes>| match b.loc {
-            Loc::Disk { .. } => records
-                .as_slice()
-                .first()
-                .map_or(0, |r| basket::declared_len(r)),
-            Loc::Embedded(_) => 0,
-        };
-        // The first always: every window takes one, and the reading ends.
-        let Some((&first, more)) = rest.split_first() else {
-            return Ok(Vec::new());
-        };
-        let mut held = size(first, records);
-        let mut jobs = vec![(first, Self::record_of(first, records)?)];
-        *rest = more;
-        while let Some((&b, more)) = rest.split_first() {
-            let size = size(b, records);
-            if jobs.len() >= most || held.saturating_add(size) > limit {
-                break;
-            }
-            held = held.saturating_add(size);
-            jobs.push((b, Self::record_of(b, records)?));
-            *rest = more;
+        rest: &mut Peekable<impl Iterator<Item = (&'b BasketRef, Stored)>>,
+    ) -> Result<(Vec<DecodedJob<'b>>, Option<Room>)> {
+        let (most, limit) = (self.file.par_window(), self.file.max_object_bytes());
+        let mut held = 0_u64;
+        let mut jobs = Vec::new();
+        while jobs.len() < most {
+            // The first always: every window takes one, and the reading ends.
+            let next = rest.next_if(|(_, stored)| {
+                // What it holds decompressed, by its record's key.
+                held = held.saturating_add(match stored {
+                    Stored::Record(Some(record)) => basket::declared_len(record),
+                    _ => 0,
+                });
+                jobs.is_empty() || held <= limit
+            });
+            let Some(next) = next else { break };
+            jobs.push(next);
         }
-        let decode = |(b, record): &(&BasketRef, Option<bytes::Bytes>)| {
-            self.decode_record(b, record.as_ref())
+        let room = self.file.room(held)?;
+        let compressed = |stored: &Stored| {
+            let Stored::Record(Some(record)) = stored else {
+                return false;
+            };
+            basket::is_compressed(record)
         };
-        let decoded = if jobs
-            .iter()
-            .any(|(_, r)| r.as_deref().is_some_and(basket::is_compressed))
-        {
-            crate::par_map(&jobs, decode)
+        let decode = |(b, stored): &(&BasketRef, Stored)| match stored {
+            Stored::Kept(basket) => Ok(DecodedBasket::Kept(Arc::clone(basket))),
+            Stored::Record(record) => {
+                let basket = self.decode_record(b, record.as_ref())?;
+                Ok(DecodedBasket::New(basket, !compressed(stored)))
+            }
+        };
+        let decoded = if jobs.iter().any(|(_, stored)| compressed(stored)) {
+            self.file.par_map(&jobs, decode)
         } else {
             jobs.iter().map(decode).collect()
         };
-        Ok(jobs.into_iter().map(|(b, _)| b).zip(decoded).collect())
+        let window = jobs.into_iter().map(|(b, _)| b).zip(decoded).collect();
+        Ok((window, room))
     }
 
-    /// The next of `records`, for a basket on disk.
-    fn record_of(
+    /// Decodes basket `b`, from `record` when it is on disk.
+    fn decode_record(
+        &self,
         b: &BasketRef,
-        records: &mut impl Iterator<Item = bytes::Bytes>,
-    ) -> Result<Option<bytes::Bytes>> {
-        match b.loc {
-            Loc::Disk { .. } => records
-                .next()
-                .map(Some)
-                .ok_or_else(|| Error::malformed("the source returned too few ranges")),
-            Loc::Embedded(_) => Ok(None),
-        }
-    }
-
-    /// Decodes basket `b`, from `record` when it is on disk; with its
-    /// position, when it has one.
-    fn decode_record(&self, b: &BasketRef, record: Option<&bytes::Bytes>) -> Result<DecodedBasket> {
+        record: Option<&bytes::Bytes>,
+    ) -> Result<basket::Basket> {
         let stats = &self.inner.stats;
-        let (basket, at) = match (&b.loc, record) {
+        let basket = match (&b.loc, record) {
             (Loc::Disk { seek, .. }, Some(record)) => {
                 stats.baskets.fetch_add(1, Ordering::Relaxed);
                 stats.bytes_read.fetch_add(
@@ -2418,9 +2597,9 @@ impl Tree {
                     u64::try_from(basket.uncompressed).unwrap_or(u64::MAX),
                     Ordering::Relaxed,
                 );
-                (basket, Some(*seek))
+                basket
             }
-            (Loc::Embedded(basket), _) => (basket::Basket::clone(basket), None),
+            (Loc::Embedded(basket), _) => basket::Basket::clone(basket),
             (Loc::Disk { .. }, None) => {
                 return Err(Error::malformed("the source returned too few ranges"));
             }
@@ -2432,7 +2611,31 @@ impl Tree {
                 basket.entries
             )));
         }
-        Ok((basket, at))
+        Ok(basket)
+    }
+
+    /// Basket `b` of `branch`, with the offsets of its entries; and with
+    /// bytes of its own, if it is to be `kept`.
+    fn whole_basket(
+        &self,
+        branch: &Branch,
+        interp: &Interpretation,
+        b: &BasketRef,
+        decoded: DecodedBasket,
+        kept: bool,
+    ) -> Result<Arc<basket::Basket>> {
+        let (mut basket, part) = match decoded {
+            DecodedBasket::Kept(basket) => return Ok(basket),
+            DecodedBasket::New(basket, part) => (basket, part),
+        };
+        if part && kept {
+            // Not all that came with them.
+            basket.data = bytes::Bytes::copy_from_slice(&basket.data);
+        }
+        if basket.offsets.is_none() {
+            self.offsets_from_counter(branch, interp, &b.entries, &mut basket)?;
+        }
+        Ok(Arc::new(basket))
     }
 
     /// Some writers store jagged leaves without entry offsets; the counter
@@ -2454,7 +2657,11 @@ impl Tree {
             return Ok(());
         };
         let count = counter.unique_name();
-        let Column::Values(counts) = self.read_runs(counter, core::slice::from_ref(entries))?
+        let aside = Self {
+            kept: self.kept.as_ref().map(Kept::aside),
+            ..self.clone()
+        };
+        let Column::Values(counts) = aside.read_runs(counter, core::slice::from_ref(entries))?
         else {
             return Err(Error::malformed(format!(
                 "counter {count} is not a column of integers"
@@ -4079,6 +4286,142 @@ fn nearest<'b>(
 mod tests {
     use super::*;
     use crate::ReadOptions;
+
+    /// A basket of 8 entries from `start`, of `data` bytes and offsets.
+    fn held(start: u64, data: usize) -> (BasketRef, Arc<basket::Basket>) {
+        let basket = basket::Basket {
+            data: vec![0; data].into(),
+            offsets: Some(vec![0; 9]),
+            entries: 8,
+            entry_size: 0,
+            uncompressed: data,
+            key_len: 0,
+            displacements: None,
+            key: None,
+            io_bits: None,
+        };
+        let at = BasketRef {
+            entries: start..start + 8,
+            loc: Loc::Disk {
+                seek: FileOffset::new(start),
+                bytes: 1,
+            },
+        };
+        (at, Arc::new(basket))
+    }
+
+    fn kept(kept: &Kept) -> (Vec<u64>, u64) {
+        let next = kept.next.as_ref().expect("a batch follows");
+        let next = next.lock().expect("lock");
+        let starts = next.baskets.values().map(|k| k.at.entries.start);
+        let mut starts: Vec<u64> = starts.collect();
+        starts.sort_unstable();
+        (starts, next.bytes)
+    }
+
+    /// What is kept is counted, offsets included, with what the batch before
+    /// kept and is still held; one in both, once.
+    #[test]
+    fn baskets_kept_are_counted_with_those_of_the_batch_before() {
+        // With its offsets, 8 bytes each.
+        const ONE: u64 = 100 + 9 * 8;
+        let reader = Kept {
+            next: Some(Arc::default()),
+            ..Kept::default()
+        };
+        let first = reader.begin(false);
+        let [a, b, c] = [0, 8, 16].map(|start| held(start, 100));
+        let most = 2 * ONE;
+        let keep = |kept: &Kept, branch: usize, (at, basket): &(BasketRef, Arc<_>)| {
+            kept.keep(&[branch], at, Arc::clone(basket), most);
+        };
+        keep(&first, 0, &a);
+        keep(&first, 0, &a);
+        assert_eq!(kept(&first), (vec![0], ONE));
+        keep(&first, 1, &b);
+        // No room for a third.
+        keep(&first, 2, &c);
+        assert_eq!(kept(&first), (vec![0, 8], most));
+
+        // What is read aside is not kept.
+        let aside = first.aside();
+        keep(&aside, 0, &c);
+        assert_eq!(aside.before.len(), 0);
+        assert_eq!(kept(&first), (vec![0, 8], most));
+
+        // The same again, and none beside them while they are held.
+        let second = first.begin(false);
+        assert_eq!(kept(&second), (vec![], most));
+        assert_eq!(second.before.len(), 2);
+        keep(&second, 0, &a);
+        keep(&second, 0, &a);
+        keep(&second, 1, &c);
+        assert_eq!(kept(&second), (vec![0], most));
+
+        // What no batch ends in any more is not held.
+        let third = second.begin(false);
+        assert_eq!(third.before.len(), 1);
+        keep(&third, 1, &c);
+        assert_eq!(kept(&third), (vec![16], most));
+        // Nothing is kept by the last, which has what was.
+        let last = third.begin(true);
+        assert_eq!(last.before.len(), 1);
+        assert!(last.next.is_none());
+        keep(&last, 0, &a);
+        assert_eq!(kept(&third), (vec![], ONE));
+    }
+
+    /// A batch read after a later one began keeps nothing: what it kept would
+    /// not be counted right, nor let go of after the last batch.
+    #[test]
+    fn a_batch_read_late_keeps_nothing() {
+        let reader = Kept {
+            next: Some(Arc::default()),
+            ..Kept::default()
+        };
+        let [a, b] = [0, 8].map(|start| held(start, 100));
+        let keep = |kept: &Kept, (at, basket): &(BasketRef, Arc<_>)| {
+            kept.keep(&[0], at, Arc::clone(basket), 1000);
+        };
+        let first = reader.begin(false);
+        keep(&first, &a);
+        let second = reader.begin(false);
+        let third = reader.begin(false);
+        // The basket it had is not counted for the third.
+        keep(&second, &a);
+        keep(&first, &b);
+        assert_eq!(kept(&third), (vec![], 0));
+        keep(&third, &b);
+        keep(&second, &a);
+        assert_eq!(kept(&third).0, [8]);
+        // Nor after the last began.
+        let last = reader.begin(true);
+        keep(&third, &b);
+        assert_eq!(last.before.len(), 1);
+        assert_eq!(kept(&third).0, [0; 0]);
+    }
+
+    /// Only a basket on disk that holds more than the batch is kept, and
+    /// only for a batch that follows.
+    #[test]
+    fn a_basket_is_kept_if_the_next_batch_may_need_it() {
+        let data =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+        let file = File::open(data, ReadOptions::new()).expect("open");
+        let tree = file.tree("events").expect("tree");
+        let (at, one) = held(0, 1);
+        let embedded = BasketRef {
+            entries: 0..8,
+            loc: Loc::Embedded(one),
+        };
+        assert!(tree.keeper(&at, 7).is_none());
+        let reader = tree.keeping();
+        let batch = reader.next_batch(false);
+        assert!(batch.keeper(&at, 7).is_some());
+        assert!(batch.keeper(&at, 8).is_none());
+        assert!(batch.keeper(&embedded, 7).is_none());
+        assert!(reader.next_batch(true).keeper(&at, 7).is_none());
+    }
 
     /// A branch of nothing: no leaves, sub-branches, baskets or element.
     pub(crate) fn bare(name: &str, class: &str) -> Branch {

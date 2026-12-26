@@ -58,6 +58,8 @@ a process of its own.
 | What an object decodes to | 64 MiB, plus 64 bytes for each byte of it | object decoder |
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
+| Baskets unpacked at once to read a batch | an object's limit together, whatever the threads; and beside each, the one that counts its entries | tree reader |
+| Baskets a reader keeps from one batch to the next | one for each branch, two while a batch goes from one to the next; an object's limit together | tree reader |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
 | The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |
 | A compressed block | its declared size, for every codec | `compress` |
@@ -132,6 +134,12 @@ an update. The error names the option of the operation the caller called:
   each step deeper, and a stack too small for it overflows; only threads
   started count against the limit below. A reader's own `Decoders` may
   run on such a thread, so they should keep no state in thread-locals.
+
+With the `rayon` feature, a batch's columns may be read on the threads of the pool the
+call runs in: the stack measured is then that of the pool's thread, and a pool made
+with a `stack_size` under 512 KiB should ask for threads too. A thread that reads one
+column of several unpacks its baskets itself, and is never given another column to
+read inside it.
 
 A thread is started for a step, not for a depth: each value of a
 collection at the depth where threads start starts one, and ends it. A
