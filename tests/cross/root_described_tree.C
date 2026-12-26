@@ -2,10 +2,13 @@
 // its branches: a title, a weight, aliases, a friend, an index, user
 // information, a table of references (`TTree::BranchRef`) and settings of
 // its own. Three entries: `run`, `n`, `x[n]` and `label`. The fixture of
-// `extended_trees_keep_what_describes_them` in `tests/update.rs`.
+// `extended_trees_keep_what_describes_them` in `tests/update.rs`. And, in a
+// file of its own, a tree `mapped` of a branch `x`, with a `TMap` in its
+// user information, which rhizoid does not write.
 //
-//   root -l -b -q 'tests/cross/root_described_tree.C("crates/rhizoid-io/tests/data/root_described_tree.root")'
-void root_described_tree(const char *path = "root_described_tree.root")
+//   root -l -b -q 'tests/cross/root_described_tree.C("crates/rhizoid-io/tests/data/root_described_tree.root", "crates/rhizoid-io/tests/data/root_mapped_tree.root")'
+void root_described_tree(const char *path = "root_described_tree.root",
+                         const char *mapped_path = "root_mapped_tree.root")
 {
    TFile f(path, "RECREATE");
    f.SetBit(TFile::kReproducible);
@@ -47,4 +50,16 @@ void root_described_tree(const char *path = "root_described_tree.root")
    t.GetBranch("run")->SetFillColor(7);
    t.Write();
    f.Close();
+
+   TFile g(mapped_path, "RECREATE");
+   g.SetBit(TFile::kReproducible);
+   TTree mapped("mapped", "");
+   int x1 = 1;
+   mapped.Branch("x", &x1, "x/I");
+   mapped.Fill();
+   auto map = new TMap;
+   map->Add(new TObjString("key"), new TObjString("value"));
+   mapped.GetUserInfo()->Add(map);
+   mapped.Write();
+   g.Close();
 }

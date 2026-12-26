@@ -1136,6 +1136,28 @@ impl TreeState {
         Ok(self)
     }
 
+    /// Refuses a tree that cannot be written again with all that it holds,
+    /// before any row is taken.
+    fn check_old(&mut self, file: &WritableFile, name: &str) -> Result<()> {
+        let Some(old) = self.old.take() else {
+            return Ok(());
+        };
+        // Extended, it loses its index: what that is does not matter.
+        let old = if self.options.adds_branches() {
+            *old
+        } else {
+            self.with_entries(*old, &self.object(file.compression_setting_value())?)
+        };
+        file.check_dyn(self.dir, name, &old).map_err(|e| {
+            e.hinting(
+                "a tree that is extended, or given branches, is written again with all that it \
+                 holds: write these to a new tree",
+            )
+        })?;
+        self.old = Some(Box::new(old));
+        Ok(())
+    }
+
     /// The tree `old` with the entries `new` has after its own: its
     /// branches list the baskets of both. What says nothing of the entries
     /// stays (weight, aliases, friends, user information, ...). The table of
@@ -2023,12 +2045,14 @@ impl TreeState {
             (IfExists::Refuse, Some(key)) => Err(f.taken(dir, key, "TTree", how)),
             (_, Some(key)) => match existing_tree(f, dir, key)? {
                 Some((key, old)) => {
-                    if how == IfExists::Extend {
-                        self.extend(old, key)
+                    let mut state = if how == IfExists::Extend {
+                        self.extend(old, key)?
                     } else {
                         one_version_each(infos, Some(&old))?;
-                        self.add_to(old, key)
-                    }
+                        self.add_to(old, key)?
+                    };
+                    state.check_old(f, name)?;
+                    Ok(state)
                 }
                 None => Err(f.taken(dir, key, "TTree", how)),
             },

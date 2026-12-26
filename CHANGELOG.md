@@ -359,6 +359,10 @@ All notable changes, per release.
   weight 1. `TreeOptions::title` gives it another title. Its index
   (`TTree::BuildIndex`) is still dropped, which the documentation now says:
   it does not have the new entries.
+  A tree that holds an object rhizoid does not write (a `TMap`, a
+  `TClonesArray` or a `TRefArray` in its user information) cannot be
+  extended: it is refused at once, before any row is taken, as it now is too
+  when it is given branches (`IfExists::AddBranches`).
 
 ## 2.0.0 — 2026-12-11
 

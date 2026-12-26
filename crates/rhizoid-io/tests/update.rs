@@ -875,6 +875,38 @@ fn extended_trees_keep_what_describes_them() {
     assert_eq!(titled.f64("fWeight").expect("weight"), 2.5);
 }
 
+/// A tree that holds an object of a class rhizoid does not write is refused
+/// when it is to be extended, or given branches: before any row is taken,
+/// not when it is finished. The update goes on without it.
+#[test]
+fn trees_that_cannot_be_written_again_are_refused_at_once() {
+    let path = copy_of("root_mapped_tree.root", "refused.root");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    for how in [
+        rhizoid_io::IfExists::Extend,
+        rhizoid_io::IfExists::AddBranches,
+    ] {
+        let name = ["x", "y"][usize::from(how == rhizoid_io::IfExists::AddBranches)];
+        let options = TreeOptions::new().if_exists(how).column_names([name]);
+        let e = f
+            .tree::<(i32,)>("mapped", options)
+            .map(drop)
+            .expect_err("a TMap");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "writing class TMap is not supported yet; a tree that is extended, or given \
+             branches, is written again with all that it holds: write these to a new tree (in \
+             class TMap, in member fUserInfo of TTree, in key `mapped`)"
+        );
+    }
+    f.put("n", &Named::new("n", "beside it")).expect("put");
+    f.finish().expect("commit");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    assert_eq!(file.tree("mapped").expect("tree").len(), 1);
+    assert!(file.keys().any(|k| k.name() == "n"));
+}
+
 /// A tree of one cluster cut into baskets is one cluster still once
 /// extended, in baskets of another size.
 #[test]
