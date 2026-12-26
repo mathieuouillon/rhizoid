@@ -32,6 +32,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Debug builds, the tests' too, with files and line numbers as their only
+  # debug information: backtraces still have them, and there is less to
+  # write and link. Coverage has its own map of the lines.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Format, clippy and the builds with fewer features. The whole suite runs
