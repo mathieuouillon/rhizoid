@@ -530,6 +530,14 @@ fn borne_out(gaps: &[(u64, u64)], s: &FreeSegment) -> bool {
         .is_some_and(|&(_, b)| s.first <= s.last && s.last.get() < b)
 }
 
+/// Whether no byte is in two of the segments, which may be in any order.
+fn apart(segments: &[FreeSegment]) -> bool {
+    let mut sorted = segments.to_vec();
+    sorted.sort_by_key(|s| s.first);
+    let mut pairs = sorted.iter().zip(sorted.iter().skip(1));
+    pairs.all(|(a, b)| a.last < b.first)
+}
+
 /// Checks that a record is before the end the header gives: what is written
 /// after it would be over the record.
 fn in_file(header: &FileHeader, at: FileOffset, nbytes: u32) -> Result<()> {
@@ -600,12 +608,7 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
     })?;
     let inside: Vec<_> = old_free.into_iter().filter(|s| s.last < end).collect();
     // A list that names a byte twice is damaged, and may name anything.
-    let mut sorted = inside.clone();
-    sorted.sort_by_key(|s| s.first);
-    let sound = sorted.windows(2).all(|w| match w {
-        [a, b] => a.last < b.first,
-        _ => true,
-    });
+    let sound = apart(&inside);
     // Free space without a marker (uproot's, some of ATLAS's) stops the walk,
     // and what the list names from there on is not checked. Dropped, that
     // space would be neither free nor a record.
@@ -1357,7 +1360,7 @@ mod tests {
         for (free, listed) in [
             (vec![], vec![seg(100, 199), seg(300, 300)]),
             (
-                vec![seg(50, 99), seg(200, 299)],
+                vec![seg(200, 299), seg(50, 99)],
                 vec![seg(50, 99), seg(100, 199), seg(200, 299), seg(300, 300)],
             ),
             (
@@ -1376,6 +1379,18 @@ mod tests {
         ] {
             assert_eq!(with_unproven(&w, &free), listed);
         }
+    }
+
+    /// Segments that touch are apart, in any order; one byte in two is not.
+    #[test]
+    fn a_byte_listed_twice_is_seen() {
+        assert!(apart(&[]));
+        assert!(apart(&[seg(5, 9)]));
+        assert!(apart(&[seg(20, 29), seg(5, 9), seg(10, 19)]));
+        assert!(!apart(&[seg(5, 10), seg(10, 19)]));
+        assert!(!apart(&[seg(20, 29), seg(5, 9), seg(9, 19)]));
+        assert!(!apart(&[seg(5, 9), seg(5, 9)]));
+        assert!(!apart(&[seg(5, 50), seg(10, 19)]));
     }
 
     /// A free segment is kept only inside a gap the records show.

@@ -835,8 +835,8 @@ fn free_list(bytes: &[u8]) -> Vec<(usize, u64, u64)> {
 
 /// Where the free list of a file names a segment.
 fn listed_at(bytes: &[u8], first: u64, last: u64) -> usize {
-    let list = free_list(bytes);
-    let found = list.iter().find(|s| (s.1, s.2) == (first, last));
+    let segments = free_list(bytes);
+    let found = segments.iter().find(|s| (s.1, s.2) == (first, last));
     found.expect("the free list names the space").0
 }
 
@@ -888,6 +888,29 @@ fn space_listed_twice_is_not_written_to() {
     let gap = small(at[1])..small(at[2]);
     let after = std::fs::read(&path).expect("read");
     assert_eq!(after[gap.clone()], bytes[gap], "written to");
+    listed_at(&after, at[1], at[2] - 1);
+}
+
+/// A free segment that is a record, where the records can be followed, is
+/// dropped from the list.
+#[test]
+fn a_record_that_is_listed_is_dropped_from_the_list() {
+    let dir = Dir::new("record");
+    let path = dir.0.join("f.root");
+    let at = with_removed(&path, &["a", "x", "b", "y", "c"], &["x", "y"]);
+    let mut bytes = std::fs::read(&path).expect("read");
+    let second = listed_at(&bytes, at[3], at[4] - 1);
+    bytes[second..second + 10].copy_from_slice(&segment(at[2], at[3] - 1));
+    std::fs::write(&path, &bytes).expect("write");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "")).expect("put");
+    f.finish().expect("finish");
+    let list = free_list(&std::fs::read(&path).expect("read"));
+    assert!(
+        !list.iter().any(|s| s.1 <= at[2] && at[2] <= s.2),
+        "the list names an object: {list:?}"
+    );
 }
 
 /// A free segment that goes on past where the records can be followed stays
