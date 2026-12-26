@@ -320,7 +320,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `root_member_wise.root` | ROOT, `root_member_wise.C` | collections of classes, pairs and maps, strings in split collections, STL collections under keys |
 | `root_split_vectors.root` | ROOT, `root_split_vectors.C` | vectors in the objects of a split collection |
 | `root_twin_names.root` | ROOT, `root_twin_names.C` | branches of one name: split objects in branches named without a dot, counted by a base class's and by their items' members |
-| `root_layouts.root`, `root_layout_once.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), and once (the first alone) |
+| `root_layouts.root`, `root_layout_once.root`, `root_layout_third.root` | ROOT, `root_layouts.C` | classes without a ClassDef in keys and trees: described with two layouts at one version (two sessions), once (the first alone), and with the first layout and a third |
 | `root_user.root`, `root_user_tree.root` | ROOT, `user_classes.C` | user classes, split trees |
 | `root_counter_64.root` | ROOT, `root_counter_64.C` | arrays counted by 64-bit leaves, signed and unsigned |
 | `root_flat_hit.root` | ROOT, `root_flat_hit.C` | a class with the members of its base `TObject` as its own: a class written with the base beside it is refused |

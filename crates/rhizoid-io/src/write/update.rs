@@ -153,8 +153,8 @@ pub(crate) struct UpdateState {
     /// The old records of blobs and of anchors: where each is, in file
     /// order, and how long.
     pub(super) blobs: Records,
-    /// The class descriptions the file has, by name and version.
-    pub(crate) old_infos: Vec<(String, i32)>,
+    /// The class descriptions the file has: name, version and checksum.
+    pub(crate) old_infos: Vec<(String, i32, u32)>,
     /// The keys of this session that go on from an old one, by where they
     /// are: what they list is also the old one's.
     pub(crate) continued: Vec<(FileOffset, KeyHeader)>,
@@ -626,7 +626,7 @@ pub(crate) fn open_sink(
     let old_infos = reader
         .streamer_infos()?
         .iter()
-        .map(|i| (i.class_name().to_owned(), i.class_version()))
+        .map(|i| (i.class_name().to_owned(), i.class_version(), i.checksum()))
         .collect();
     // New records are compressed as the file says (zlib 1 for a setting
     // this crate cannot parse, such as a level above 9).
@@ -1034,13 +1034,25 @@ fn streamer_info_union(file: &mut WritableFile) -> Result<(FileOffset, u32)> {
         .ok_or_else(|| Error::malformed("update"))?;
     let (old_seek, old_nbytes) = (u.header.seek_info, u.header.nbytes_info);
     let needed = file.needed_infos();
+    let (mut described, mut versions) = (HashSet::new(), HashSet::new());
+    for (class, version, checksum) in &u.old_infos {
+        described.insert((class.as_str(), *version, *checksum));
+        versions.insert((class.as_str(), *version));
+    }
+    // At version 1 or less, objects written here may say the checksum of
+    // their layout, and are read with the description that has it. Others
+    // say their version, of which the file then has the one layout.
+    let written = super::identities(&file.infos);
     let new: Vec<&StreamerInfo> = needed
         .iter()
         .map(AsRef::as_ref)
         .filter(|i| {
-            !u.old_infos
-                .iter()
-                .any(|(n, v)| n == i.class_name() && *v == i.class_version())
+            let by_checksum = i.class_version() <= 1 && written.contains(&super::identity(i));
+            if by_checksum {
+                !described.contains(&super::identity(i))
+            } else {
+                !versions.contains(&super::version_of(i))
+            }
         })
         .collect();
     if new.is_empty() {

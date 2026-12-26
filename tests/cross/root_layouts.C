@@ -38,6 +38,10 @@
 // first session alone (`L=1`, writing to that file). `layouts_dump_keys`
 // prints what ROOT reads of the keys `tests/layouts.rs` writes of its
 // objects.
+//
+// `root_layout_third.root` is written as `root_layouts.root` is, by the
+// sessions `L=1` and `L=3`: a third layout of the classes, which a file of
+// the first two does not describe.
 
 #include <TFile.h>
 #include <TKey.h>
@@ -56,11 +60,17 @@ struct Track {
    int fId = 0;
    float fPt = 0;
 };
-#else
+#elif LAYOUT == 2
 struct Track {
    double fPt = 0;
    int fId = 0;
    short fCharge = 0;
+};
+#else
+struct Track {
+   short fCharge = 0;
+   int fId = 0;
+   double fPt = 0;
 };
 #endif
 
@@ -87,7 +97,7 @@ void fill(Track &t, int layout, int entry, int item)
 {
    t.fId = 100 * layout + 10 * entry + item;
    t.fPt = 0.5 + layout + entry + 0.25 * item;
-#if LAYOUT == 2
+#if LAYOUT != 1
    t.fCharge = static_cast<short>(entry % 2 == 0 ? 1 : -1);
 #endif
 }
@@ -161,8 +171,10 @@ void members(const Track &t)
 {
 #if LAYOUT == 1
    printf(" fId:int=%d fPt:float=%g", t.fId, t.fPt);
-#else
+#elif LAYOUT == 2
    printf(" fPt:double=%g fId:int=%d fCharge:short=%d", t.fPt, t.fId, t.fCharge);
+#else
+   printf(" fCharge:short=%d fId:int=%d fPt:double=%g", t.fCharge, t.fId, t.fPt);
 #endif
 }
 

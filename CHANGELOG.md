@@ -348,6 +348,11 @@ All notable changes, per release.
   rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
   65 deep read through one source and refused through the next. The `crash`
   job also runs an update whose copy is interrupted (`strace`).
+- An update stores the description of a class in a layout the file does not
+  have yet, when it has two others at the same version (a class without a
+  `ClassDef`, whose objects say their layout by its checksum). Descriptions
+  were compared by name and version alone: an object of a third layout was
+  written without its description, and could not be read.
 
 ## 2.0.0 — 2026-12-11
 

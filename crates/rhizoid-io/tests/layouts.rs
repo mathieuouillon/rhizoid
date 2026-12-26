@@ -7,7 +7,8 @@
 //! `ClassDef`, so both are version 1), into keys and trees. What ROOT reads
 //! of each, with the dictionary of its layout, is `root_layouts.txt`.
 //! `root_layout_once.root` is the first session's file alone, which
-//! describes each class once.
+//! describes each class once, and `root_layout_third.root` describes them
+//! with the first session's layout and a third one.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -320,6 +321,66 @@ fn a_file_of_both_layouts_is_updated() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Objects of a third layout, put into a file that describes their classes
+/// with two others at the same version: their descriptions are stored, and
+/// they are read by them.
+#[test]
+fn a_third_layout_is_described_in_an_update() {
+    // What `layouts_dump` prints with the dictionary of the third layout.
+    const ROOT: &str = "\
+track3 fCharge:short=-1 fId:int=370 fPt:double=10.5
+event3 fRun:int=3
+event3.fTrack fCharge:short=1 fId:int=380 fPt:double=11.5
+bag3.fTracks[0] fCharge:short=-1 fId:int=390 fPt:double=12.5
+bag3.fTracks[1] fCharge:short=-1 fId:int=392 fPt:double=13
+hit3 fCharge:short=-1 fId:int=393 fPt:double=13.25 fLayer:int=3
+";
+    let third = File::open(data("root_layout_third.root"), ReadOptions::new()).expect("open");
+    let path = temp("third");
+    std::fs::copy(data("root_layouts.root"), &path).expect("copy");
+    let update = |from: &File, suffix: &str| {
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        for name in keys(3) {
+            f.put(
+                &format!("{name}{suffix}"),
+                &from.get_dyn(&name).expect("get"),
+            )
+            .expect("put");
+        }
+        f.finish().expect("update");
+        File::open(&path, ReadOptions::new()).expect("open")
+    };
+    let back = update(&third, "");
+    let mut ours = String::new();
+    dump_keys(&back, 3, false, &mut ours);
+    assert_eq!(ours, ROOT);
+    // The others are read as before.
+    let mut ours = String::new();
+    dump(&back, 1, &mut ours);
+    dump(&back, 2, &mut ours);
+    let before = std::fs::read_to_string(data("root_layouts.txt")).expect("ROOT's reading");
+    assert_eq!(ours, before);
+    // Only the new layout is added (the fixture has some descriptions
+    // twice, from its two sessions), and another update adds none.
+    let described = |f: &File| {
+        let infos = f.streamer_infos().expect("infos");
+        let all = infos
+            .iter()
+            .map(|i| (i.class_name().to_owned(), i.class_version(), i.checksum()));
+        all.collect::<Vec<_>>()
+    };
+    let there =
+        described(&File::open(data("root_layouts.root"), ReadOptions::new()).expect("open"));
+    let infos = described(&back);
+    let (kept, added) = infos.split_at(there.len());
+    assert_eq!(kept, there);
+    let track = |i: &&(String, i32, u32)| i.0 == "Track";
+    let theirs = described(&third);
+    assert_eq!(added, [theirs.iter().rfind(track).expect("Track").clone()]);
+    assert_eq!(described(&update(&back, "again")), infos);
+    std::fs::remove_file(&path).ok();
+}
+
 /// The objects of a file that describes their class once do not say their
 /// layout: one of another layout is not written beside them, and one of
 /// theirs is.
@@ -488,6 +549,38 @@ fn members_named_otherwise_are_one_layout_when_writing() {
     );
     let first = root_lines(&["track1".to_owned()]);
     assert_eq!(ours, format!("{first}renamed fId:int=3 fPt:float=4.5\n"));
+    std::fs::remove_file(&path).ok();
+}
+
+/// At a version above 1, objects say the version, of which a file keeps one
+/// description: an update adds none for members that are only named
+/// otherwise.
+#[cfg(feature = "derive")]
+#[test]
+fn an_update_adds_no_second_description_of_a_version() {
+    #[derive(rhizoid_io::Root)]
+    #[root(class = "Versioned", version = 2)]
+    struct Before {
+        number: i32,
+    }
+    #[derive(rhizoid_io::Root)]
+    #[root(class = "Versioned", version = 2)]
+    struct After {
+        count: i32,
+    }
+    let path = temp("versioned");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("before", &Before { number: 3 }).expect("put");
+    f.finish().expect("create");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("after", &After { count: 4 }).expect("put");
+    f.finish().expect("update");
+    let back = File::open(&path, ReadOptions::new()).expect("open");
+    let infos = back.streamer_infos().expect("infos");
+    let described = infos.iter().filter(|i| i.class_name() == "Versioned");
+    assert_eq!(described.count(), 1);
+    let after = back.get_dyn("after").expect("after");
+    assert_eq!(after.f64("number").expect("number"), 4.0);
     std::fs::remove_file(&path).ok();
 }
 
