@@ -279,7 +279,7 @@ impl<H: AsyncReadable> Stream for BatchStream<H> {
                 Ok(Some(f)) => f,
             };
             let out = read_batch(&batch.handle, &this.columns, batch.runs.clone());
-            match batch.store.take_missing() {
+            match batch.store.missing_for(&out) {
                 None => return Poll::Ready(Some(out)),
                 Some(_) if batch.round + 1 >= MAX_ROUNDS => {
                     return Poll::Ready(Some(Err(Error::limit_exceeded(format!(
@@ -391,7 +391,7 @@ impl<H: SyncReadable> ClusterReader<H> {
     /// them).
     pub fn decode(self) -> Result<Batch> {
         let out = read_batch(&self.handle, &self.columns, self.runs);
-        match self.store.take_missing() {
+        match self.store.missing_for(&out) {
             None => out,
             Some(missing) => Err(Error::new(
                 ErrorKind::Io,

@@ -143,6 +143,18 @@ impl Prefetched {
         }
     }
 
+    /// The ranges to fetch before what gave `out` is run again, if it is for
+    /// want of them. Columns read at once are all tried: what one missed is
+    /// of no use if one before it failed for another reason.
+    #[cfg(feature = "async")]
+    pub(crate) fn missing_for<T>(&self, out: &Result<T>) -> Option<Vec<Range<FileOffset>>> {
+        let missing = self.take_missing();
+        match out {
+            Err(e) if !is_miss(e) => None,
+            _ => missing,
+        }
+    }
+
     fn find(&self, r: &Range<FileOffset>) -> Option<Bytes> {
         let chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
         chunks.find(r.start.get(), r.end.get())
@@ -169,6 +181,13 @@ fn check(r: &Range<FileOffset>, len: u64) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Whether `e` is that of bytes not fetched yet ([`miss`]).
+#[cfg(feature = "async")]
+fn is_miss(e: &Error) -> bool {
+    let source = std::error::Error::source(e).and_then(|s| s.downcast_ref::<io::Error>());
+    source.is_some_and(|s| s.kind() == io::ErrorKind::WouldBlock)
 }
 
 #[cfg(feature = "async")]
@@ -335,6 +354,18 @@ mod tests {
         assert!(p.read_at(at(0, 5)).is_err());
         assert_eq!(p.take_missing(), Some(vec![at(30, 40), at(50, 60)]));
         assert_eq!(p.take_missing(), None);
+        // Of what is run again: nothing, for an error of another kind.
+        let missed = |out| {
+            p.read_at(at(0, 5)).expect_err("not fetched");
+            p.missing_for::<()>(&out)
+        };
+        let miss = p.read_at(at(0, 5)).map(drop).map_err(Error::from);
+        let miss = miss.map_err(|e| e.with_context(Context::Key("k".into())));
+        assert_eq!(missed(miss), Some(vec![at(0, 5)]));
+        assert_eq!(missed(Ok(())), Some(vec![at(0, 5)]));
+        assert_eq!(missed(Err(Error::malformed("damaged"))), None);
+        let other = Error::from(io::Error::other("lost"));
+        assert_eq!(missed(Err(other)), None);
         // Past the end is an error of the read itself, not a miss.
         assert_eq!(
             p.read_at(at(90, 110)).expect_err("eof").kind(),
