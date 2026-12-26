@@ -249,7 +249,8 @@ impl<'f> DirWriter<'f> {
     /// the same baskets), and if it is in a list or another object. To know
     /// which are used, finishing an update that removed a tree or an
     /// `RNTuple` reads every object left in the file and decompresses it, but
-    /// not the baskets, nor the pages. When it cannot tell, the file keeps the
+    /// not the baskets, nor the pages. Of a directory, this call reads all the
+    /// directories in it, and the trees and `RNTuple`s. When it cannot tell, the file keeps the
     /// bytes, unused: no basket and no page is freed if an object cannot be
     /// read, or may hold a tree and is of a class that is not decoded, and
     /// nothing at all if a directory cannot be read. Nor is what is at the
@@ -580,6 +581,16 @@ impl FileWriter {
     ///   file over several servers may not.
     /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
     ///   of a file to make.
+    /// - Each read is a round trip. Opening walks the file, which takes about
+    ///   one for each record that is large, or far from the one before.
+    ///   [`finish`](Self::finish) reads every directory of the file, a level
+    ///   at a time: about two for each level, and more past 8 MiB of
+    ///   them, or 1,024 that lie apart.
+    ///   After a tree or an `RNTuple` was removed it reads every object too,
+    ///   8 MiB at a time, and a few times for each `RNTuple` left.
+    ///   [`remove`](DirWriter::remove) of a directory takes about two for
+    ///   each level in it: one directory is quicker to remove than what is
+    ///   in it, name by name.
     ///
     /// # Errors
     ///
@@ -736,11 +747,15 @@ impl FileWriter {
     }
 
     /// Completes the file: writes the key lists, the class descriptions
-    /// and the header, and syncs; for an update, commits it.
+    /// and the header, and syncs; for an update, commits it. An update that
+    /// changed something reads every directory of the file for this, to free
+    /// only what nothing uses, and after the
+    /// [removal](DirWriter::remove) of a tree or an `RNTuple`, every object
+    /// too.
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink. On such an error a new file stays marked
+    /// I/O errors of the sink, and in an update of the source. On such an error a new file stays marked
     /// "not closed", and an update is undone, as [`abort`](Self::abort)
     /// does.
     ///

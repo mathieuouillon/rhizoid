@@ -653,7 +653,7 @@ pub(crate) fn open_sink(
             unshared: Vec::new(),
             gathered: HashSet::new(),
             allowed: (
-                Allowance::of_file(reader.len()),
+                Allowance::of_file(&reader),
                 Allowance::of_directories(reader.len()),
             ),
             blobs,
@@ -2219,5 +2219,132 @@ mod tests {
         };
         assert_eq!(freed(|w| w.remove("other")), 0);
         assert!(freed(|w| w.remove("lie").and_then(|()| w.remove("other"))) > 1000);
+    }
+
+    /// A key inside a page, or on the key of one alone, frees none of it.
+    #[test]
+    fn a_page_in_use_is_kept_whole() {
+        let bytes = with_trees();
+        let file = open(bytes.clone());
+        let source = reader(bytes.clone(), false).expect("reader");
+        let options = UpdateOptions::default();
+        let sink = Box::new(Shared::with(&bytes));
+        let w = open_sink(source, sink, options, false).expect("open");
+        let blobs = &w.update.as_ref().expect("an update").blobs;
+        let &(seek, nbytes) = blobs.iter().max_by_key(|b| b.1).expect("a page");
+        assert!(nbytes > 200);
+        for (from, n) in [(100, 60), (0, 10)] {
+            let at = seek.checked_add(from).expect("a place");
+            let lies = with_keys(&bytes, |keys| {
+                let mut key = named(keys, "t").clone();
+                (key.name, key.class_name) = ("lie".to_owned(), "TNamed".to_owned());
+                (key.seek_key, key.nbytes, key.key_len) = (at, n, 10);
+                keys.push(key);
+            });
+            // Pages are looked up when baskets may be freed.
+            let out = update(&lies, UpdateOptions::default(), |w| {
+                w.remove("lie")?;
+                w.remove("t")
+            });
+            let out = open(out.expect("update"));
+            let free = out.free_list().expect("free list");
+            let page = segment(seek, nbytes);
+            let hit = |f: &FreeSegment| f.first <= page.last && page.first <= f.last;
+            assert!(!free.iter().any(hit), "{from}");
+            let basket = file.tree("t").expect("t").basket_records()[0].0;
+            assert!(free.iter().any(|f| f.first <= basket && basket <= f.last));
+        }
+    }
+
+    /// How many reads the source of an update has while it is finished, of
+    /// a file of a tree and 1,000 directories with an object in each: a few
+    /// for all the directories, and for all the objects.
+    #[test]
+    fn a_commit_reads_records_together() {
+        let sink = Shared::default();
+        let w = FileWriter::create_in(sink.clone(), "many.root", WriteOptions::new());
+        let w = w.expect("create");
+        let x = || {
+            let x = (0..500).collect::<Vec<i32>>();
+            [("x", crate::prelude::Column::from(x))]
+        };
+        w.put_tree("t", x(), crate::TreeOptions::new()).expect("t");
+        for i in 0..1000 {
+            let name = format!("d{}/e{i}/n", i % 10);
+            w.put(&name, &Named::new("n", "")).expect("put");
+        }
+        w.finish().expect("close");
+        let bytes = sink.bytes();
+        let reads = |change: &dyn Fn(&FileWriter) -> Result<()>| {
+            let source = crate::io::Counted::new(bytes.clone());
+            let stats = source.stats_handle();
+            let options = UpdateOptions::default();
+            let w = FileWriter::update_in(source, Shared::with(&bytes), options).expect("open");
+            let opened = stats().calls;
+            change(&w).expect("change");
+            let changed = stats().calls;
+            w.finish().expect("finish");
+            (changed - opened, stats().calls - changed)
+        };
+        // Two levels of directories, the records, then the lists of keys, and
+        // the record that is replaced.
+        let put = reads(&|w| w.put("new", &Named::new("n", "")));
+        assert_eq!(put, (0, 5));
+        let extend = reads(&|w| {
+            let options = crate::TreeOptions::new().if_exists(crate::IfExists::Extend);
+            w.put_tree("t", x(), options)
+        });
+        assert_eq!(extend.1, 5);
+        // The objects, not what is replaced.
+        assert_eq!(reads(&|w| w.remove("t")).1, 5);
+        // Of the directories removed, the same, before.
+        let all = reads(&|w| (0..10).try_for_each(|i| w.remove(&format!("d{i}"))));
+        assert_eq!(all, (40, 1));
+    }
+
+    /// Of a blob that is in no record found, all that follows is in use.
+    #[test]
+    fn a_blob_in_no_record_keeps_what_follows() {
+        let file = open(with_trees());
+        let keys = file.root().raw_keys().to_vec();
+        let key = keys.iter().find(|k| k.name == "nt").expect("nt");
+        let mut allowed = Allowance::of_file(&file);
+        let found = super::super::used::uses(&file, &Vec::new(), key, &mut allowed);
+        let found = found.expect("read");
+        assert!(found.len() > 3 && found.iter().all(|&(at, n)| at.get() > 0 && n == u32::MAX));
+    }
+
+    /// A source that fails while the update is finished is an error, not
+    /// damage: nothing is known of what it would have said.
+    #[test]
+    fn a_source_that_fails_ends_the_update() {
+        struct Fails(Vec<u8>, Arc<std::sync::atomic::AtomicBool>);
+        impl ReadAt for Fails {
+            fn len(&self) -> std::io::Result<u64> {
+                Ok(self.0.len() as u64)
+            }
+            fn read_at(&self, r: core::ops::Range<FileOffset>) -> std::io::Result<bytes::Bytes> {
+                if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(std::io::Error::other("the line is cut"));
+                }
+                self.0.read_at(r)
+            }
+        }
+        let bytes = with_directories();
+        for name in ["other", "0"] {
+            let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let source = Fails(bytes.clone(), Arc::clone(&cut));
+            let sink = Shared::with(&bytes);
+            let w = FileWriter::update_in(source, sink.clone(), UpdateOptions::default());
+            let w = w.expect("open");
+            w.put(name, &Named::new("n", "")).expect("put");
+            if name == "other" {
+                w.remove("d").expect("remove");
+            }
+            cut.store(true, std::sync::atomic::Ordering::Relaxed);
+            let e = w.finish().expect_err("cut");
+            assert!(e.to_string().contains("the line is cut"), "{e}");
+            assert_eq!(sink.bytes(), bytes);
+        }
     }
 }

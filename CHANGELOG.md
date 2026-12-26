@@ -58,8 +58,11 @@ All notable changes, per release.
   file and, if a tree or an `RNTuple` was removed, every object left in it
   (not the baskets, nor the pages). If an object cannot be read, no basket
   and no page is freed; if a directory cannot, nothing is. The time it takes
-  no longer grows with the square of the number of baskets, and a crafted
-  file cannot make it read more than about twice its size.
+  no longer grows with the square of the number of baskets. Records are read
+  together, up to 8 MiB at a time: on a server, finishing takes two requests
+  or so for each level of directories, not two for each directory. A source
+  that fails meanwhile is an error, and the update is undone. How much a
+  crafted file can make an update read and decompress is bounded.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

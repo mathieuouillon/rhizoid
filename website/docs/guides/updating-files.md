@@ -294,6 +294,7 @@ differs from a local file:
 | `abort` | gives the file its size back | truncates it on the server; if the connection is lost, it cannot, and says so: the file reads as it was, with bytes past its end |
 | Dropped without `finish` or `abort` (call `abort` instead) | not undone: it reads as it was, with bytes past its end (or the copy left, for `copy_on_write`) | not undone, nothing sent: the connection ends, the server closes the file, and it reads as it was, with bytes past its end |
 | A 60-byte write happens whole | disks do | the server's storage must: a plain XRootD server on a disk does; storage that spreads a file over servers may not |
+| What `finish` reads to know what is still used ([Removing](#removing)) | a read for each batch | a round trip for each: two or so for each level of directories, however many there are, and after a removal, one for each 8 MiB of the objects left |
 | `copy_on_write` | yes | no (`Unsupported`): the server has no copy to make |
 
 A write that fails is not sent again on another connection. The error of a
@@ -351,7 +352,8 @@ tree's user info.
 
 To know what is shared, finishing an update that removed a tree or an `RNTuple` reads
 and decompresses every object left in the file, but not the baskets, nor the pages: in a
-file of many gigabytes of histograms, this takes a while. When it cannot tell, the bytes
+file of many gigabytes of histograms, this takes a while. Any other update reads the
+directories only. When it cannot tell, the bytes
 stay in the file, unused ([`compact`](#compacting) gets them back):
 
 - no basket and no page is freed if an object cannot be read, or may hold a tree and is

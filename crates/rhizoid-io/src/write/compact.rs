@@ -157,40 +157,6 @@ pub(crate) fn copy(
     out.close()
 }
 
-/// Whether `class` is `TTree` or derives from it, through any number of
-/// bases, by the descriptions of `file` and of ROOT.
-pub(super) fn is_tree(file: &File, class: &str) -> bool {
-    if matches!(class, "TTree" | "TNtuple" | "TNtupleD") {
-        return true;
-    }
-    // Read when `file` was opened to be copied or updated: an error here
-    // was returned then.
-    let Ok(set) = file.streamer_set() else {
-        return false;
-    };
-    // Each class is looked into once: damaged descriptions may make one
-    // a base of itself.
-    let mut seen = HashSet::from([class]);
-    let mut left = vec![class];
-    while let Some(class) = left.pop() {
-        let described = set.of_class(class);
-        for info in described.chain(streamer::builtin().of_class(class)) {
-            for element in info.elements() {
-                if !matches!(element.kind(), streamer::ElementKind::Base { .. }) {
-                    continue;
-                }
-                if element.name() == "TTree" {
-                    return true;
-                }
-                if seen.insert(element.name()) {
-                    left.push(element.name());
-                }
-            }
-        }
-    }
-    false
-}
-
 /// A file being copied into another.
 pub(super) struct Mover {
     pub(super) file: File,
@@ -311,9 +277,37 @@ impl Mover {
         }
     }
 
-    /// Whether `class` is a tree's; see [`is_tree`].
+    /// Whether `class` is `TTree` or derives from it, through any number of
+    /// bases, by the descriptions of the file and of ROOT.
     pub(super) fn is_tree(&self, class: &str) -> bool {
-        is_tree(&self.file, class)
+        if matches!(class, "TTree" | "TNtuple" | "TNtupleD") {
+            return true;
+        }
+        // Read before anything is copied: an error here was returned then.
+        let Ok(set) = self.file.streamer_set() else {
+            return false;
+        };
+        // Each class is looked into once: damaged descriptions may make one
+        // a base of itself.
+        let mut seen = HashSet::from([class]);
+        let mut left = vec![class];
+        while let Some(class) = left.pop() {
+            let described = set.of_class(class);
+            for info in described.chain(streamer::builtin().of_class(class)) {
+                for element in info.elements() {
+                    if !matches!(element.kind(), streamer::ElementKind::Base { .. }) {
+                        continue;
+                    }
+                    if element.name() == "TTree" {
+                        return true;
+                    }
+                    if seen.insert(element.name()) {
+                        left.push(element.name());
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Copies the record holding the byte at `offset` of the old file, if

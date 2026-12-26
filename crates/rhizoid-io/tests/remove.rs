@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::ntuple::RNTupleOptions;
-use rhizoid_io::objects::Named;
+use rhizoid_io::objects::{Axis, Hist2, Named};
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
 
@@ -691,4 +691,35 @@ fn random_sessions_keep_what_is_left() {
     for seed in 0..12 {
         session(&dir.0.join("f.root"), seed);
     }
+}
+
+/// Objects that compress a thousandfold, as empty histograms do, are read
+/// all the same: a tree's baskets are freed beside them.
+#[test]
+fn a_tree_beside_objects_that_compress_well_is_freed() {
+    let dir = Dir::new("compressible");
+    let path = dir.0.join("f.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let x: Vec<i32> = (0..5000).map(|i| i * 7919 % 10_007).collect();
+    f.put_tree(
+        "t",
+        [("x", rhizoid_io::prelude::Column::from(x))],
+        TreeOptions::new(),
+    )
+    .expect("tree");
+    // More than 64 MiB and 64 times the file.
+    let axis = || Axis::uniform(2200, 0.0, 1.0).expect("axis");
+    for name in ["h1", "h2"] {
+        f.put(name, &Hist2::<f64>::new(name, "", axis(), axis()))
+            .expect("put");
+    }
+    f.finish().expect("close");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("t").expect("remove");
+    f.finish().expect("finish");
+    let free = File::open(&path, ReadOptions::new())
+        .and_then(|f| f.check())
+        .expect("check")
+        .gap_bytes;
+    assert!(free > 5000, "{free}");
 }

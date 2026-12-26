@@ -10,13 +10,12 @@ use std::collections::{HashMap, HashSet};
 use rhizoid_source::FileOffset;
 
 use super::WritableFile;
-use super::compact::is_tree;
 use super::update::{Records, UpdateState, segment};
+use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Error, Result};
 use crate::core::key::KeyHeader;
-use crate::core::walk::Window;
-use crate::file::Allowance;
+use crate::file::{Allowance, File};
 use crate::streamer::{DynObject, Value};
 use crate::tree::i64_array;
 
@@ -69,17 +68,24 @@ pub(super) fn refers(file: &mut WritableFile, dir: usize, doomed: &[KeyHeader]) 
     }
     let (mut allowed, mut directories) = u.allowed;
     let mut seen = HashSet::new();
-    while let Some(key) = left.pop() {
-        if u.gathered.contains(&key.seek_key) || !seen.insert(key.seek_key) {
-            continue;
-        }
-        if key.is_directory() {
-            let (record, keys) = directory(u, &key, &mut directories)?;
+    let mut objects = Vec::new();
+    while !left.is_empty() {
+        left.retain(|k| !u.gathered.contains(&k.seek_key) && seen.insert(k.seek_key));
+        let (level, others): (Vec<_>, Vec<_>) = left.drain(..).partition(KeyHeader::is_directory);
+        objects.extend(others.into_iter().filter(|k| has_payload(&k.class_name)));
+        for (record, keys) in read_directories(&u.reader, &level, &mut directories)? {
             out.keys.push((record.seek_keys, record.nbytes_keys));
             out.keys.extend(keys.iter().map(|k| (k.seek_key, k.nbytes)));
             left.extend(keys);
-        } else {
-            let mut data = payload(u, &key, &mut allowed)?;
+        }
+    }
+    for batch in batches(&objects, place) {
+        for key in batch {
+            allowed.take(u64::from(key.nbytes), u64::from(key.obj_len))?;
+        }
+        let reader = holding(&u.reader, batch, place)?;
+        for key in batch {
+            let mut data = payload(&reader, &u.blobs, key, &mut allowed)?;
             data.sort_unstable();
             data.dedup();
             out.data.extend(data);
@@ -95,48 +101,100 @@ pub(super) fn refers(file: &mut WritableFile, dir: usize, doomed: &[KeyHeader]) 
     Ok(out)
 }
 
-/// The record and the keys of the directory under `key`, as it was.
-fn directory(
-    u: &UpdateState,
-    key: &KeyHeader,
+/// How many bytes of records are read at once, and held: one request for
+/// many small ones, where each is a round trip to a server.
+const BATCH: u64 = 8 << 20;
+
+fn place(key: &KeyHeader) -> (FileOffset, u32) {
+    (key.seek_key, key.nbytes)
+}
+
+/// `items` cut where the records at their `place`s are `BATCH` bytes, or one
+/// record.
+fn batches<T>(
+    mut items: &[T],
+    place: impl Fn(&T) -> (FileOffset, u32),
+) -> impl Iterator<Item = &[T]> {
+    core::iter::from_fn(move || {
+        let mut bytes = 0;
+        let fits = |item: &&T| {
+            bytes += u64::from(place(item).1);
+            bytes <= BATCH
+        };
+        let n = items.iter().take_while(fits).count().max(1);
+        let (batch, rest) = items.split_at_checked(n)?;
+        items = rest;
+        Some(batch)
+    })
+}
+
+/// `reader` with the records at the `place`s of `batch` in memory.
+fn holding<T>(reader: &File, batch: &[T], place: impl Fn(&T) -> (FileOffset, u32)) -> Result<File> {
+    reader.holding(&batch.iter().map(place).collect::<Vec<_>>())
+}
+
+/// The records and the keys of the directories under `level`, as they were:
+/// the records are read at once, then the key lists.
+fn read_directories(
+    reader: &File,
+    level: &[KeyHeader],
     allowed: &mut Allowance,
-) -> Result<(DirectoryRecord, Vec<KeyHeader>)> {
-    allowed.take(u64::from(key.nbytes), u64::from(key.obj_len))?;
-    let (record, keys) = u.reader.directory_at(key, &key.name, allowed.decoded())?;
-    let listed = (keys.len() as u64).saturating_mul(MIN_KEY);
-    let nbytes = u64::from(record.nbytes_keys);
-    allowed.take(nbytes, listed.max(nbytes))?;
-    Ok((record, keys))
+) -> Result<Vec<(DirectoryRecord, Vec<KeyHeader>)>> {
+    let mut out = Vec::with_capacity(level.len());
+    for batch in batches(level, place) {
+        let mut listed = Vec::with_capacity(batch.len());
+        for key in batch {
+            allowed.take(u64::from(key.nbytes), u64::from(key.obj_len))?;
+        }
+        let reader = holding(reader, batch, place)?;
+        for key in batch {
+            let data = reader.read_object(key, &key.name)?;
+            let mut data = RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key);
+            listed.push((key, DirectoryRecord::decode(&mut data)?));
+        }
+        let list = |(_, d): &(&KeyHeader, DirectoryRecord)| (d.seek_keys, d.nbytes_keys);
+        for batch in batches(&listed, list) {
+            let reader = holding(&reader, batch, list)?;
+            for (key, record) in batch {
+                let nbytes = u64::from(record.nbytes_keys);
+                let read = reader.directory_at(key, &key.name, allowed.decoded())?;
+                let listed = (read.1.len() as u64).saturating_mul(MIN_KEY);
+                allowed.take(nbytes, listed.max(nbytes))?;
+                out.push(read);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an object of `class` refers to baskets or blobs that go with it.
+fn has_payload(class: &str) -> bool {
+    matches!(class, "TTree" | "TNtuple" | "TNtupleD" | "ROOT::RNTuple")
 }
 
 /// The baskets of a tree, or the blobs of an `RNTuple`, under `key` of the
-/// file as it was.
-fn payload(u: &UpdateState, key: &KeyHeader, allowed: &mut Allowance) -> Result<Records> {
-    let mut take = || allowed.take(u64::from(key.nbytes), u64::from(key.obj_len));
-    match key.class_name.as_str() {
-        "TTree" | "TNtuple" | "TNtupleD" => {
-            take()?;
-            Ok(u.reader.tree_at(key)?.basket_records())
-        }
-        "ROOT::RNTuple" => {
-            take()?;
-            let anchor = u.reader.read_object(key, &key.name)?;
-            let meta = crate::ntuple::metadata_within(&u.reader, &anchor, allowed)?;
-            // A blob's data is in a record: found among the records, by
-            // where each starts.
-            let mut out = Vec::new();
-            for at in meta.blob_offsets(&u.reader, allowed)? {
-                let i = u.blobs.partition_point(|&(seek, _)| seek.get() <= at);
-                if let Some(&(seek, nbytes)) = i.checked_sub(1).and_then(|i| u.blobs.get(i))
-                    && at < seek.get().saturating_add(u64::from(nbytes))
-                {
-                    out.push((seek, nbytes));
-                }
-            }
-            Ok(out)
-        }
-        _ => Ok(Vec::new()),
+/// file as it was, whose records of blobs are `records`.
+fn payload(
+    reader: &File,
+    records: &Records,
+    key: &KeyHeader,
+    allowed: &mut Allowance,
+) -> Result<Records> {
+    if key.class_name != "ROOT::RNTuple" {
+        return Ok(reader.tree_at(key)?.basket_records());
     }
+    let anchor = reader.read_object(key, &key.name)?;
+    let meta = crate::ntuple::metadata_within(reader, &anchor, allowed)?;
+    let blobs = meta.blob_offsets(reader, allowed)?.into_iter();
+    Ok(blobs.filter_map(|at| record_of(records, at)).collect())
+}
+
+/// The one of `records`, in file order, that holds the data at `at`: a blob
+/// says where its data is, not its record.
+fn record_of(records: &Records, at: u64) -> Option<(FileOffset, u32)> {
+    let i = records.partition_point(|&(seek, _)| seek.get() <= at);
+    let &(seek, nbytes) = i.checked_sub(1).and_then(|i| records.get(i))?;
+    (at < seek.get().saturating_add(u64::from(nbytes))).then_some((seek, nbytes))
 }
 
 /// Records that may be freed, those that overlap taken as one: a byte of it
@@ -244,29 +302,61 @@ pub(super) fn garbage(
         last: FileOffset::new(u64::MAX),
     });
     // A directory that cannot be read may hold any of them.
-    let Ok(all_read) = mark_used(file, u, &mut found) else {
+    let Some(all_read) = if_read(mark_used(file, u, &mut found))? else {
         return Ok(Vec::new());
     };
     // Of what was not read, one thing is known: it uses baskets and blobs.
     // What is freed then is a record that is none, by its own key, not only
     // by what a key list says is there.
+    let mut unused: Vec<Candidate> = found.unused().collect();
+    if !all_read {
+        unused.retain(|c| !c.data);
+        let Some(keys) = if_read(are_keys(u, &unused))? else {
+            return Ok(Vec::new());
+        };
+        let mut keys = keys.into_iter();
+        unused.retain(|_| keys.next().unwrap_or(false));
+    }
+    Ok(unused.into_iter().map(|c| c.place).collect())
+}
+
+/// What was read, or nothing if the bytes are damaged. A source that fails
+/// is an error: it says nothing of the bytes.
+fn if_read<T>(read: Result<T>) -> Result<Option<T>> {
+    match read {
+        Err(e) if e.source_failed() => Err(e),
+        read => Ok(read.ok()),
+    }
+}
+
+/// Whether each of `candidates` is, by what is there, a record with a key
+/// that is not of a basket, a blob or an anchor.
+fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
     let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
-    let mut window = Window::new();
-    let mut is_key = |place: &FreeSegment| {
-        let at = place.first;
-        reused.contains(&at)
-            || (window.key(u.reader.source(), at, u.old_end)).is_some_and(|key| {
+    // As much of each as the longest of keys takes, but for one whose title
+    // is a text: that is left unused.
+    let head = |c: &Candidate| {
+        let len = c.place.last.get() - c.place.first.get();
+        (c.place.first, u32::try_from(len.min(4095)).unwrap_or(0) + 1)
+    };
+    let mut out = Vec::with_capacity(candidates.len());
+    for batch in batches(candidates, head) {
+        let reader = holding(&u.reader, batch, head)?;
+        for c in batch {
+            let (at, n) = head(c);
+            let bytes = reader.stored_record(at, n)?;
+            let key = KeyHeader::decode(&mut RBuffer::new(&bytes, 0).at(at));
+            let is_key = key.is_ok_and(|key| {
                 !matches!(
                     key.class_name.as_str(),
                     "TBasket" | "RBlob" | "ROOT::RNTuple"
-                ) && segment(at, key.nbytes).last >= place.last
-            })
-    };
-    Ok(found
-        .unused()
-        .filter(|c| all_read || (!c.data && is_key(&c.place)))
-        .map(|c| c.place)
-        .collect())
+                ) && key.seek_key == at
+                    && segment(at, key.nbytes).last >= c.place.last
+            });
+            out.push(is_key || reused.contains(&at));
+        }
+    }
+    Ok(out)
 }
 
 /// What a key says of its record, but for names: keys on one record are read
@@ -278,13 +368,12 @@ fn said(key: &KeyHeader) -> Said {
 }
 
 /// Marks what the keys left in the file refer to: keys, key lists and, if
-/// some may be freed, baskets, and the first byte of each blob of an
-/// `RNTuple`, which tells its record. Whether everything that may use a
+/// some may be freed, baskets and blobs. Whether everything that may use a
 /// basket or a blob was read.
 ///
 /// # Errors
 ///
-/// Those of reading a directory that stays.
+/// Those of reading a directory that stays, and of the source.
 fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Result<bool> {
     let data = found.all.iter().any(|c| c.data);
     let mut all_read = data;
@@ -297,9 +386,7 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
     let copied: HashMap<FileOffset, _> = (u.copied.iter())
         .map(|(at, from, key)| (*at, (from, key)))
         .collect();
-    let len = u.reader.len();
-    let mut directories = Allowance::of_directories(len);
-    let mut objects = Allowance::of_file(len);
+    let mut directories = Allowance::of_directories(u.reader.len());
     // The records read, by where they are. The directories this session
     // loaded are as it leaves them, the others as they were.
     let mut read: HashMap<FileOffset, Said> = HashMap::new();
@@ -309,7 +396,18 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
         found.mark_record((dir.record.seek_keys, dir.record.nbytes_keys));
         left.extend(dir.keys.iter().cloned());
     }
-    while let Some(key) = left.pop() {
+    // The directories of the next level, and the objects to read.
+    let mut level: Vec<KeyHeader> = Vec::new();
+    let mut objects: Vec<KeyHeader> = Vec::new();
+    loop {
+        if left.is_empty() {
+            for (record, keys) in read_directories(&u.reader, &level, &mut directories)? {
+                found.mark_record((record.seek_keys, record.nbytes_keys));
+                left.extend(keys);
+            }
+            level.clear();
+        }
+        let Some(key) = left.pop() else { break };
         found.mark_record((key.seek_key, key.nbytes));
         if !key.is_directory() && !all_read {
             continue;
@@ -322,9 +420,7 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
         }
         read.insert(key.seek_key, said(&key));
         if key.is_directory() {
-            let (record, keys) = directory(u, &key, &mut directories)?;
-            found.mark_record((record.seek_keys, record.nbytes_keys));
-            left.extend(keys);
+            level.push(key);
             continue;
         }
         if let Some(baskets) = put.get(&key.seek_key) {
@@ -336,47 +432,69 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
         }
         if let Some((from, key)) = copied.get(&key.seek_key) {
             let bytes = from.read_object(key, &key.name);
-            all_read = bytes.is_ok_and(|bytes| !names_a_branch(&bytes));
+            all_read = if_read(bytes)?.is_some_and(|bytes| !names_a_branch(&bytes));
             continue;
         }
         // The rest of what this session wrote has its data past the old
         // end, but for what a tree or an `RNTuple` has of the old one it
         // goes on from.
-        let old = key.seek_key < u.old_end && !reused.contains(&key.seek_key);
-        let key = match continued.get(&key.seek_key) {
-            Some(&from) => from,
-            None if old => &key,
-            None => continue,
-        };
-        match uses(u, key, &mut objects) {
-            Ok(records) => records.into_iter().for_each(|r| found.mark_record(r)),
-            Err(_) => all_read = false,
+        if let Some(&from) = continued.get(&key.seek_key) {
+            objects.push(from.clone());
+        } else if key.seek_key < u.old_end && !reused.contains(&key.seek_key) {
+            objects.push(key);
         }
     }
-    Ok(all_read)
+    Ok(all_read && if_read(mark_objects(u, &objects, found))?.is_some())
+}
+
+/// Marks the baskets and blobs that `objects` of the old file refer to.
+///
+/// # Errors
+///
+/// Those of reading one: what the rest refer to is not marked.
+fn mark_objects(u: &UpdateState, objects: &[KeyHeader], found: &mut Candidates) -> Result<()> {
+    let mut allowed = Allowance::of_file(&u.reader);
+    for batch in batches(objects, place) {
+        for key in batch {
+            allowed.take(u64::from(key.nbytes), u64::from(key.obj_len))?;
+        }
+        let reader = holding(&u.reader, batch, place)?;
+        for key in batch {
+            for record in uses(&reader, &u.blobs, key, &mut allowed)? {
+                found.mark_record(record);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The baskets and blobs the object under `key` refers to, whatever its
-/// class: a tree may be in a list, or in another tree's.
-fn uses(u: &UpdateState, key: &KeyHeader, allowed: &mut Allowance) -> Result<Records> {
-    allowed.take(u64::from(key.nbytes), u64::from(key.obj_len))?;
-    let bytes = u.reader.read_object(key, &key.name)?;
+/// class: a tree may be in a list, or in another tree's. Of a blob, all of
+/// its record, one of `records`.
+pub(super) fn uses(
+    reader: &File,
+    records: &Records,
+    key: &KeyHeader,
+    allowed: &mut Allowance,
+) -> Result<Records> {
+    let bytes = reader.read_object(key, &key.name)?;
     if matches!(
         key.class_name.as_str(),
         "ROOT::RNTuple" | "ROOT::Experimental::RNTuple"
     ) {
-        let meta = crate::ntuple::metadata_within(&u.reader, &bytes, allowed)?;
-        let blobs = meta.blob_offsets(&u.reader, allowed)?;
+        let meta = crate::ntuple::metadata_within(reader, &bytes, allowed)?;
+        let blobs = meta.blob_offsets(reader, allowed)?.into_iter();
+        // Of a blob in no record found, only where it starts is known.
+        let rest = |at| (FileOffset::new(at), u32::MAX);
         return Ok(blobs
-            .into_iter()
-            .map(|at| (FileOffset::new(at), 1))
+            .map(|at| record_of(records, at).unwrap_or(rest(at)))
             .collect());
     }
-    if !names_a_branch(&bytes) && !is_tree(&u.reader, &key.class_name) {
+    if !names_a_branch(&bytes) {
         return Ok(Vec::new());
     }
     drop(bytes);
-    match u.reader.object_at(key, key.name.clone(), true)? {
+    match reader.object_at(key, key.name.clone(), true)? {
         (Value::Object(object), _) => baskets_in(&object),
         _ => Err(hidden(&key.class_name)),
     }
@@ -497,6 +615,17 @@ mod tests {
         }
         let twice = [(12, 1), (12, 9), (52, 1), (12, 1)];
         assert_eq!(left(&keys, &data, &twice), [(30, 30)]);
+    }
+
+    /// A batch is what fits in `BATCH`, and at least one record.
+    #[test]
+    fn batches_hold_so_many_bytes() {
+        let half = u32::try_from(BATCH / 2).expect("a size");
+        let sizes = [half, half, 1, half, half, 3 * half, 0, 1];
+        let place = |&n: &u32| (at(0), n);
+        let cut: Vec<_> = batches(&sizes, place).map(<[u32]>::len).collect();
+        assert_eq!(cut, [2, 2, 1, 1, 2]);
+        assert_eq!(batches(&[], place).count(), 0);
     }
 
     /// Of a tree in a list, of one in a tree's own list, and of a table of

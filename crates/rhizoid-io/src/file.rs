@@ -1,6 +1,7 @@
 //! Reading: [`File`], [`Directory`], [`KeyInfo`].
 
 use core::fmt;
+use core::ops::Range;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -381,6 +382,35 @@ pub(crate) fn fetch(
     }
 }
 
+/// A source with parts of it in memory, in file order.
+struct Held {
+    source: Arc<dyn ReadAt>,
+    parts: Vec<(Range<FileOffset>, bytes::Bytes)>,
+}
+
+impl ReadAt for Held {
+    fn len(&self) -> std::io::Result<u64> {
+        self.source.len()
+    }
+
+    fn read_at(&self, range: Range<FileOffset>) -> std::io::Result<bytes::Bytes> {
+        let i = self.parts.partition_point(|(r, _)| r.start <= range.start);
+        let held = i.checked_sub(1).and_then(|i| self.parts.get(i));
+        if let Some((at, bytes)) = held
+            && let Ok(from) = usize::try_from(range.start.get() - at.start.get())
+            && let Ok(n) = usize::try_from(range.end.get().saturating_sub(range.start.get()))
+            && from.checked_add(n).is_some_and(|to| to <= bytes.len())
+        {
+            return Ok(bytes.slice(from..from + n));
+        }
+        self.source.read_at(range)
+    }
+
+    fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> std::io::Result<Vec<bytes::Bytes>> {
+        self.source.read_ranges(ranges)
+    }
+}
+
 /// What reading objects of a file may still take, all together: bytes read
 /// of the file, and bytes those decompress to. Records do not overlap, so
 /// each read once they are no more than the file has; in a crafted file, any
@@ -392,14 +422,13 @@ pub(crate) struct Allowance {
 }
 
 impl Allowance {
-    /// What the records of a file of `len` bytes take, each read once, with
-    /// room for the few that `RNTuple`s share (page lists).
-    pub(crate) fn of_file(len: u64) -> Self {
+    /// What the objects of `file` take, each read once, with room for the
+    /// few records that `RNTuple`s share (page lists). They are decompressed
+    /// one at a time: how much in all bounds the time, not the memory.
+    pub(crate) fn of_file(file: &File) -> Self {
         Self {
-            stored: len.saturating_mul(2),
-            decoded: len
-                .saturating_mul(DECODED_PER_BYTE)
-                .saturating_add(64 << 20),
+            stored: file.len().saturating_mul(2),
+            decoded: file.read_budget(),
         }
     }
 
@@ -430,8 +459,8 @@ impl Allowance {
         let left = |have: u64, n: u64| {
             have.checked_sub(n).ok_or_else(|| {
                 Error::limit_exceeded(
-                    "the file's keys refer to more bytes than it can hold: they overlap, or \
-                     expand to far more than any ROOT file does",
+                    "what the file's keys refer to is too much to read: more than twice the \
+                     bytes of the file, so they overlap, or more than an update decompresses",
                 )
             })
         };
@@ -1153,6 +1182,24 @@ impl File {
         )
         .context(Context::Key(path.to_owned()))?;
         Ok((record, keys))
+    }
+
+    /// The same file, with the records at `places` read at once, in as few
+    /// requests as the source makes of them, and served from memory. Those
+    /// past the end of the file are left to the read that asks for them.
+    pub(crate) fn holding(&self, places: &[(FileOffset, u32)]) -> Result<Self> {
+        let mut ranges: Vec<_> = places
+            .iter()
+            .filter_map(|&(at, n)| Some(at..at.checked_add(u64::from(n))?))
+            .filter(|r| r.end.get() <= self.inner.len && r.start < r.end)
+            .collect();
+        ranges.sort_unstable_by_key(|r| (r.start, r.end));
+        ranges.dedup();
+        let parts = self.source.read_ranges(&ranges)?;
+        Ok(self.with_source(Arc::new(Held {
+            source: Arc::clone(&self.source),
+            parts: ranges.into_iter().zip(parts).collect(),
+        })))
     }
 
     /// What the key `key` holds, `full` its path; see [`Directory::value`].
@@ -1934,9 +1981,30 @@ mod tests {
         // Neither part of one that is refused is taken.
         assert!(allowed.take(41, 0).is_err() && allowed.take(0, 31).is_err());
         assert!(allowed.take(40, 30).is_ok() && allowed.take(0, 1).is_err());
-        let mut allowed = Allowance::of_file(10);
-        assert_eq!(allowed.decoded(), (64 << 20) + 640);
-        assert!(allowed.take(20, 0).is_ok() && allowed.take(1, 0).is_err());
+    }
+
+    /// What is held is not read again; what is not, or only in part, is.
+    #[test]
+    fn records_held_are_read_once() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root");
+        let bytes = std::fs::read(path).expect("read");
+        let source = crate::io::Counted::new(bytes.clone());
+        let stats = source.stats_handle();
+        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let at = |a: u64, n: u32| (FileOffset::new(a), n);
+        let before = stats().calls;
+        let past = at(bytes.len() as u64 - 1, 2);
+        let held = file.holding(&[at(200, 50), at(100, 20), at(100, 20), past]);
+        let held = held.expect("held");
+        assert_eq!(stats().calls, before + 1);
+        let read = |a: usize, b: usize| {
+            let range = FileOffset::new(a as u64)..FileOffset::new(b as u64);
+            let read = held.source().read_at(range).expect("read");
+            assert_eq!(read[..], bytes[a..b]);
+            stats().calls - before
+        };
+        assert_eq!([read(100, 120), read(105, 110), read(249, 250)], [1; 3]);
+        assert_eq!([read(119, 121), read(90, 101), read(0, 9)], [2, 3, 4]);
     }
 
     /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
