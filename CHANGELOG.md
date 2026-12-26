@@ -132,7 +132,8 @@ All notable changes, per release.
   or a file that is too short, are recovered from, and a read that fails
   during the recovery is an error too. Strict reading, and updates, said of
   an answer cut short (`UnexpectedEof`) that the file was damaged. The
-  async API was right.
+  async API was right, but for a source that answers fewer bytes than were
+  asked: that is an error of the source now, not of the file.
 - A read that fails while a file is opened or checked says where in the file
   it was, and what was read: "cannot read the key list: … (at offset
   0x1f3a0)".

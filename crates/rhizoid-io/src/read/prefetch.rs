@@ -113,10 +113,9 @@ impl Prefetched {
         for (r, b) in ranges.iter().zip(bytes) {
             let (start, end) = (r.start.get(), r.end.get());
             if u64::try_from(b.len()).ok() != Some(end.saturating_sub(start)) {
-                return Err(Error::unexpected_eof(format!(
-                    "the source answered {} bytes for {start}..{end}",
-                    b.len()
-                )));
+                // Of the source, not of the file: no damage to recover from.
+                let message = format!("the source answered {} bytes for {start}..{end}", b.len());
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message).into());
             }
             chunks.insert(start, b);
         }
@@ -289,10 +288,11 @@ pub(super) fn at_once<H: SyncReadable, T>(
     let store = Arc::new(Prefetched::of(Arc::clone(&source)));
     let fetched = handle.with_source(Arc::clone(&store) as _);
     for step in 0..MAX_STEPS {
-        let plans = columns
-            .iter()
-            .filter_map(|c| fetched.plan_step(&c.name, c.wanted, runs, step));
-        let plans: Vec<_> = plans.collect();
+        let plans = columns.iter().filter_map(|c| {
+            let plan = fetched.plan_step(&c.name, c.wanted, runs, step);
+            plan.transpose()
+        });
+        let plans = plans.collect::<Result<Vec<_>>>()?;
         if plans.is_empty() {
             break;
         }

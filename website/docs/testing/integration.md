@@ -248,7 +248,7 @@ directory handle of one file refused by another.
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
   changes) are retried or reported, never decoded; the over-read bound holds.
 - `source_errors.rs`: a source that fails at any place, with errors of eight kinds, is the
-  error of what read it, sync and async (opening, recovery, `check`, an update), and never
+  error of what read it, sync and async (opening, recovery, `check`, an update, a batch), and never
   damage; the same file cut short or not closed still recovers.
 - `one_request.rs`: several columns read together, of a tree, an RNTuple or a chain, are
   fetched in one call to the source and are what each reads alone.

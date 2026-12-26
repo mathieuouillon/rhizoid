@@ -670,7 +670,8 @@ pub trait SyncReadable: Readable {
     #[doc(hidden)]
     fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>>;
     /// The same, in steps: what step `step` fetches, which may read what
-    /// the ones before it fetched to say where it is. `None` past the last.
+    /// the ones before it fetched to say where it is. `None` past the last;
+    /// an error if the source fails.
     #[doc(hidden)]
     fn plan_step(
         &self,
@@ -678,8 +679,8 @@ pub trait SyncReadable: Readable {
         wanted: Wanted,
         runs: &[Range<u64>],
         step: usize,
-    ) -> Option<Vec<Range<FileOffset>>> {
-        (step == 0).then(|| self.plan(name, wanted, runs))
+    ) -> Result<Option<Vec<Range<FileOffset>>>> {
+        Ok((step == 0).then(|| self.plan(name, wanted, runs)))
     }
     /// The source to fetch the bytes of several columns from in one call, if
     /// it is one where that may be quicker.

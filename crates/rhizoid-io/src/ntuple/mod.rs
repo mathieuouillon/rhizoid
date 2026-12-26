@@ -642,13 +642,42 @@ impl Need {
 }
 
 /// What a read needs of each column, and how it was found.
-struct Needs {
+struct Needs<'a> {
     columns: Vec<(Alternatives, Need)>,
     /// How many collections deep the offsets are read, to say where the
     /// items are.
     levels: usize,
     /// Whether there was a collection that deep.
     reached: bool,
+    /// The error of the source, if it failed while offsets were read.
+    failed: Option<Error>,
+    /// What reads the offsets, all within the budget of one read.
+    reading: Reading<'a>,
+}
+
+impl Needs<'_> {
+    /// What is needed of the items of the elements `need`, at `level`
+    /// collections deep: those `of` reads the place of, if that deep the
+    /// offsets are read. Where they cannot be, nothing: reading says why, but
+    /// for a source that fails, which is not asked again.
+    fn items(&mut self, need: &Need, level: usize, of: &Place<'_>) -> Need {
+        let Need::Elements(ranges) = need else {
+            return Need::Clusters;
+        };
+        if level >= self.levels {
+            return Need::Clusters;
+        }
+        self.reached |= level + 1 == self.levels;
+        let mut items = of(&self.reading, ranges).unwrap_or_else(|e| {
+            if e.source_failed() {
+                self.failed.get_or_insert(e);
+            }
+            Vec::new()
+        });
+        // No items are read too: of the page they would be in.
+        items.retain(|r| r.start <= r.end);
+        Need::Elements(union(items))
+    }
 }
 
 /// Where the items of each of some ranges of elements are, as their offsets
@@ -727,8 +756,11 @@ impl SyncReadable for RNTuple {
         _: Wanted,
         runs: &[Range<u64>],
         step: usize,
-    ) -> Option<Vec<Range<FileOffset>>> {
-        RNTuple::plan_step(self, &self.target(name).ok()?, runs, step)
+    ) -> Result<Option<Vec<Range<FileOffset>>>> {
+        let Ok(target) = self.target(name) else {
+            return Ok(None);
+        };
+        RNTuple::plan_step(self, &target, runs, step).map_err(|e| self.reading(name, e))
     }
     fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
         self.file.batch_source()
@@ -1095,12 +1127,16 @@ impl RNTuple {
     /// all of the clusters read whole. Each one after has the items of
     /// collections (and variants) one level deeper, of clusters read in
     /// part: the offsets the step before fetched say which.
+    ///
+    /// # Errors
+    ///
+    /// The source's, if it fails.
     pub(crate) fn plan_step(
         &self,
         target: &Target,
         runs: &[Range<u64>],
         step: usize,
-    ) -> Option<Vec<Range<FileOffset>>> {
+    ) -> Result<Option<Vec<Range<FileOffset>>>> {
         let whole = |c: &Cluster| {
             let entries = entries_of(c);
             let run = runs.get(runs.partition_point(|r| r.end < entries.end));
@@ -1108,20 +1144,26 @@ impl RNTuple {
         };
         let in_part = |c: &Cluster| meets(runs, &entries_of(c)) && !whole(c);
         if step > 0 && !self.inner.model.clusters.iter().any(in_part) {
-            return None;
+            return Ok(None);
         }
         let needs = self.needs(target, runs, step);
-        (step == 0 || needs.reached).then(|| self.pages_of(&needs.columns, &whole))
+        match needs.failed {
+            Some(e) => Err(e),
+            None if step > 0 && !needs.reached => Ok(None),
+            None => Ok(Some(self.pages_of(&needs.columns, &whole))),
+        }
     }
 
     /// What reading `target` over entries `runs` needs of each column. Where
     /// the items of collections are is read `levels` deep.
-    fn needs(&self, target: &Target, runs: &[Range<u64>], levels: usize) -> Needs {
+    fn needs(&self, target: &Target, runs: &[Range<u64>], levels: usize) -> Needs<'_> {
         let m = &self.inner.model;
         let mut needs = Needs {
             columns: Vec::new(),
             levels,
             reached: false,
+            failed: None,
+            reading: Reading::new(self, self.file.read_budget()),
         };
         // Of a member of a collection, the collection's offsets, and the
         // member's values in its items.
@@ -1133,7 +1175,7 @@ impl RNTuple {
                 Via::Collection(c) => {
                     let mut items = Need::Clusters;
                     if let Kind::Collection { index, children } = m.kind_of(*c) {
-                        items = self.items(&need, level, &mut needs, &|reading, ranges| {
+                        items = needs.items(&need, level, &|reading, ranges| {
                             reading.items_of(index, &|c| m.first_of(children, c), ranges)
                         });
                         needs.columns.push((index.clone(), need.with_previous()));
@@ -1151,7 +1193,7 @@ impl RNTuple {
                         alternatives,
                     } = m.kind_of(*variant)
                     {
-                        items = self.items(&need, level, &mut needs, &|reading, ranges| {
+                        items = needs.items(&need, level, &|reading, ranges| {
                             reading.held_as(switch, alternatives, *alternative, ranges)
                         });
                         needs.columns.push((switch.clone(), need));
@@ -1163,24 +1205,6 @@ impl RNTuple {
         }
         self.plan_field(target.id, need, &mut needs, level, 0);
         needs
-    }
-
-    /// What is needed of the items of the elements `need`, at `level`
-    /// collections deep: those `of` reads the place of, if that deep the
-    /// offsets are read. Where they cannot be, nothing: reading says why.
-    fn items(&self, need: &Need, level: usize, needs: &mut Needs, of: &Place<'_>) -> Need {
-        let Need::Elements(ranges) = need else {
-            return Need::Clusters;
-        };
-        if level >= needs.levels {
-            return Need::Clusters;
-        }
-        needs.reached |= level + 1 == needs.levels;
-        let reading = Reading::new(self, self.file.read_budget());
-        let mut items = of(&reading, ranges).unwrap_or_default();
-        // No items are read too: of the page they would be in.
-        items.retain(|r| r.start <= r.end);
-        Need::Elements(union(items))
     }
 
     /// Where the pages are that hold the elements needed of each column, of
@@ -1246,7 +1270,7 @@ impl RNTuple {
         out
     }
 
-    fn plan_field(&self, id: u32, need: Need, out: &mut Needs, level: usize, depth: usize) {
+    fn plan_field(&self, id: u32, need: Need, out: &mut Needs<'_>, level: usize, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -1261,14 +1285,14 @@ impl RNTuple {
                 index,
                 bytes: chars,
             } => {
-                let items = self.items(&need, level, out, &|reading, ranges| {
+                let items = out.items(&need, level, &|reading, ranges| {
                     reading.items_of(index, &|c| m.first_element(chars, c), ranges)
                 });
                 out.columns.push((index.clone(), need.with_previous()));
                 out.columns.push((chars.clone(), items));
             }
             Kind::Collection { index, children } => {
-                let items = self.items(&need, level, out, &|reading, ranges| {
+                let items = out.items(&need, level, &|reading, ranges| {
                     reading.items_of(index, &|c| m.first_of(children, c), ranges)
                 });
                 out.columns.push((index.clone(), need.with_previous()));
@@ -1286,7 +1310,7 @@ impl RNTuple {
                 alternatives,
             } => {
                 for (i, &a) in alternatives.iter().enumerate() {
-                    let items = self.items(&need, level, out, &|reading, ranges| {
+                    let items = out.items(&need, level, &|reading, ranges| {
                         reading.held_as(switch, alternatives, i, ranges)
                     });
                     self.plan_field(a, items, out, level + 1, d);
@@ -1552,10 +1576,14 @@ impl RNTuple {
         selection: &EntrySelection,
         values: bool,
     ) -> Result<Column> {
-        self.read_target(target, selection, values).map_err(|e| {
-            e.with_context(Context::Column(path.to_owned()))
-                .with_context(Context::Key(self.inner.path.clone()))
-        })
+        self.read_target(target, selection, values)
+            .map_err(|e| self.reading(path, e))
+    }
+
+    /// `e`, met reading the field `path`.
+    fn reading(&self, path: &str, e: Error) -> Error {
+        e.with_context(Context::Column(path.to_owned()))
+            .with_context(Context::Key(self.inner.path.clone()))
     }
 
     fn read_target(
@@ -1720,6 +1748,29 @@ impl Reading<'_> {
         self.last.borrow_mut().insert(column, last);
     }
 
+    /// The pages of a column that hold any of `wanted`, sorted ranges of its
+    /// elements, and where each is.
+    fn pages_holding(&self, alts: &[u32], wanted: &[Range<u64>]) -> Vec<(PageAt, format::Page)> {
+        let mut plan = Vec::new();
+        for (c, cl) in self.inner.model.clusters.iter().enumerate() {
+            let pick = alts.iter().find_map(|&col| {
+                let cp = cl.columns.get(usize::try_from(col).ok()?)?;
+                Some((col, cp, cp.first_element?))
+            });
+            let Some((col, cp, mut start)) = pick else {
+                continue;
+            };
+            for page in &cp.pages {
+                let end = start + page.elements;
+                if meets(wanted, &(start..end)) && page.elements > 0 {
+                    plan.push(((c, col, start), *page));
+                }
+                start = end;
+            }
+        }
+        plan
+    }
+
     /// Fetches and decodes the pages of a column that hold `range`.
     fn segments(&self, alts: &[u32], range: &Range<u64>) -> Result<Vec<Segment>> {
         self.segments_of(alts, core::slice::from_ref(range))
@@ -1738,24 +1789,8 @@ impl Reading<'_> {
             .map(|r| r.start.saturating_add(1)..r.end)
             .collect();
         let m = &self.inner.model;
-        let mut plan = Vec::new();
-        for (c, cl) in m.clusters.iter().enumerate() {
-            let pick = alts.iter().find_map(|&col| {
-                let cp = cl.columns.get(usize::try_from(col).ok()?)?;
-                Some((col, cp, cp.first_element?))
-            });
-            let Some((col, cp, mut start)) = pick else {
-                continue;
-            };
-            for page in &cp.pages {
-                let end = start + page.elements;
-                if meets(wanted, &(start..end)) && page.elements > 0 {
-                    plan.push(((c, col, start), *page));
-                }
-                start = end;
-            }
-        }
-        let plan: Vec<_> = plan
+        let plan: Vec<_> = self
+            .pages_holding(alts, wanted)
             .into_iter()
             .map(|(at, page)| (at, page, self.kept_page(at, &page)))
             .collect();
@@ -2997,6 +3032,31 @@ mod tests {
             }
         }
         assert!(nested > 0, "no list of lists");
+    }
+
+    /// The offsets read to say what to fetch, of every level of collections,
+    /// take from the budget of one read; past it nothing more is planned.
+    #[test]
+    fn plans_are_within_the_budget_of_one_read() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_ntuple_types.root"
+        );
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let nt = file.root().keys().find_map(|k| file.rntuple(k.name()).ok());
+        let nt = nt.expect("an RNTuple");
+        let fields = nt.fields();
+        let nested = |f: &&Field<'_>| f.type_name().starts_with("std::vector<std::vector");
+        let field = fields.iter().find(nested).expect("a list of lists");
+        let target = nt.target(field.name()).expect("target");
+        let left = |levels| {
+            let needs = nt.needs(&target, core::slice::from_ref(&(0..nt.len())), levels);
+            assert_eq!(needs.reached, levels > 0);
+            needs.reading.left.get()
+        };
+        assert_eq!(left(0), file.read_budget());
+        assert!(left(1) < left(0));
+        assert!(left(2) < left(1));
     }
 
     /// What a read counts, to the byte: columns and their names, strings,
