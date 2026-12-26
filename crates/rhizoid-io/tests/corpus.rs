@@ -947,9 +947,9 @@ fn open(path: &str) -> rhizoid_io::Result<File> {
     let options = ReadOptions::new().deep_threads(true);
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return File::open_url(path, options);
+        return options.open_url(path);
     }
-    File::open(path, options)
+    options.open(path)
 }
 
 /// The files to compare: the URLs of the list `RHIZOID_CORPUS_LIST`

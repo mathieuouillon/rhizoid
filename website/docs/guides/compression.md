@@ -10,7 +10,7 @@ Every codec ROOT writes, in pure Rust, in both directions.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Algorithm, Compression, FileWriter, WriteOptions};
+use rhizoid_io::{Algorithm, Compression, WriteOptions};
 
 # let h = rhizoid_io::objects::Named::new("h", "x".repeat(4000));
 for c in [
@@ -21,7 +21,7 @@ for c in [
     Compression::lzma::<7>(),
     Compression::new(Algorithm::OldRoot, 1)?,   // chosen at run time
 ] {
-    let f = FileWriter::create("c.root", WriteOptions::new().compression(c))?;
+    let f = WriteOptions::new().compression(c).create("c.root")?;
     f.put("h", &h)?;
     f.finish()?;
     println!("{:>4}: {} bytes", c.setting(), std::fs::metadata("c.root")?.len());
@@ -99,13 +99,13 @@ blocks).
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{Compression, FileWriter, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{Compression, Root, TreeOptions, WriteOptions};
 
 #[derive(Root)]
 struct Event { x: f64 }
 
 let options = WriteOptions::new().compression(Compression::lzma::<7>());
-let f = FileWriter::create("archive.root", options)?;
+let f = options.create("archive.root")?;
 // Read whole, from tape: large baskets, for the best ratio.
 let options = TreeOptions::new().basket_bytes(4 << 20);
 let mut t = f.tree::<Event>("t", options)?;

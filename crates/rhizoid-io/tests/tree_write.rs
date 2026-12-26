@@ -102,8 +102,10 @@ fn write_every(path: &Path, options: TreeOptions) {
 }
 
 fn write_every_with(path: &Path, options: TreeOptions, compression: Compression) {
-    let f =
-        FileWriter::create(path, WriteOptions::default().compression(compression)).expect("open");
+    let f = WriteOptions::default()
+        .compression(compression)
+        .create(path)
+        .expect("open");
     let mut t = f
         .tree::<Every>("t", options.title("every leaf type"))
         .expect("write");
@@ -758,7 +760,9 @@ fn root_and_uproot_read_zstd_at_every_level() {
     }
     let rows: Vec<Every> = (0..30_000).map(row).collect();
     let write = |path: &Path, compression: Compression| {
-        let f = FileWriter::create(path, WriteOptions::default().compression(compression))
+        let f = WriteOptions::default()
+            .compression(compression)
+            .create(path)
             .expect("open");
         let mut t = f.tree::<Every>("t", TreeOptions::new()).expect("write");
         t.extend(&rows).expect("write");
@@ -1251,7 +1255,7 @@ fn many_compressed_baskets_read_in_order() {
         .collect();
     let path = out("many_baskets.root");
     let options = WriteOptions::default().compression(Compression::zlib::<1>());
-    let out = FileWriter::create(&path, options).expect("open");
+    let out = options.create(&path).expect("open");
     let mut writer = out
         .tree::<Many>("t", TreeOptions::default().basket_bytes(512))
         .expect("write");

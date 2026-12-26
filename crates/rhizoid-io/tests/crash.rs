@@ -179,7 +179,9 @@ fn content(bytes: &[u8]) -> Result<String, String> {
         Ok(())
     }
     let options = ReadOptions::default().strictness(rhizoid_io::Strictness::Strict);
-    let file = File::from_source(bytes.to_vec(), options).map_err(|e| e.to_string())?;
+    let file = options
+        .open_source(bytes.to_vec())
+        .map_err(|e| e.to_string())?;
     if !file.diagnostics().is_empty() {
         return Err(format!("diagnostics: {:?}", file.diagnostics()));
     }
@@ -223,12 +225,10 @@ impl WriteAt for Mem {
 /// A second update of `bytes`: adds `second` and a subdirectory.
 fn second_update(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let data = Arc::new(Mutex::new(bytes.to_vec()));
-    let f = FileWriter::update_in(
-        bytes.to_vec(),
-        Box::new(Mem(Arc::clone(&data))),
-        UpdateOptions::default().reproducible(true),
-    )
-    .map_err(|e| e.to_string())?;
+    let f = UpdateOptions::default()
+        .reproducible(true)
+        .update_in(bytes.to_vec(), Box::new(Mem(Arc::clone(&data))))
+        .map_err(|e| e.to_string())?;
     f.put("second", &Named::new("second", "after a crash"))
         .map_err(|e| e.to_string())?;
     let g = f.mkdir("a/g").map_err(|e| e.to_string())?;

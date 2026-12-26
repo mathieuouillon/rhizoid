@@ -253,12 +253,10 @@ fn copies_list_the_newest_cycle_first() {
     put(&f, "d", "a", "other in d").expect("write");
     f.finish().expect("write");
     let merged = dir.out("merged.root");
-    rhizoid_io::merge(
-        [&path, &other],
-        &merged,
-        MergeOptions::new().repeated(Repeated::Cycles),
-    )
-    .expect("merge");
+    MergeOptions::new()
+        .repeated(Repeated::Cycles)
+        .merge([&path, &other], &merged)
+        .expect("merge");
     let (top, d) = orders(&merged);
     assert_eq!(top, ["a;2", "a;1", "b;1", "d;1"]);
     assert_eq!(d, ["a;2", "a;1"]);

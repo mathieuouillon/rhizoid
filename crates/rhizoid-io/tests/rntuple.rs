@@ -396,7 +396,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted rntuple, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes, small_stack::options()) else {
+                let Ok(file) = small_stack::options().open_source(bytes) else {
                     return;
                 };
                 let Ok(nt) = file.rntuple("events") else { return };

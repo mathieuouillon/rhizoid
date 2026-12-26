@@ -206,7 +206,7 @@ fn writing_to_a_url_names_what_writes_there() {
         let url = format!("{scheme}://host.example/run.root");
         let created = FileWriter::create(&url, WriteOptions::new());
         assert_eq!(hint(created, &format!("cannot create `{url}`: ")), says);
-        let replaced = FileWriter::create(&url, WriteOptions::new().replace_on_finish(true));
+        let replaced = WriteOptions::new().replace_on_finish(true).create(&url);
         let message = replaced.as_ref().map(drop).expect_err("a URL").to_string();
         assert!(!message.contains("its directory"), "{message}");
         assert_eq!(hint(replaced, &format!("cannot create `{url}`: ")), says);
@@ -243,14 +243,14 @@ fn merge_and_compact_take_local_files() {
     let url = PathBuf::from("https://host.example/run.root");
     let from = "`merge` and `compact` read local files: copy it here first";
     let (merging, compacting) = (MergeOptions::new, CompactOptions::new);
-    let merged = rhizoid_io::merge([&here, &url], &to, merging());
+    let merged = merging().merge([&here, &url], &to);
     assert_eq!(hint(merged, "cannot open"), from);
-    let compacted = rhizoid_io::compact(&url, &to, compacting());
+    let compacted = compacting().compact(&url, &to);
     assert_eq!(hint(compacted, "cannot open"), from);
     let into = "`merge` and `compact` write a local file: write it here, then copy it there";
-    let merged = rhizoid_io::merge([&here], &url, merging());
+    let merged = merging().merge([&here], &url);
     assert_eq!(hint(merged, "cannot create"), into);
-    let compacted = rhizoid_io::compact(&here, &url, compacting());
+    let compacted = compacting().compact(&here, &url);
     assert_eq!(hint(compacted, "cannot create"), into);
 }
 

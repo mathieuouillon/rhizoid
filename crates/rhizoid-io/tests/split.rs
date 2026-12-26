@@ -265,7 +265,7 @@ fn split_tree_object_matches_roots() {
     let path = out("object.root");
     // ROOT's level, which `fCompress` holds.
     let options = WriteOptions::default().compression(rhizoid_io::Compression::zlib::<1>());
-    let f = FileWriter::create(&path, options).expect("open");
+    let f = options.create(&path).expect("open");
     let options = TreeOptions::default().title("user classes");
     let mut t = f.tree::<Rec>("t", options).expect("write");
     t.extend(rows()).expect("write");
@@ -307,11 +307,10 @@ struct One {
 #[test]
 fn collections_larger_than_their_members_are_refused() {
     let path = out("count.root");
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("open");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("open");
     let mut t = f.tree::<Rec>("t", TreeOptions::new()).expect("write");
     t.extend(rows()).expect("write");
     t.finish().expect("write");

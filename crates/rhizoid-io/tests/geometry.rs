@@ -9,8 +9,7 @@
 use std::path::Path;
 
 use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, ObjectIndex, ReadLimits, ReadOptions, Value,
-    WriteOptions,
+    DynObject, ErrorKind, File, ObjectIndex, ReadLimits, ReadOptions, Value, WriteOptions,
 };
 
 #[path = "support/corpus.rs"]
@@ -76,7 +75,10 @@ fn facts(geometry: &DynObject) -> Facts {
 
 fn open() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_geometry.root");
-    File::open(path, ReadOptions::new().deep_threads(true)).expect("open")
+    ReadOptions::new()
+        .deep_threads(true)
+        .open(path)
+        .expect("open")
 }
 
 fn volume(name: &str, shape: &str, nodes: usize) -> (String, String, String, usize) {
@@ -147,12 +149,18 @@ fn a_geometry_is_written_back() {
     let path = std::env::temp_dir().join(format!("rhizoid-geometry-{}.root", std::process::id()));
     let mut renamed = file.get_dyn("geometry").expect("geometry");
     assert!(rename(&mut renamed, "Ball", "Marble"));
-    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(&path)
+        .expect("write");
     f.put("geometry", &file.get_dyn("geometry").expect("write"))
         .expect("write");
     f.put("renamed", &renamed).expect("write");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    let back = ReadOptions::new()
+        .deep_threads(true)
+        .open(&path)
+        .expect("open");
     let raw = |f: &File| f.root().read_raw("geometry").expect("raw");
     assert_eq!(raw(&back), raw(&file));
     let read = back.get_dyn("renamed").expect("renamed");
@@ -255,7 +263,7 @@ fn entries_refer_to_their_own_object() {
 /// nodes nest deep: read on threads of rhizoid's own.
 fn geometry(name: &str) -> Option<File> {
     let options = ReadOptions::new().deep_threads(true);
-    corpus::file(name, &["geometries"]).map(|p| File::open(p, options).expect("open"))
+    corpus::file(name, &["geometries"]).map(|p| options.open(p).expect("open"))
 }
 
 /// Threads enough to read the geometries of the corpus: nEXO's take 56
@@ -270,7 +278,7 @@ fn reads_under_the_thread_limits(name: &str, key: &str) {
     let path = corpus::file(name, &["geometries"]).expect("in the corpus");
     let limits = ReadLimits::new().max_deep_threads(ENOUGH);
     let options = ReadOptions::new().deep_threads(true).limits(limits);
-    let file = File::open(&path, options).expect("open");
+    let file = options.open(&path).expect("open");
     let read = file.get_dyn(key);
     assert!(read.is_ok(), "{name}: {:?}", read.err());
 }
@@ -308,10 +316,16 @@ fn nexo_geometries_are_read() {
             file.diagnostics()
         );
         let path = std::env::temp_dir().join(format!("rhizoid-nexo-{}.root", std::process::id()));
-        let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
+        let f = WriteOptions::new()
+            .deep_threads(true)
+            .create(&path)
+            .expect("write");
         f.put("nEXOGeometry", &geometry).expect("write");
         f.finish().expect("write");
-        let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+        let back = ReadOptions::new()
+            .deep_threads(true)
+            .open(&path)
+            .expect("open");
         let raw = |f: &File| f.root().read_raw("nEXOGeometry").expect("raw");
         assert_eq!(raw(&back), raw(&file), "{name}");
         std::fs::remove_file(&path).ok();
@@ -346,10 +360,16 @@ fn an_edepsim_geometry_is_read() {
     assert_eq!(facts.first[2].3, 6);
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     let path = std::env::temp_dir().join(format!("rhizoid-edepsim-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("write");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(&path)
+        .expect("write");
     f.put("EDepSimGeometry", &geometry).expect("write");
     f.finish().expect("write");
-    let back = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    let back = ReadOptions::new()
+        .deep_threads(true)
+        .open(&path)
+        .expect("open");
     let raw = |f: &File| f.root().read_raw("EDepSimGeometry").expect("raw");
     assert!(raw(&back) == raw(&file), "not as ROOT wrote it");
     std::fs::remove_file(&path).ok();
@@ -429,7 +449,10 @@ fn moved_entries_count_from_where_they_were_written() {
 #[test]
 fn pointers_to_the_holder_of_a_member_are_null() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_holders.root");
-    let file = File::open(path, ReadOptions::new().deep_threads(true)).expect("open");
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open(path)
+        .expect("open");
     let tree = file.tree("holders").expect("tree");
     let branch = tree
         .branches()

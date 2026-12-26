@@ -545,14 +545,15 @@ pub(super) fn reader(
     source: impl rhizoid_source::ReadAt + 'static,
     deep_threads: bool,
 ) -> Result<crate::File> {
-    crate::File::from_source(source, strict().with_deep(Deep::update_read(deep_threads))).map_err(
-        |e| {
+    strict()
+        .with_deep(Deep::update_read(deep_threads))
+        .open_source(source)
+        .map_err(|e| {
             if e.kind() == ErrorKind::Strict {
                 return super::not_closed().with_source(e);
             }
             e
-        },
-    )
+        })
 }
 
 /// Whether the records bear a free segment out: it lies inside one of
@@ -1503,7 +1504,7 @@ mod tests {
         change: impl FnOnce(&FileWriter) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let sink = Shared::with(bytes);
-        let w = FileWriter::update_in(bytes.to_vec(), sink.clone(), options)?;
+        let w = options.update_in(bytes.to_vec(), sink.clone())?;
         change(&w)?;
         w.finish()?;
         Ok(sink.bytes())
@@ -1960,7 +1961,9 @@ mod tests {
     fn a_basket_of_no_size_is_not_freed() {
         let sink = Shared::default();
         let options = WriteOptions::new().compression(Compression::NONE);
-        let w = FileWriter::create_in(sink.clone(), "no-size.root", options).expect("create");
+        let w = options
+            .create_in(sink.clone(), "no-size.root")
+            .expect("create");
         let mut t = w
             .tree::<(i64,)>("t", crate::TreeOptions::new().column_names(["x"]))
             .expect("tree");
@@ -2022,7 +2025,9 @@ mod tests {
         };
         let sink = Shared::default();
         let options = WriteOptions::new();
-        let w = FileWriter::create_in(sink.clone(), "trees.root", options).expect("create");
+        let w = options
+            .create_in(sink.clone(), "trees.root")
+            .expect("create");
         w.put_tree("t", column(), crate::TreeOptions::new())
             .expect("t");
         w.put("d/n", &Named::new("n", "in d")).expect("d/n");
@@ -2456,7 +2461,9 @@ mod tests {
             let source = crate::io::Counted::new(bytes.clone());
             let stats = source.stats_handle();
             let options = UpdateOptions::default();
-            let w = FileWriter::update_in(source, Shared::with(&bytes), options).expect("open");
+            let w = options
+                .update_in(source, Shared::with(&bytes))
+                .expect("open");
             let opened = stats().calls;
             change(&w).expect("change");
             let changed = stats().calls;

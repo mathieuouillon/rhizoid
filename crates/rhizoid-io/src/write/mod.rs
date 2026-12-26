@@ -273,17 +273,17 @@ impl WriteOptions {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// use rhizoid_io::{File, ReadOptions, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-replace-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
     /// let options = WriteOptions::new().replace_on_finish(true);
-    /// let first = FileWriter::create(&path, options.clone())?;
+    /// let first = options.clone().create(&path)?;
     /// first.put("run", &Named::new("run", "first"))?;
     /// first.finish()?;
     ///
     /// // The job runs again, and fails.
-    /// let second = FileWriter::create(&path, options)?;
+    /// let second = options.create(&path)?;
     /// second.put("run", &Named::new("run", "second"))?;
     /// second.abort()?;
     ///

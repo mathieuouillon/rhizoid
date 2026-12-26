@@ -128,7 +128,7 @@ fn file_url(path: &Path) -> String {
 /// `x` of the tree of `tree`, read with `options`; `y`, in the tree's file,
 /// reads whatever `x`'s says.
 fn read_x(options: ReadOptions, tree: &Path) -> rhizoid_io::Result<Vec<i32>> {
-    let file = File::open(tree, options)?;
+    let file = options.open(tree)?;
     let tree = file.tree("paths")?;
     assert_eq!(
         tree.column::<f64>("y")?.read(..)?,
@@ -195,7 +195,7 @@ fn allowed_directories_are_read() {
     // A name next to the tree's file, with a directory allowed elsewhere.
     let next_to =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
-    let file = File::open(next_to, options()).expect("open");
+    let file = options().open(next_to).expect("open");
     let x = file
         .tree("elsewhere")
         .expect("tree")
@@ -521,7 +521,8 @@ fn urls_under_an_allowed_prefix_are_read() {
 /// `x` of the tree at `url`, read with `options`.
 #[cfg(feature = "http")]
 fn read_url(options: ReadOptions, url: &str) -> rhizoid_io::Result<Vec<i32>> {
-    File::open_url(url, options)?
+    options
+        .open_url(url)?
         .tree("paths")?
         .column::<i32>("x")?
         .read(..)
@@ -646,10 +647,14 @@ fn merges_and_compactions_read_other_files_as_allowed() {
     let allowed =
         || ReadOptions::new().other_files(OtherFiles::new().directory(fixture().join("baskets")));
     let merged = dir.0.join("merged.root");
-    rhizoid_io::merge([&tree, &tree], &merged, MergeOptions::new().read(allowed()))
+    MergeOptions::new()
+        .read(allowed())
+        .merge([&tree, &tree], &merged)
         .expect("merged");
     let compacted = dir.0.join("compacted.root");
-    rhizoid_io::compact(&tree, &compacted, CompactOptions::new().read(allowed()))
+    CompactOptions::new()
+        .read(allowed())
+        .compact(&tree, &compacted)
         .expect("compacted");
     for (path, times) in [(&merged, 2), (&compacted, 1)] {
         let file = File::open(path, ReadOptions::new()).expect("open");

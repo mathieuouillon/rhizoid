@@ -86,8 +86,10 @@ fn every_codec_we_write_reads_back() {
         Compression::NONE,
     ] {
         let path = dir.join(format!("w{}.root", setting.setting()));
-        let f =
-            FileWriter::create(&path, WriteOptions::default().compression(setting)).expect("open");
+        let f = WriteOptions::default()
+            .compression(setting)
+            .create(&path)
+            .expect("open");
         f.put("n", &Named::new("n", title())).expect("write");
         let mut t = f.tree::<Row>("t", TreeOptions::new()).expect("write");
         t.extend(&rows).expect("write");
@@ -119,11 +121,10 @@ fn updates_keep_the_file_s_codec() {
         let bytes = std::fs::read(&path).expect("read");
         bytes.windows(3).filter(|w| w == tag).count()
     };
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(Compression::zstd::<5>()),
-    )
-    .expect("open");
+    let f = WriteOptions::default()
+        .compression(Compression::zstd::<5>())
+        .create(&path)
+        .expect("open");
     f.put("a", &Named::new("a", title())).expect("write");
     f.finish().expect("write");
     let before = blocks(b"ZS\x01");

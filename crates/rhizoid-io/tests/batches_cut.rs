@@ -264,7 +264,7 @@ fn scattered_entries_read_within_the_limits() {
     out.finish().expect("write");
 
     let options = || ReadOptions::new().limits(ReadLimits::new().max_object_bytes(500_000));
-    let file = File::open(&path, options()).expect("open");
+    let file = options().open(&path).expect("open");
     for step in [3, 10] {
         let ids = || (0..60_000).step_by(step);
         let list: Vec<u64> = ids().map(u64::from).collect();
@@ -303,7 +303,7 @@ fn scattered_entries_read_within_the_limits() {
                     {
                         let source = std::fs::read(&path).expect("read");
                         let read = async {
-                            let file = File::open_async(Counted::new(source), options()).await?;
+                            let file = options().open_async(Counted::new(source)).await?;
                             file.$open($path).await?.read(name, &picked).await
                         };
                         assert!(now(read).expect("async") == some, "{name} by {step}");
@@ -314,7 +314,9 @@ fn scattered_entries_read_within_the_limits() {
         check!(file.tree("t").expect("tree"), "t", tree, "hit.");
         check!(file.rntuple("n").expect("ntuple"), "n", rntuple, "hit");
         let ids: Vec<u32> = ids().collect();
-        let chain = rhizoid_io::Chain::open([&path], "t", options()).expect("chain");
+        let chain = options()
+            .open_chain::<rhizoid_io::Tree>([&path], "t")
+            .expect("chain");
         let read = chain.column::<u32>("id").expect("id").read(&picked);
         assert!(read.expect("chain") == ids, "chain by {step}");
     }

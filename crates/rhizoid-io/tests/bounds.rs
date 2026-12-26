@@ -120,7 +120,7 @@ fn sizes_past_the_end_are_not_asked_of_the_source() {
     );
 
     let strict = ReadOptions::default().strictness(rhizoid_io::Strictness::Strict);
-    let e = File::from_source(bytes, strict).expect_err("strict");
+    let e = strict.open_source(bytes).expect_err("strict");
     assert_eq!(e.kind(), ErrorKind::Strict);
     assert!(e.to_string().contains("past the end of the file"), "{e}");
 }

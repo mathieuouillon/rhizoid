@@ -995,7 +995,9 @@ mod gsi {
         let server = gsi_server(&pki);
         let url = server.url("uproot_hists.root");
         let open = |options: XrootdOptions| {
-            File::open_url(&url, ReadOptions::new().xrootd(options))
+            ReadOptions::new()
+                .xrootd(options)
+                .open_url(&url)
                 .expect_err("refused")
                 .kind()
         };
@@ -2094,8 +2096,6 @@ fn a_real_server_serves_every_fixture() {
 #[test]
 #[expect(clippy::print_stderr, reason = "says what is skipped")]
 fn a_real_gsi_server_serves_every_fixture() {
-    use rhizoid_io::FileWriter;
-
     let Some(base) = std::env::var("RHIZOID_GSI_SERVER").ok() else {
         eprintln!("RHIZOID_GSI_SERVER is not set: no real gsi server to log in to");
         return;
@@ -2114,9 +2114,10 @@ fn a_real_gsi_server_serves_every_fixture() {
     if let Ok(dir) = std::env::var("RHIZOID_GSI_WRITABLE") {
         let url = format!("{}/signed.root", dir.trim_end_matches('/'));
         let write = |sink: Box<dyn rhizoid_io::io::WriteAt>| {
-            let file =
-                FileWriter::create_in(sink, "signed.root", WriteOptions::new().reproducible(true))
-                    .expect("writer");
+            let file = WriteOptions::new()
+                .reproducible(true)
+                .create_in(sink, "signed.root")
+                .expect("writer");
             file.put("note", &rhizoid_io::objects::Named::new("note", "signed"))
                 .expect("put");
             file.finish().expect("finish");
@@ -2214,7 +2215,9 @@ mod dcache {
             let url = format!("{base}/{name}");
             let bytes = std::fs::read(data(name)).expect("fixture");
             let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
-            let file = File::open_url(&url, ReadOptions::new().xrootd(with(&pki, "proxy.pem")))
+            let file = ReadOptions::new()
+                .xrootd(with(&pki, "proxy.pem"))
+                .open_url(&url)
                 .expect("open_url");
             assert_eq!(fingerprint(&file), local, "{url}");
             let src = XrootdSource::new(&url, with(&pki, "proxy.pem")).expect("a gsi login");
@@ -2408,7 +2411,9 @@ mod writing {
         let url = server.url("out/deep/new.root");
         let sink = XrootdSink::new(&url, fast()).expect("open for writing");
         assert_eq!(sink.url(), url);
-        let file = FileWriter::create_in(sink, "new.root", WriteOptions::new().reproducible(true))
+        let file = WriteOptions::new()
+            .reproducible(true)
+            .create_in(sink, "new.root")
             .expect("writer");
         fill(&file).expect("fill");
         let closes = b.closes.load(Ordering::Relaxed);
@@ -2418,12 +2423,10 @@ mod writing {
         assert_eq!(b.closes.load(Ordering::Relaxed), closes + 1, "and closed");
 
         let local = rhizoid_io::io::MemorySink::new();
-        let file = FileWriter::create_in(
-            local.clone(),
-            "new.root",
-            WriteOptions::new().reproducible(true),
-        )
-        .expect("writer");
+        let file = WriteOptions::new()
+            .reproducible(true)
+            .create_in(local.clone(), "new.root")
+            .expect("writer");
         fill(&file).expect("fill");
         file.finish().expect("finish");
         let remote = written(&server, "/out/deep/new.root");
@@ -2632,7 +2635,9 @@ mod updating {
     }
 
     fn updating(server: &Server) -> FileWriter {
-        FileWriter::update_xrootd(&server.url(NAME), fast(), options()).expect("open for update")
+        options()
+            .update_xrootd(&server.url(NAME), fast())
+            .expect("open for update")
     }
 
     /// An object, a directory, and a tree.
@@ -2664,8 +2669,9 @@ mod updating {
         let mut copy = local.clone();
         rhizoid_io::WriteAt::write_all_at(&mut copy, FileOffset::new(0), &original())
             .expect("copy");
-        let file =
-            FileWriter::update_in(original(), local.clone(), options()).expect("local update");
+        let file = options()
+            .update_in(original(), local.clone())
+            .expect("local update");
         fill(&file).expect("fill");
         file.finish().expect("commit");
         assert!(
@@ -2972,7 +2978,7 @@ mod updating {
             } else {
                 b.drop_next.store(1, Ordering::Relaxed);
             }
-            let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("lost");
+            let e = options().update_xrootd(&url, fast()).expect_err("lost");
             let message = e.to_string();
             assert!(
                 message.starts_with(&format!(
@@ -3026,7 +3032,9 @@ mod updating {
         let server = server();
         let url = server.url(NAME);
         let reader = XrootdSource::new(&url, fast()).expect("a reader");
-        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("being read");
+        let e = options()
+            .update_xrootd(&url, fast())
+            .expect_err("being read");
         assert_eq!(
             e.to_string(),
             format!(
@@ -3048,8 +3056,9 @@ mod updating {
                  denied. (in file `{url}`)"
             )
         );
-        let e =
-            FileWriter::update_xrootd(&url, fast(), options()).expect_err("updated once at a time");
+        let e = options()
+            .update_xrootd(&url, fast())
+            .expect_err("updated once at a time");
         assert_eq!(
             e.to_string(),
             format!(
@@ -3070,7 +3079,7 @@ mod updating {
     fn what_cannot_be_updated_is_refused() {
         let server = server();
         let url = server.url("missing.root");
-        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("missing");
+        let e = options().update_xrootd(&url, fast()).expect_err("missing");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::NotFound, "{e}");
         assert_eq!(
             e.to_string(),
@@ -3079,7 +3088,9 @@ mod updating {
 
         let url = server.url(NAME);
         let opens = server.behaviour.opens.load(Ordering::Relaxed);
-        let e = FileWriter::update_xrootd(&url, fast(), options().copy_on_write(true))
+        let e = options()
+            .copy_on_write(true)
+            .update_xrootd(&url, fast())
             .expect_err("no copy");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
         assert_eq!(
@@ -3098,7 +3109,7 @@ mod updating {
         );
 
         let url = server.url("readonly/f.root");
-        let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("refused");
+        let e = options().update_xrootd(&url, fast()).expect_err("refused");
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::PermissionDenied, "{e}");
         assert_eq!(
             e.to_string(),

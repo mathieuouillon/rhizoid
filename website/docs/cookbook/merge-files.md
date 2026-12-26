@@ -25,7 +25,7 @@ assert_eq!(File::open("all.root", ReadOptions::new())?.tree("Events")?.len(), 10
 
 // What to do about the other objects that several files have.
 let options = MergeOptions::new().repeated(Repeated::Cycles);
-rhizoid_io::merge(["job0.root", "job1.root"], "two.root", options)?;
+options.merge(["job0.root", "job1.root"], "two.root")?;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())

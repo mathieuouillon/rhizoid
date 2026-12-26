@@ -450,7 +450,7 @@ fn a_file_is_read_as_the_options_say() {
     f.finish().expect("create");
     let limits = rhizoid_io::ReadLimits::new().max_object_bytes(1000);
     let options = rhizoid_io::CompactOptions::new().read(ReadOptions::new().limits(limits));
-    let err = rhizoid_io::compact(&from, &to, options).expect_err("past the limit");
+    let err = options.compact(&from, &to).expect_err("past the limit");
     assert_eq!(err.kind(), ErrorKind::LimitExceeded, "{err}");
     assert!(!to.exists());
     rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
@@ -530,7 +530,7 @@ fn trees_are_compressed_as_they_were() {
         (Compression::zstd::<5>(), Some(*b"ZS")),
     ] {
         let options = WriteOptions::new().compression(compression);
-        let f = FileWriter::create(&from, options).expect("create");
+        let f = options.create(&from).expect("create");
         let mut t = f.tree::<Event>("t", TreeOptions::new()).expect("create");
         t.extend(events(10)).expect("create");
         t.finish().expect("create");

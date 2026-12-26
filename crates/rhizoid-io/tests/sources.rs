@@ -77,7 +77,10 @@ fn at(a: u64, b: u64) -> core::ops::Range<FileOffset> {
 }
 
 fn open(source: impl ReadAt + 'static) -> File {
-    File::from_source(source, ReadOptions::new().deep_threads(true)).expect("open")
+    ReadOptions::new()
+        .deep_threads(true)
+        .open_source(source)
+        .expect("open")
 }
 
 fn fast() -> HttpOptions {
@@ -309,7 +312,10 @@ fn corpus_over_http() {
     let server = Server::start(files);
     for (name, path) in names.into_iter().zip(&paths) {
         let local = fingerprint(
-            &File::open(path, ReadOptions::new().deep_threads(true)).expect("local"),
+            &ReadOptions::new()
+                .deep_threads(true)
+                .open(path)
+                .expect("local"),
             50,
         );
         let remote = fingerprint(
@@ -361,7 +367,9 @@ fn a_file_is_put_whole_when_it_is_finished() {
         fast(),
     );
     assert_eq!(sink.url(), url);
-    let file = FileWriter::create_in(sink, "new.root", WriteOptions::new().reproducible(true))
+    let file = WriteOptions::new()
+        .reproducible(true)
+        .create_in(sink, "new.root")
         .expect("writer");
     write(&file).expect("write");
     assert_eq!(b.puts.load(Ordering::Relaxed), 0, "nothing before the end");
@@ -371,12 +379,10 @@ fn a_file_is_put_whole_when_it_is_finished() {
     assert_eq!(b.puts.load(Ordering::Relaxed), 2);
 
     let local = MemorySink::new();
-    let file = FileWriter::create_in(
-        local.clone(),
-        "new.root",
-        WriteOptions::new().reproducible(true),
-    )
-    .expect("writer");
+    let file = WriteOptions::new()
+        .reproducible(true)
+        .create_in(local.clone(), "new.root")
+        .expect("writer");
     write(&file).expect("write");
     file.finish().expect("finish");
     let (remote, auth) = stored("/out/new.root");

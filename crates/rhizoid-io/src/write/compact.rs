@@ -1222,7 +1222,10 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 1 << 20;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mover = Mover::new(&file).expect("mover");
         // Nothing is stored there: of the length allowed, it cannot be
         // decompressed; of one more, it is not tried.
@@ -1437,7 +1440,10 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
         let most = 4096;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mover = Mover::new(&file).expect("mover");
         let page = |nbytes, len| {
             let page = format::Page {
@@ -1464,7 +1470,10 @@ mod tests {
         );
         let most = 1 << 20;
         let limits = crate::ReadLimits::new().max_object_bytes(most);
-        let file = File::open(path, ReadOptions::default().limits(limits)).expect("open");
+        let file = ReadOptions::default()
+            .limits(limits)
+            .open(path)
+            .expect("open");
         let mut mover = Mover::new(&file).expect("mover");
         let mut out = in_memory();
         // `nt`'s own anchor, which is the object of a key, and is not

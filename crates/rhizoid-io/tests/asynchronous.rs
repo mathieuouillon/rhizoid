@@ -162,15 +162,19 @@ async fn fingerprint_async<S: AsyncSource>(file: &AsyncFile<S>) -> Vec<String> {
 #[test]
 fn every_file_reads_the_same_async() {
     for path in files() {
-        let sync = File::open(&path, ReadOptions::new().deep_threads(true)).expect("sync");
+        let sync = ReadOptions::new()
+            .deep_threads(true)
+            .open(&path)
+            .expect("sync");
         let expected = fingerprint(&sync);
         let bytes = std::fs::read(&path).expect("read");
         let name = path.display();
 
-        let file = block_on(File::open_async(
-            bytes.clone(),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_async(bytes.clone()),
+        )
         .expect("Vec<u8>");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -183,13 +187,14 @@ fn every_file_reads_the_same_async() {
             "{name}: diagnostics"
         );
 
-        let file = block_on(File::open_async(
-            Coalesce::new(
-                Inline(std::fs::File::open(&path).expect("file")),
-                CoalesceOptions::new(),
-            ),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_async(Coalesce::new(
+                    Inline(std::fs::File::open(&path).expect("file")),
+                    CoalesceOptions::new(),
+                )),
+        )
         .expect("Coalesce<Inline<File>>");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -197,10 +202,11 @@ fn every_file_reads_the_same_async() {
             "{name}: Coalesce<Inline<File>>"
         );
 
-        let file = block_on(File::open_local_async(
-            Inline(bytes),
-            ReadOptions::new().deep_threads(true),
-        ))
+        let file = block_on(
+            ReadOptions::new()
+                .deep_threads(true)
+                .open_local_async(Inline(bytes)),
+        )
         .expect("local");
         assert_eq!(
             block_on(fingerprint_async(&file)),
@@ -222,7 +228,7 @@ struct Jets {
 fn a_damaged_counter_that_is_not_needed_is_not_fatal() {
     let path = std::env::temp_dir().join(format!("rhizoid-async-{}.root", std::process::id()));
     let options = WriteOptions::default().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("open");
+    let f = options.create(&path).expect("open");
     let mut w = f.tree::<Jets>("t", TreeOptions::new()).expect("write");
     w.extend(&[
         Jets { pt: vec![1.0, 2.0] },
@@ -820,9 +826,9 @@ mod broken {
             bytes.truncate(bytes.len().saturating_sub(cut));
             let name = format!("broken file, cut {cut}, flips {flips:x?}");
             let (r#async, sync) = on_small_stack(name, move || {
-                let sync = File::from_source(bytes.clone(), small_stack::options())
+                let sync = small_stack::options().open_source(bytes.clone())
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
-                let r#async = block_on(File::open_async(bytes, small_stack::options()))
+                let r#async = block_on(small_stack::options().open_async(bytes))
                     .map(|f| (f.keys().map(|k| k.to_string()).collect(), f.diagnostics().len()));
                 (summary(r#async), summary(sync))
             });

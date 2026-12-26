@@ -13,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::{Shared, read_everything, untrusted};
 use rhizoid_io::objects::Named;
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteAt};
+use rhizoid_io::{File, ReadOptions, UpdateOptions, WriteAt};
 
 /// The files edited, and where the objects of their keys are.
 struct Base {
@@ -158,7 +158,7 @@ fn update(data: &[u8]) {
     }
     let options = UpdateOptions::default().reproducible(true);
     let written =
-        FileWriter::update_in(data.to_vec(), sink.clone(), options).and_then(|f| {
+        options.update_in(data.to_vec(), sink.clone()).and_then(|f| {
             f.put("a new one", &Named::new("new", ""))?;
             f.finish()
         });
@@ -186,7 +186,7 @@ fuzz_target!(|input: &[u8]| {
         1 => update(&data),
         2 => read_everything(&data),
         _ => {
-            let Ok(file) = File::from_source(data, untrusted()) else {
+            let Ok(file) = untrusted().open_source(data) else {
                 return;
             };
             if key.tree {

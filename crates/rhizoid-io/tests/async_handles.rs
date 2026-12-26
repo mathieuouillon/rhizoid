@@ -79,7 +79,9 @@ impl AsyncReadAt for Slow {
 fn file() -> Vec<u8> {
     let sink = MemorySink::new();
     let options = WriteOptions::new().title("a title");
-    let f = FileWriter::create_in(sink.clone(), "handles.root", options).expect("create");
+    let f = options
+        .create_in(sink.clone(), "handles.root")
+        .expect("create");
     f.put_tree(
         "t",
         [("x", vec![1.0_f64, 2.0, 3.0].into())],

@@ -215,7 +215,7 @@ fn what_others_wrote_is_merged() {
         let file = File::open(&path, ReadOptions::new()).expect("open");
         let to = dir.path("out.root");
         let first = MergeOptions::new().repeated(Repeated::First);
-        if let Err(e) = rhizoid_io::merge([&path, &path], &to, first) {
+        if let Err(e) = first.merge([&path, &path], &to) {
             assert_eq!(e.kind(), ErrorKind::Unsupported, "{}: {e}", path.display());
             refused.push(format!("{}: {e}", path.display()));
             continue;
@@ -311,10 +311,10 @@ fn what_is_repeated_is_as_asked() {
         h.values()[0]
     };
     let options = MergeOptions::new().repeated(Repeated::First);
-    rhizoid_io::merge(&paths, &to, options).expect("merged");
+    options.merge(&paths, &to).expect("merged");
     assert_eq!(cells("h").to_bits(), 1.0_f64.to_bits());
     let options = MergeOptions::new().repeated(Repeated::Cycles);
-    rhizoid_io::merge(&paths, &to, options).expect("merged");
+    options.merge(&paths, &to).expect("merged");
     let all = ["h;1", "h;2", "h;3"].map(cells);
     assert!(
         all.iter()
@@ -431,7 +431,7 @@ fn objects_are_copied() {
     let from = File::open(&paths[0], ReadOptions::new()).expect("open");
     let to = dir.path("out.root");
     let zstd = WriteOptions::new().compression(rhizoid_io::Compression::NONE);
-    let f = FileWriter::create(&to, zstd).expect("create");
+    let f = zstd.create(&to).expect("create");
     f.put("kept", &Named::new("kept", "")).expect("copied");
     f.copy_from(&from, "t").expect("copied");
     f.mkdir("sub")
@@ -1390,10 +1390,7 @@ fn files_are_read_as_the_options_say() {
     let to = dir.path("out.root");
     let limits = rhizoid_io::ReadLimits::new().max_object_bytes(1000);
     let options = MergeOptions::new().read(ReadOptions::new().limits(limits));
-    assert_eq!(
-        kind(rhizoid_io::merge(&paths, &to, options)),
-        ErrorKind::LimitExceeded
-    );
+    assert_eq!(kind(options.merge(&paths, &to)), ErrorKind::LimitExceeded);
     rhizoid_io::merge(&paths, &to, MergeOptions::new()).expect("merge");
 }
 

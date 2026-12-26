@@ -468,7 +468,9 @@ fn branches_are_compressed_in_their_own_way() {
     let dir = Dir::new("compression");
     let write = |name: &str, options: TreeOptions, nt: RNTupleOptions| {
         let path = dir.path(name);
-        let f = FileWriter::create(&path, WriteOptions::new().compression(Compression::NONE))
+        let f = WriteOptions::new()
+            .compression(Compression::NONE)
+            .create(&path)
             .expect("create");
         let mut t = f
             .tree::<(f64, Vec<i32>)>("t", options.column_names(["x", "v"]))

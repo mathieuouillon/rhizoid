@@ -195,7 +195,7 @@ split or not, are read as the file describes the class, as ROOT wrote them.
 
 ```rust,no_run
 use rhizoid_io::streamer::Decoders;
-use rhizoid_io::{DynObject, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, ReadOptions, Value};
 
 // `Point::Streamer` writes a header, then `x` and `y`; versions 1 and 2.
 let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
@@ -206,7 +206,7 @@ let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
     r.finish(header)?;
     Ok(Value::Object(Box::new(point)))
 });
-let file = File::open("points.root", ReadOptions::new().decoders(decoders))?;
+let file = ReadOptions::new().decoders(decoders).open("points.root")?;
 let point = file.get_dyn("point")?;
 # let _ = point;
 # Ok::<(), rhizoid_io::Error>(())
@@ -368,9 +368,9 @@ node points to the volume it is in, a `TPieSlice` to its `TPie`. An
 `ObjectIndex` finds the object a reference names:
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
-let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
+let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

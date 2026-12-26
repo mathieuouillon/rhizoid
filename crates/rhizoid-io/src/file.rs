@@ -2106,7 +2106,7 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
             any(feature = "http", feature = "xrootd", feature = "dcap"),
             not(target_arch = "wasm32")
         ))]
-        return File::open_url(location, options);
+        return options.open_url(location);
         #[cfg(not(all(
             any(feature = "http", feature = "xrootd", feature = "dcap"),
             not(target_arch = "wasm32")
@@ -2115,7 +2115,7 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
             "`{location}`: reading a URL needs rhizoid-io's `http`, `xrootd` or `dcap` feature"
         )));
     }
-    File::open(location, options)
+    options.open(location)
 }
 
 #[cfg(test)]

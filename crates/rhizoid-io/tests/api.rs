@@ -273,7 +273,7 @@ fn read_limits_refuse_large_objects() {
     f.put("big", &big).expect("write");
     f.finish().expect("write");
     let tight = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(1024));
-    let file = File::open(&path, tight).expect("open");
+    let file = tight.open(&path).expect("open");
     assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
     // The default limits read it.
     let file = File::open(&path, ReadOptions::new()).expect("open");
@@ -307,7 +307,7 @@ fn read_limits_bound_what_a_read_decodes_to() {
     f.finish().expect("write");
     // 16 MB each, in a file of some hundred kB; 8 times 1 MiB at once.
     let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(1 << 20));
-    let file = File::open(&path, tight).expect("open");
+    let file = tight.open(&path).expect("open");
     assert!(file.len() < 120_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");
@@ -352,10 +352,7 @@ fn baskets_past_the_object_limit_are_refused() {
     // One basket of 160 000 bytes.
     let path = zeros(&dir, 20_000, 20_000);
     let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(100_000));
-    let tree = File::open(&path, tight)
-        .expect("open")
-        .tree("t")
-        .expect("tree");
+    let tree = tight.open(&path).expect("open").tree("t").expect("tree");
     // 0xe2 is where a file's first record is: the basket, written before
     // anything else, after the header and the key of the file itself.
     assert_eq!(
@@ -375,7 +372,7 @@ fn a_read_spends_its_budget_once_per_basket() {
     // decode eight times the object limit plus 64 times the file's size.
     let path = zeros(&dir, 400_000, 50_000);
     let tight = || ReadOptions::default().limits(ReadLimits::new().max_object_bytes(400_000));
-    let file = File::open(&path, tight()).expect("open");
+    let file = tight().open(&path).expect("open");
     assert!(file.len() < 20_000, "{}", file.len());
     let tree = file.tree("t").expect("tree");
     let first = EntrySelection::from_ranges((0..8).map(|k| k * 50_000..k * 50_000 + 1));
@@ -384,7 +381,7 @@ fn a_read_spends_its_budget_once_per_basket() {
     assert_eq!(tree.read("x", last).expect("last of each").len(), 8);
     // Twelve baskets are more.
     let path = zeros(&dir, 600_000, 50_000);
-    let file = File::open(&path, tight()).expect("open");
+    let file = tight().open(&path).expect("open");
     assert!(file.len() < 20_000, "{}", file.len());
     let e = file
         .tree("t")
@@ -475,8 +472,10 @@ fn reproducible_files_are_byte_identical() {
     let write = |sub: &str| {
         std::fs::create_dir_all(dir.path(sub)).expect("mkdir");
         let path = dir.path(sub).join("same.root");
-        let f =
-            FileWriter::create(&path, WriteOptions::default().reproducible(true)).expect("open");
+        let f = WriteOptions::default()
+            .reproducible(true)
+            .create(&path)
+            .expect("open");
         f.put("h", &hist("h", 1.0)).expect("write");
         f.mkdir("d")
             .expect("write")
@@ -680,9 +679,9 @@ fn read_limits_take_what_is_as_large() {
     let limited = |n: u32| {
         ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(u64::from(n)))
     };
-    let file = File::open(&path, limited(len)).expect("open");
+    let file = limited(len).open(&path).expect("open");
     assert!(file.get_dyn("big").is_ok());
-    let file = File::open(&path, limited(len - 1)).expect("open");
+    let file = limited(len - 1).open(&path).expect("open");
     assert_eq!(kind(file.get_dyn("big")), ErrorKind::LimitExceeded);
 
     // The largest of this RNTuple's envelopes is its header.
@@ -699,12 +698,13 @@ fn read_limits_take_what_is_as_large() {
         })
         .expect("fLenHeader");
     assert!(
-        File::open(&path, limited(header))
+        limited(header)
+            .open(&path)
             .expect("open")
             .rntuple("t")
             .is_ok()
     );
-    let file = File::open(&path, limited(header - 1)).expect("open");
+    let file = limited(header - 1).open(&path).expect("open");
     assert_eq!(kind(file.rntuple("t")), ErrorKind::LimitExceeded);
 }
 
@@ -714,11 +714,10 @@ fn read_limits_take_what_is_as_large() {
 fn read_limits_take_stored_headers_and_pages_as_large() {
     let dir = TempDir::new("as-large-stored");
     let path = dir.path("nt.root");
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("create");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
     let options = RNTupleOptions::new()
         .description("d".repeat(3000))
         .column_names(["x"])
@@ -745,9 +744,9 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
     assert_eq!(size("fNBytesHeader"), header, "stored as it is");
     let limited =
         |n: u64| ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(n));
-    let file = File::open(&path, limited(header)).expect("open");
+    let file = limited(header).open(&path).expect("open");
     assert!(file.rntuple("nt").is_ok());
-    let file = File::open(&path, limited(header - 1)).expect("open");
+    let file = limited(header - 1).open(&path).expect("open");
     let e = file.rntuple("nt").expect_err("over the limit");
     assert_eq!(
         e.to_string(),
@@ -755,7 +754,7 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
     );
     // The page of 1024 floats, with its checksum.
     let page = 4096 + 8;
-    let file = File::open(&path, limited(page)).expect("open");
+    let file = limited(page).open(&path).expect("open");
     assert_eq!(
         file.rntuple("nt")
             .expect("nt")
@@ -764,7 +763,7 @@ fn read_limits_take_stored_headers_and_pages_as_large() {
             .len(),
         1
     );
-    let file = File::open(&path, limited(page - 1)).expect("open");
+    let file = limited(page - 1).open(&path).expect("open");
     let e = file
         .rntuple("nt")
         .expect("nt")
@@ -817,11 +816,13 @@ fn failed_reads_are_not_damage() {
     let strict = || ReadOptions::default().strictness(Strictness::Strict);
     let all = source(None);
     let asked = std::sync::Arc::clone(&all.asked);
-    File::from_source(all, strict()).expect("open");
+    strict().open_source(all).expect("open");
     let asked = asked.lock().expect("lock").clone();
     assert!(asked.len() > 1);
     for range in asked {
-        let e = File::from_source(source(Some(range.clone())), strict()).expect_err("fails");
+        let e = strict()
+            .open_source(source(Some(range.clone())))
+            .expect_err("fails");
         assert_ne!(e.kind(), ErrorKind::Strict, "{range:?}: {e}");
     }
 }
@@ -891,7 +892,10 @@ fn the_first_key_holds_what_it_says() {
     let dir = TempDir::new("first-key");
     let record = |title: &str| {
         let path = dir.path(&format!("first-{}.root", title.len()));
-        let f = FileWriter::create(&path, WriteOptions::new().title(title)).expect("create");
+        let f = WriteOptions::new()
+            .title(title)
+            .create(&path)
+            .expect("create");
         f.put("n", &Named::new("n", "t")).expect("write");
         f.finish().expect("write");
         let bytes = std::fs::read(&path).expect("read");
@@ -977,7 +981,7 @@ fn numbers_read_as_values_keep_to_the_limits() {
     nt.finish().expect("write");
     f.finish().expect("write");
     let tight = ReadOptions::default().limits(ReadLimits::new().max_object_bytes(1 << 18));
-    let file = File::open(&path, tight).expect("open");
+    let file = tight.open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     let nt = file.rntuple("nt").expect("nt");
     let tree_read = tree.column::<rhizoid_io::Value>("x").expect("x").read(..);

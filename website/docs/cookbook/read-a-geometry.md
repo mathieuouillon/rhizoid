@@ -17,7 +17,7 @@ threads of rhizoid's own ([deep recursion](../internals/safety.md#deep-recursion
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_geometry.root"), "geometry.root")?;
-use rhizoid_io::{DynObject, File, ObjectIndex, ReadOptions, Result};
+use rhizoid_io::{DynObject, ObjectIndex, ReadOptions, Result};
 
 /// Prints the nodes in `volume`, and theirs.
 fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()> {
@@ -30,7 +30,7 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
     Ok(())
 }
 
-let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
+let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

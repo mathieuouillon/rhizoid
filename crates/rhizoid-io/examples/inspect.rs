@@ -6,7 +6,7 @@
 
 #![expect(clippy::print_stdout, reason = "an example")]
 
-use rhizoid_io::{Directory, File, ReadOptions, Result};
+use rhizoid_io::{Directory, ReadOptions, Result};
 
 fn inspect(dir: &Directory, depth: usize) -> Result<()> {
     for key in dir.keys() {
@@ -40,7 +40,7 @@ fn main() -> Result<()> {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root").into()
     });
     // Any file: objects that nest deep are read on threads of rhizoid's own.
-    let file = File::open(path, ReadOptions::new().deep_threads(true))?;
+    let file = ReadOptions::new().deep_threads(true).open(path)?;
     for d in file.diagnostics() {
         println!("warning: {}", d.message());
     }

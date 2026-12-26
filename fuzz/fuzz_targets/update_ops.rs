@@ -149,7 +149,7 @@ fuzz_target!(|steps: Vec<Step>| {
     for step in steps.iter().take(4) {
         let mut next = model.clone();
         let options = UpdateOptions::default().copy_on_write(step.copy_on_write);
-        let result = FileWriter::update(&path, options).and_then(|f| {
+        let result = options.update(&path).and_then(|f| {
             if let Err(e) = apply(&f, &step.ops, &mut next) {
                 f.abort()?;
                 return Err(e);

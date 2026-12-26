@@ -59,7 +59,7 @@ use rhizoid_io::{FileWriter, WriteOptions};
 # f.put("old", &Named::new("old", ""))?;
 # f.finish()?;
 let options = WriteOptions::new().replace_on_finish(true);
-let f = FileWriter::create("events.root", options)?;   // the old file is untouched
+let f = options.create("events.root")?;   // the old file is untouched
 f.put("note", &Named::new("note", "second run"))?;     // if this fails, it still is
 # // On Windows, the lock keeps readers out until `finish`.
 # assert!(cfg!(windows) || File::open("events.root", ReadOptions::new())?.contains("old"));

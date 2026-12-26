@@ -14,7 +14,7 @@ use rhizoid_io::ntuple::{RNTuple, RNTupleOptions};
 use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::{Tree, TreeOptions};
 use rhizoid_io::{
-    Chain, Compression, ErrorKind, File, FileWriter, RNTupleChain, ReadOptions, Root, WriteOptions,
+    Chain, Compression, ErrorKind, File, RNTupleChain, ReadOptions, Root, WriteOptions,
 };
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -72,7 +72,7 @@ const CLUSTERS: u64 = 3;
 fn file(name: &str) -> Vec<u8> {
     let path = path(name);
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     let options = TreeOptions::new().cluster_entries(300);
     let mut t = f.tree::<Event>("t", options).expect("tree");
     t.extend((0..ENTRIES).map(event)).expect("write");
@@ -334,7 +334,7 @@ struct Drawn {
 fn a_variant_is_a_level() {
     let path = path("variant");
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("create");
+    let f = options.create(&path).expect("create");
     let options = RNTupleOptions::new().page_bytes(700);
     let mut n = f.rntuple::<Drawn>("n", options).expect("rntuple");
     let shape = |i: u16| match i % 2 {

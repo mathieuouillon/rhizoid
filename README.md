@@ -150,11 +150,11 @@ fn main() -> rhizoid_io::Result<()> {
 new one is complete:
 
 ```rust,no_run
-use rhizoid_io::{FileWriter, WriteOptions};
+use rhizoid_io::WriteOptions;
 
 fn main() -> rhizoid_io::Result<()> {
     let options = WriteOptions::new().replace_on_finish(true);
-    let f = FileWriter::create("skim.root", options)?; // the old file is untouched
+    let f = options.create("skim.root")?; // the old file is untouched
     // … if the job fails here, it still is …
     f.finish() // replaced here
 }
@@ -203,11 +203,11 @@ fn main() -> rhizoid_io::Result<()> {
 <summary><b>A geometry, whose objects point to each other</b></summary>
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 fn main() -> rhizoid_io::Result<()> {
     // A geometry nests hundreds deep: read it on threads of rhizoid's own.
-    let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
+    let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 

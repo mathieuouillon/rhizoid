@@ -275,7 +275,7 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
     let copy = path.with_file_name(".stale_cow.root.rhizoid-update");
     let options = UpdateOptions::default().copy_on_write(true);
     std::fs::write(&copy, b"left by an update dropped before").expect("stale copy");
-    let f = FileWriter::update(&path, options).expect("open");
+    let f = options.update(&path).expect("open");
     f.put("x", &Named::new("x", "over a stale copy"))
         .expect("update");
     f.finish().expect("update");
@@ -287,7 +287,7 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
         let target = out("stale_cow_target.bin");
         std::fs::write(&target, b"not to be written").expect("target");
         std::os::unix::fs::symlink(&target, &copy).expect("link");
-        let f = FileWriter::update(&path, options).expect("open");
+        let f = options.update(&path).expect("open");
         f.put("y", &Named::new("y", "not through a link"))
             .expect("update");
         f.finish().expect("update");
@@ -305,7 +305,9 @@ fn a_copy_is_made_new_whatever_is_at_its_name() {
     // What cannot be removed is said, and the file is left as it was.
     let before = std::fs::read(&path).expect("read");
     std::fs::create_dir(&copy).expect("a directory at the copy's name");
-    let e = FileWriter::update(&path, options).expect_err("a directory is not removed");
+    let e = options
+        .update(&path)
+        .expect_err("a directory is not removed");
     assert!(
         e.to_string()
             .contains("remove the copy an earlier update left"),
@@ -324,13 +326,13 @@ fn a_dropped_copy_on_write_update_leaves_its_copy() {
     let copy = path.with_file_name(".dropped_cow.root.rhizoid-update");
     let original = std::fs::read(&path).expect("read");
     let options = UpdateOptions::default().copy_on_write(true);
-    let w = FileWriter::update(&path, options).expect("open");
+    let w = options.update(&path).expect("open");
     w.put("y", &Named::new("y", "dropped")).expect("put");
     drop(w);
     assert!(copy.exists(), "the copy is left");
     assert_eq!(std::fs::read(&path).expect("read"), original);
 
-    let f = FileWriter::update(&path, options).expect("unlocked");
+    let f = options.update(&path).expect("unlocked");
     f.put("n", &Named::new("n", "after")).expect("update");
     f.finish().expect("update");
     assert!(!copy.exists());
@@ -347,14 +349,14 @@ fn abort_removes_the_copy_and_says_when_it_cannot() {
     let copy = path.with_file_name(".abort_cow.root.rhizoid-update");
     let before = dump(&path);
     let options = UpdateOptions::default().copy_on_write(true);
-    let w = FileWriter::update(&path, options).expect("open");
+    let w = options.update(&path).expect("open");
     w.put("x", &Named::new("x", "aborted")).expect("put");
     assert!(copy.exists());
     w.abort().expect("abort");
     assert!(!copy.exists());
     assert_eq!(dump(&path), before);
 
-    let w = FileWriter::update(&path, options).expect("open");
+    let w = options.update(&path).expect("open");
     std::fs::remove_file(&copy).expect("remove the copy");
     let e = w.abort().expect_err("no copy to remove");
     assert_eq!(e.kind(), ErrorKind::NotFound);
@@ -398,7 +400,7 @@ fn dropped_writers_leave_an_update_undone() {
         let options = UpdateOptions::default().copy_on_write(copy_on_write);
 
         // With `finish`.
-        let w = FileWriter::update(&path, options).expect("open");
+        let w = options.update(&path).expect("open");
         undone_work(&w).expect("work");
         assert_eq!(copy.exists(), copy_on_write);
         let e = w.finish().expect_err("dropped");
@@ -409,14 +411,14 @@ fn dropped_writers_leave_an_update_undone() {
         assert_eq!(std::fs::read(&path).expect("read"), original);
 
         // And with `abort`, which is not an error.
-        let w = FileWriter::update(&path, options).expect("open again");
+        let w = options.update(&path).expect("open again");
         undone_work(&w).expect("work");
         w.abort().expect("abort");
         assert!(!copy.exists());
         assert_eq!(std::fs::read(&path).expect("read"), original);
 
         // The lock is released each time.
-        let f = FileWriter::update(&path, options).expect("open again");
+        let f = options.update(&path).expect("open again");
         f.put("n", &Named::new("n", "after")).expect("update");
         f.finish().expect("update");
         assert!(dump(&path).contains("NAMED n after"));
@@ -437,7 +439,7 @@ fn a_panic_in_an_update_leaves_the_file_reading_as_it_was() {
         let before = dump(&path);
         let options = UpdateOptions::default().copy_on_write(copy_on_write);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let f = FileWriter::update(&path, options).expect("open");
+            let f = options.update(&path).expect("open");
             f.put("x", &Named::new("x", "never")).expect("put");
             let mut t = f.tree::<X>("t", TreeOptions::new()).expect("tree");
             t.fill(X { x: 1 }).expect("fill");
@@ -947,7 +949,10 @@ fn updates_lock_the_file() {
 #[test]
 fn copy_on_write_replaces_the_file() {
     let path = copy_of("root_dirs.root", "cow.root");
-    let f = FileWriter::update(&path, UpdateOptions::default().copy_on_write(true)).expect("open");
+    let f = UpdateOptions::default()
+        .copy_on_write(true)
+        .update(&path)
+        .expect("open");
     f.put("cow", &Named::new("cow", "copied")).expect("update");
     f.finish().expect("update");
     assert!(dump(&path).contains("NAMED cow copied"));
@@ -1016,7 +1021,7 @@ fn copy_on_write_copies_a_file_made_here() {
     f.put("a", &Named::new("a", "before")).expect("put");
     f.finish().expect("finish");
     let options = UpdateOptions::default().copy_on_write(true);
-    let f = FileWriter::update(&path, options).expect("open");
+    let f = options.update(&path).expect("open");
     f.put("b", &Named::new("b", "after")).expect("put");
     f.finish().expect("finish");
     let held = dump(&path);
@@ -1037,14 +1042,14 @@ fn copy_on_write_keeps_permissions_and_cleans_up() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     }
     let before = dump(&path);
-    let f = FileWriter::update(&path, options).expect("open");
+    let f = options.update(&path).expect("open");
     f.put("x", &Named::new("x", "never committed"))
         .expect("put");
     f.abort().expect("abort");
     assert!(!copy.exists(), "the copy of an aborted update is left");
     assert_eq!(dump(&path), before);
 
-    let f = FileWriter::update(&path, options).expect("open");
+    let f = options.update(&path).expect("open");
     f.put("x", &Named::new("x", "committed")).expect("update");
     f.finish().expect("update");
     assert!(!copy.exists());
@@ -1074,7 +1079,10 @@ fn records_across_sectors_need_copy_on_write() {
     let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("not atomic in place");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert!(e.to_string().contains("copy_on_write"), "{e}");
-    let f = FileWriter::update(&path, UpdateOptions::default().copy_on_write(true)).expect("open");
+    let f = UpdateOptions::default()
+        .copy_on_write(true)
+        .update(&path)
+        .expect("open");
     f.put("m", &Named::new("m", "x")).expect("copy on write");
     f.finish().expect("copy on write");
     assert!(dump(&path).contains("NAMED m x"));

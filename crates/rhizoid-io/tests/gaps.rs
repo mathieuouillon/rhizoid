@@ -558,7 +558,7 @@ fn clusters_past_the_entries_are_not_extended() {
     let dir = Dir::new("range");
     let path = dir.0.join("f.root");
     let plain = WriteOptions::new().compression(rhizoid_io::Compression::NONE);
-    let f = FileWriter::create(&path, plain).expect("create");
+    let f = plain.create(&path).expect("create");
     f.tree::<Run>("t", TreeOptions::new())
         .expect("t")
         .finish()

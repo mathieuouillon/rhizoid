@@ -245,7 +245,7 @@ use rhizoid_io::objects::Named;
 # f.put("a", &Named::new("a", "first"))?;
 # f.finish()?;
 let options = UpdateOptions::new().copy_on_write(true);
-let f = FileWriter::update("f.root", options)?;
+let f = options.update("f.root")?;
 f.put("b", &Named::new("b", "safe"))?;
 f.finish()?;
 # std::env::set_current_dir(std::env::temp_dir())?;

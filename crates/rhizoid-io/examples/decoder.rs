@@ -51,7 +51,7 @@ fn main() -> rhizoid_io::Result<()> {
         let base = DynObject::new("CsBase").with("fB", r.read_i32()?);
         Ok(Value::Object(Box::new(base)))
     });
-    let file = File::open(PATH, ReadOptions::new().decoders(decoders))?;
+    let file = ReadOptions::new().decoders(decoders).open(PATH)?;
     let tree = file.tree("t")?;
     for (entry, value) in tree.column::<Value>("base")?.read(..)?.iter().enumerate() {
         match value.as_object() {

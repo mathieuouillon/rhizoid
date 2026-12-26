@@ -72,11 +72,8 @@ fuzz_target!(|input: Input| {
             .page_bytes(usize::from(input.page_bytes) + 16)
     };
     let sink = Shared::default();
-    let file = FileWriter::create_in(
-        sink.clone(),
-        "fuzz.root",
-        WriteOptions::default().reproducible(true),
-    )
+    let file = WriteOptions::default().reproducible(true).create_in(sink.clone(),
+        "fuzz.root")
     .expect("create");
     write(&file, &rows, options());
     file.finish().expect("close");

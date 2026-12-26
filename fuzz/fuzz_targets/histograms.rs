@@ -6,7 +6,7 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_fuzz::Shared;
 use rhizoid_io::objects::{Axis, Hist1, Hist2, Histogram};
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, ReadOptions, WriteOptions};
 
 #[derive(Arbitrary, Debug)]
 enum AxisSpec {
@@ -60,11 +60,8 @@ fn same_axes(a: &[Axis], b: &[Axis]) {
 fuzz_target!(|input: Input| {
     let Some(x) = axis(&input.x) else { return };
     let sink = Shared::default();
-    let file = FileWriter::create_in(
-        sink.clone(),
-        "fuzz.root",
-        WriteOptions::default().reproducible(true),
-    )
+    let file = WriteOptions::default().reproducible(true).create_in(sink.clone(),
+        "fuzz.root")
     .expect("create");
     if input.two_d {
         let Some(y) = axis(&input.y) else { return };

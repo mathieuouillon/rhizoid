@@ -253,7 +253,10 @@ fn split_bases_and_loops() {
 #[test]
 fn unsplit_branches_of_classes_of_streamers_of_their_own() {
     let decoders = Decoders::new().register("CsBase", |r| Ok(Value::I32(r.read_i32()?)));
-    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
     let tree = file.tree("t").expect("tree");
     assert_eq!(
         values(&tree, "base"),
@@ -299,13 +302,19 @@ fn registered_decoders_come_first_and_may_decline() {
         r.finish(h)?;
         Ok(Value::I64(-ms))
     });
-    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
     assert_eq!(file.get::<Value>("time").expect("time"), Value::I64(-1234));
 
     let declining = Decoders::new().register("TTime", |_| {
         Err(Error::new(ErrorKind::Unsupported, "not this one"))
     });
-    let file = File::open(fixture(), ReadOptions::new().decoders(declining)).expect("open");
+    let file = ReadOptions::new()
+        .decoders(declining)
+        .open(fixture())
+        .expect("open");
     assert_eq!(int(&file.get_dyn("time").expect("time"), "fMilliSec"), 1234);
 }
 
@@ -341,11 +350,7 @@ fn async_reads_use_the_decoders() {
         Ok(Value::I32(7))
     });
     let bytes = std::fs::read(fixture()).expect("read");
-    let file = block_on(File::open_async(
-        bytes,
-        ReadOptions::new().decoders(decoders),
-    ))
-    .expect("open");
+    let file = block_on(ReadOptions::new().decoders(decoders).open_async(bytes)).expect("open");
     let time = block_on(file.get_dyn("time")).expect("time");
     assert_eq!(int(&time, "fMilliSec"), 1234);
     let tree = block_on(file.tree("t")).expect("tree");
@@ -550,7 +555,10 @@ fn objects_of_registered_decoders_are_not_written() {
         r.finish(h)?;
         Ok(Value::Object(Box::new(o)))
     });
-    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
     refused("time", &file.get_dyn("time").expect("time"), "copy_from");
     // Read from a tree too.
     let decoders = Decoders::new().register("CsHit", |r| {
@@ -558,7 +566,10 @@ fn objects_of_registered_decoders_are_not_written() {
         r.skip_to_end(h)?;
         Ok(Value::Object(Box::new(DynObject::new("CsHit"))))
     });
-    let file = File::open(fixture(), ReadOptions::new().decoders(decoders)).expect("open");
+    let file = ReadOptions::new()
+        .decoders(decoders)
+        .open(fixture())
+        .expect("open");
     let tree = file.tree("t").expect("tree");
     let hits = values(&tree, "v.fHits");
     refused(
@@ -575,7 +586,7 @@ fn km3net_events_and_summary_slices() {
     let Some(path) = find("uproot-issue407.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let events = file.tree("KM3NET_EVENT").expect("events");
     // Per event: hits, and the sums of their `id`, `tdc`, `tot`, `pmt`.
     let snapshot = [
@@ -650,7 +661,7 @@ fn km3net_timeslices() {
     let Some(path) = find("uproot-issue407.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     // Unsplit: the frames streamed member by member.
     let tree = file.tree("KM3NET_TIMESLICE").expect("timeslices");
     let expected = [
@@ -736,7 +747,7 @@ fn km3net_frames_streamed_member_by_member_have_one_loop_header() {
     let Some(path) = find("uproot-issue433-splitlevel2.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let tree = file.tree("KM3NET_TIMESLICE_L0").expect("L0");
     let expected = [
         (10, 486_236_336),
@@ -761,7 +772,7 @@ fn a_fit_result_holding_linked_lists() {
     let Some(path) = find("uproot-issue49.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let fit = file.get_dyn("fitResult").expect("fitResult");
     assert_eq!(fit.class(), "RooFitResult");
     assert_eq!(int(&fit, "_status"), 0);
@@ -782,7 +793,7 @@ fn real_vars_in_a_plot() {
     let Some(path) = find("uproot-issue-350.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let plot = file
         .get::<Value>("frame_obs_x_singlechannel_55ec53337000")
         .expect("plot");
@@ -800,7 +811,7 @@ fn ttime() {
     let Some(path) = find("uproot-issue-861.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     for (name, ms) in [("RealTime_0", 66_222_404), ("LiveTime_0", 66_125_790)] {
         let t = file.get_dyn(name).expect("a TTime");
         assert_eq!(t.class(), "TTime");
@@ -817,7 +828,7 @@ fn mgdo_events() {
     let Some(path) = find("uproot-issue-607.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let tree = file.tree("MGTree").expect("tree");
     let events = values(&tree, "event");
     assert_eq!(events.len(), 11);
@@ -885,7 +896,7 @@ fn symmetric_matrices_in_vectors() {
     let Some(path) = find("uproot-issue-1610.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let tree = file.tree("TMatrixTSymAnalysis").expect("tree");
     let entries = values(&tree, "covMatrixOfTurn");
     for entry in &entries {
@@ -927,7 +938,7 @@ fn star_io_events() {
     let Some(path) = find("uproot-issue-418.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let event = file
         .get_dyn("geantBranch.0000000123.0000000322")
         .expect("an StIOEvent");
@@ -1008,7 +1019,7 @@ fn star_tables() {
     let Some(path) = find("uproot-issue-418.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let event = file
         .get_dyn("geantBranch.0000000123.0000000322")
         .expect("an StIOEvent");
@@ -1147,7 +1158,7 @@ fn nexo_smart_refs() {
     let Some(path) = find("uproot-issue475.root") else {
         return;
     };
-    let file = File::open(path, corpus_options()).expect("open");
+    let file = corpus_options().open(path).expect("open");
     let fields = |o: &DynObject| {
         assert_eq!((o.class(), o.version()), ("nEXO::SmartRef", 2));
         (int(o, "fUniqueID"), int(o, "fPID"), int(o, "m_entry"))

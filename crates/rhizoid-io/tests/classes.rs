@@ -904,13 +904,12 @@ fn references_of_a_tree_entry_open_friends_where_allowed() {
         rhizoid_io::ErrorKind::Unsupported
     );
 
-    let allowed = File::open(
-        &at,
-        ReadOptions::new().other_files(rhizoid_io::OtherFiles::new().directory(&others)),
-    )
-    .expect("open")
-    .tree("t")
-    .expect("t");
+    let allowed = ReadOptions::new()
+        .other_files(rhizoid_io::OtherFiles::new().directory(&others))
+        .open(&at)
+        .expect("open")
+        .tree("t")
+        .expect("t");
     let lines = friend_reference_lines(&allowed, &[2], |e| searched(&allowed, e));
     assert_eq!(lines, FRIEND_LINES[..1]);
     // Opened once: the file can go (where the system lets an open file go).

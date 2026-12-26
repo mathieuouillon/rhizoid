@@ -29,10 +29,10 @@ several times.
 
 | To open | Use |
 |---|---|
-| a local path | `File::open(path, options)` |
-| a URL (`https://`, `root://`, `dcap://`, …) | `File::open_url(url, options)`, [remote files](remote-files.md) |
-| bytes, or your own source | `File::from_source(source, options)` |
-| asynchronously | `File::open_async(source, options)`, [async](async.md) |
+| a local path | `options.open(path)` |
+| a URL (`https://`, `root://`, `dcap://`, …) | `options.open_url(url)`, [remote files](remote-files.md) |
+| bytes, or your own source | `options.open_source(source)` |
+| asynchronously | `options.open_async(source)`, [async](async.md) |
 
 The options are a `ReadOptions`; `ReadOptions::new()` gives the defaults.
 
@@ -138,7 +138,7 @@ cycle: `"h;2"` then reads the first in the key list, as ROOT does.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::{Compression, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{Compression, File, ReadOptions, WriteOptions};
 
 let h = Hist1::<f32>::new("h", "", Axis::uniform(10, 0.0, 1.0)?);
 
@@ -146,7 +146,7 @@ let options = WriteOptions::new()
     .title("calibration, run 2")
     .compression(Compression::zstd::<5>());
 
-let f = FileWriter::create("calib.root", options)?;
+let f = options.create("calib.root")?;
 f.put("h", &h)?;
 let ecal = f.mkdir("run2/ecal")?;       // makes `run2` too, as `put("run2/ecal/h", …)` does
 assert_eq!(ecal.path(), "run2/ecal");
@@ -208,15 +208,15 @@ file is written beside the old one, and `finish` renames it over it:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, ReadOptions, WriteOptions};
 
 let options = WriteOptions::new().replace_on_finish(true);
-let f = FileWriter::create("hists.root", options.clone())?;
+let f = options.clone().create("hists.root")?;
 f.put("run", &Named::new("run", "first"))?;
 f.finish()?;
 
 // The second run fails before `finish`.
-let f = FileWriter::create("hists.root", options)?;
+let f = options.create("hists.root")?;
 f.put("run", &Named::new("run", "second"))?;
 f.abort()?;
 
@@ -302,10 +302,10 @@ without the `async` feature, they are always written.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{FileWriter, WriteOptions};
+use rhizoid_io::WriteOptions;
 
 for name in ["one.root", "two.root"] {
-    let f = FileWriter::create(name, WriteOptions::new().reproducible(true))?;
+    let f = WriteOptions::new().reproducible(true).create(name)?;
     f.put("n", &Named::new("n", "same"))?;
     f.finish()?;
 }
@@ -383,7 +383,7 @@ assert!(!file.check()?.is_ok());             // what was not written is lost
 
 // Strict mode refuses what lenient mode repairs.
 let strict = ReadOptions::new().strictness(Strictness::Strict);
-assert!(File::open("killed.root", strict).is_err());
+assert!(strict.open("killed.root").is_err());
 # let _ = DiagnosticKind::Recovered;
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();

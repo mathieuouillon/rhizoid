@@ -105,7 +105,9 @@ impl ReadAt for Flaky {
 fn sound() -> Vec<u8> {
     let sink = MemorySink::new();
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create_in(sink.clone(), "keys.root", options).expect("create");
+    let f = options
+        .create_in(sink.clone(), "keys.root")
+        .expect("create");
     for i in 0..3000 {
         let name = format!("n{i}");
         f.put(&name, &Named::new(&name, "a title")).expect("put");
@@ -184,7 +186,7 @@ fn a_source_that_fails_is_not_recovered_from() {
     for (io, kind) in KINDS {
         let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
         let strict = ReadOptions::new().strictness(Strictness::Strict);
-        let e = File::from_source(source, strict).expect_err("strict");
+        let e = strict.open_source(source).expect_err("strict");
         assert_of_source(&e, io, kind);
     }
 }
@@ -379,7 +381,9 @@ fn removals_return_the_errors_of_the_source() {
 fn batches_return_the_errors_of_the_source() {
     let sink = MemorySink::new();
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create_in(sink.clone(), "keys.root", options).expect("create");
+    let f = options
+        .create_in(sink.clone(), "keys.root")
+        .expect("create");
     let options = RNTupleOptions::new()
         .column_names(["id", "hits"])
         .compression(Compression::NONE)

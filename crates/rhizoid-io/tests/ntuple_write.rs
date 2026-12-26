@@ -748,11 +748,10 @@ fn ntuples_of_keys_up_to_2_gib_are_extended() {
 fn damaged_pages_are_refused() {
     const MARK: &str = "a page to damage";
     let path = out("damaged.root");
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("create");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
     {
         let mut w = f
             .rntuple::<(String,)>("t", RNTupleOptions::new().column_names(["label"]))
@@ -799,11 +798,10 @@ struct Jets {
 fn offsets_past_the_last_element_are_refused() {
     let path = out("offsets.root");
     let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("open");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("open");
     let mut w = f
         .rntuple::<Jets>("t", RNTupleOptions::default().cluster_bytes(1))
         .expect("write");
@@ -847,7 +845,7 @@ fn backward_offsets_are_refused() {
     let path = out("backward.root");
     let rows = [Jets { pt: vec![1.0; 7] }, Jets { pt: vec![2.0; 13] }];
     let options = WriteOptions::default().compression(rhizoid_io::Compression::NONE);
-    let f = FileWriter::create(&path, options).expect("open");
+    let f = options.create(&path).expect("open");
     let mut w = f
         .rntuple::<Jets>("t", RNTupleOptions::new())
         .expect("write");
@@ -1025,11 +1023,10 @@ fn envelopes_larger_than_a_key_are_in_several() {
             .page_bytes(64)
             .max_key_size(1)
     };
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("create");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
     {
         let mut w = f.rntuple::<(Vec<f32>,)>("nt", options()).expect("rntuple");
         for e in 0..4 {

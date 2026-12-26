@@ -61,7 +61,7 @@ fn lists_deep(list: &rhizoid_io::DynObject) -> usize {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn lists_nest_as_deep_as_the_target_reads() {
     let options = ReadOptions::new().deep_threads(true);
-    let file = File::from_source(DEEP_LISTS.to_vec(), options).expect("open");
+    let file = options.open_source(DEEP_LISTS.to_vec()).expect("open");
     let list = file.get_dyn("deep63").expect("63 deep");
     assert_eq!(lists_deep(&list), 63);
     let deeper = file.get_dyn("deep65");
@@ -196,8 +196,10 @@ fn native_digests_match_the_record() {
     use std::fmt::Write as _;
     let mut record = String::new();
     for (name, bytes) in FIXTURES {
-        let file =
-            File::from_source(bytes.to_vec(), ReadOptions::new().deep_threads(true)).expect("open");
+        let file = ReadOptions::new()
+            .deep_threads(true)
+            .open_source(bytes.to_vec())
+            .expect("open");
         let d = digest(&fingerprint(&file));
         writeln!(record, "{name} {d}").expect("write");
         if std::env::var_os("RHIZOID_BLESS").is_none() {

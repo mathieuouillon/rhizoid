@@ -32,7 +32,10 @@ impl Drop for TempDir {
 fn empty_file_round_trips() {
     let dir = TempDir::new("empty");
     let path = dir.path("empty.root");
-    let f = FileWriter::create(&path, WriteOptions::default().title("a title")).expect("open");
+    let f = WriteOptions::default()
+        .title("a title")
+        .create(&path)
+        .expect("open");
     assert_eq!(f.name(), "empty.root");
     f.finish().expect("write");
 
@@ -292,7 +295,9 @@ fn strict_mode_refuses_unclosed_files() {
     let dir = TempDir::new("strict");
     let path = dir.path("u.root");
     unclosed(&path);
-    let e = File::open(&path, ReadOptions::default().strictness(Strictness::Strict))
+    let e = ReadOptions::default()
+        .strictness(Strictness::Strict)
+        .open(&path)
         .expect_err("strict");
     assert_eq!(e.kind(), ErrorKind::Strict);
 }

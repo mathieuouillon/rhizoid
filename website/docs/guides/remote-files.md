@@ -40,7 +40,7 @@ The rest of this page is for when you want to change how that is done.
 ```rust,no_run
 use std::time::Duration;
 use rhizoid_io::io::{HttpOptions, HttpPoolOptions};
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let http = HttpOptions::new()
@@ -52,7 +52,7 @@ let http = HttpOptions::new()
 let pool = HttpPoolOptions::new().max_in_flight(16).timeout(Duration::from_secs(20));
 
 let options = ReadOptions::new().http(http).http_pool(pool);
-let file = File::open_url("https://example.org/events.root", options)?;
+let file = options.open_url("https://example.org/events.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -90,17 +90,16 @@ The protocol is implemented here, in Rust, over TCP. There is no `libXrdCl`.
 ```rust,no_run
 use std::time::Duration;
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let xrootd = XrootdOptions::new()
     .timeout(Duration::from_secs(60))
     .retries(3)
     .max_redirects(16);
-let file = File::open_url(
-    "root://eospublic.cern.ch//eos/opendata/f.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("root://eospublic.cern.ch//eos/opendata/f.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -139,14 +138,13 @@ protocol of WLCG and SciTokens) is logged in to with one, always over TLS:
 
 ```rust,no_run
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # #[cfg(feature = "xrootd-tls")] {
 let xrootd = XrootdOptions::new().token(std::env::var("MY_TOKEN")?);
-let file = File::open_url(
-    "roots://storage.example.org//store/run.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("roots://storage.example.org//store/run.root")?;
 # let _ = file;
 # }
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -159,11 +157,12 @@ it finds in the options (the `rhizoid` command does this):
 
 ```rust,no_run
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let file = File::open_url("roots://storage.example.org//store/run.root", ReadOptions::new()
-    .xrootd(XrootdOptions::from_env()?))?;
+let file = ReadOptions::new()
+    .xrootd(XrootdOptions::from_env()?)
+    .open_url("roots://storage.example.org//store/run.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -210,17 +209,16 @@ Rust (RustCrypto; no OpenSSL, no Globus):
 
 ```rust,no_run
 use rhizoid_io::io::XrootdOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # #[cfg(feature = "xrootd-gsi")] {
 // voms-proxy-init --voms cms   (or grid-proxy-init) made the proxy.
 let xrootd = XrootdOptions::new()
     .x509_proxy("/tmp/x509up_u1000")
     .x509_cert_dir("/etc/grid-security/certificates");
-let file = File::open_url(
-    "root://storage.example.org//store/run.root",
-    ReadOptions::new().xrootd(xrootd),
-)?;
+let file = ReadOptions::new()
+    .xrootd(xrootd)
+    .open_url("root://storage.example.org//store/run.root")?;
 # let _ = file;
 # }
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -316,7 +314,7 @@ dCache's own protocol, dcap, is implemented here too, in Rust, over TCP: there i
 ```rust,no_run
 use std::time::Duration;
 use rhizoid_io::io::DcapOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // A file staged from tape opens when it is on disk: give the door that time.
@@ -324,10 +322,9 @@ use rhizoid_io::{File, ReadOptions};
 let dcap = DcapOptions::new()
     .timeout(Duration::from_secs(600))
     .retries(1);
-let file = File::open_url(
-    "dcap://door.example.org:22125/pnfs/example.org/run.root",
-    ReadOptions::new().dcap(dcap),
-)?;
+let file = ReadOptions::new()
+    .dcap(dcap)
+    .open_url("dcap://door.example.org:22125/pnfs/example.org/run.root")?;
 # drop(file);
 # Ok(())
 # }
@@ -374,14 +371,15 @@ With the `dcap-gsi` feature, a door that wants a grid certificate is read over
 
 ```rust,no_run
 use rhizoid_io::io::DcapOptions;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // The proxy in X509_USER_PROXY or /tmp/x509up_u<uid>, the authorities in
 // X509_CERT_DIR or /etc/grid-security/certificates.
 let options = DcapOptions::from_env()?;
-let file = File::open_url("gsidcap://door.example.org/pnfs/example.org/run.root", ReadOptions::new()
-    .dcap(options))?;
+let file = ReadOptions::new()
+    .dcap(options)
+    .open_url("gsidcap://door.example.org/pnfs/example.org/run.root")?;
 # drop(file);
 # Ok(())
 # }

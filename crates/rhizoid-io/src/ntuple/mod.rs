@@ -2886,7 +2886,7 @@ pub(crate) fn fuzz_nested(data: &[u8]) {
         .collect();
     let limits = crate::ReadLimits::untrusted().max_object_bytes(1 << 20);
     let options = crate::ReadOptions::default().limits(limits);
-    let Ok(file) = File::from_source(bytes, options) else {
+    let Ok(file) = options.open_source(bytes) else {
         return;
     };
     let schema = format::Schema {
@@ -3271,11 +3271,10 @@ mod tests {
             "/tests/data/root_ntuple_attributes.root"
         );
         let limit = 1 << 20;
-        let file = File::open(
-            path,
-            ReadOptions::default().limits(crate::ReadLimits::new().max_object_bytes(limit)),
-        )
-        .expect("open");
+        let file = ReadOptions::default()
+            .limits(crate::ReadLimits::new().max_object_bytes(limit))
+            .open(path)
+            .expect("open");
         let anchor = file.root().read_raw("nt").expect("anchor");
         let len = |n: u64| u32::try_from(n).expect("small");
         for (n, said) in [

@@ -1082,9 +1082,10 @@ mod served {
                     let local =
                         fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
                     let url = format!("{base}/{stored}");
-                    let file =
-                        File::open_url(&url, ReadOptions::new().dcap(with(&pki, "proxy.pem")))
-                            .expect("open_url");
+                    let file = ReadOptions::new()
+                        .dcap(with(&pki, "proxy.pem"))
+                        .open_url(&url)
+                        .expect("open_url");
                     assert_eq!(fingerprint(&file), local, "{url}");
                     let src = DcapSource::new(&url, with(&pki, "proxy.pem")).expect("open");
                     let len = src.len().expect("len");
@@ -1265,11 +1266,10 @@ mod gsi {
         server.check();
 
         // Through `File::open_url`, with the options given.
-        let file = rhizoid_io::File::open_url(
-            &server.url("root_tree.root"),
-            rhizoid_io::ReadOptions::new().dcap(options(&pki)),
-        )
-        .expect("a ROOT file over gsidcap://");
+        let file = rhizoid_io::ReadOptions::new()
+            .dcap(options(&pki))
+            .open_url(&server.url("root_tree.root"))
+            .expect("a ROOT file over gsidcap://");
         assert!(file.keys().next().is_some());
         assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 2);
         server.check();

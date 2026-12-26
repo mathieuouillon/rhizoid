@@ -31,7 +31,7 @@ const MAX_ENTRIES: u64 = 4096;
 
 fn read_everything(data: Vec<u8>) {
     let options = ReadOptions::default().limits(ReadLimits::untrusted().max_object_bytes(8 << 20));
-    let Ok(file) = File::from_source(data, options) else {
+    let Ok(file) = options.open_source(data) else {
         return;
     };
     let _ = file.diagnostics();
@@ -196,7 +196,7 @@ fn deep_lists_read_the_same_every_time() {
     }
     fn read(source: impl ReadAt + 'static) -> Vec<String> {
         let options = ReadOptions::default().limits(ReadLimits::untrusted());
-        let file = File::from_source(source, options).expect("opens");
+        let file = options.open_source(source).expect("opens");
         let lists = ["deep63", "deep65"].map(|name| {
             file.get_dyn(name)
                 .map(|o| o.class().to_owned())
@@ -274,8 +274,8 @@ fn every_fuzz_finding_reads_the_same_async() {
         let path = entry.expect("entry").path();
         let data = std::fs::read(&path).expect("read");
         let (Ok(sync), Ok(file)) = (
-            File::from_source(data.clone(), options()),
-            block_on(File::open_async(data, options())),
+            options().open_source(data.clone()),
+            block_on(options().open_async(data)),
         ) else {
             continue;
         };
@@ -321,7 +321,7 @@ fn objects_reading_past_their_byte_counts_are_not_read_over_and_over() {
     let options = ReadOptions::default()
         .limits(ReadLimits::untrusted().max_object_bytes(8 << 20))
         .deep_threads(true);
-    let file = File::from_source(data, options).expect("opens");
+    let file = options.open_source(data).expect("opens");
     let start = std::time::Instant::now();
     for _ in 0..20 {
         let e = file.get_dyn("boxes_split;1").expect_err("damaged");
