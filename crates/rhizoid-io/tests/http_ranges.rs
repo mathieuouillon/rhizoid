@@ -17,7 +17,7 @@ use std::time::Duration;
 use rhizoid_io::io::{FileOffset, HttpOptions, HttpPool, HttpPoolOptions, HttpSource, ReadAt};
 use support::server::Server;
 
-const LEN: usize = 1000;
+const LEN: usize = 9000;
 
 fn pattern() -> Vec<u8> {
     (0..LEN)
@@ -161,14 +161,16 @@ fn ranges_ending_at_the_end_of_the_file_are_read() {
     let data = pattern();
     let server = file_server();
     let src = HttpSource::new(server.url("f"), pool(), fast()).expect("open");
-    let got = src.read_ranges(&[at(990, 1000)]).expect("one range");
-    assert_eq!(&got[0][..], &data[990..1000]);
+    let got = src.read_ranges(&[at(8990, 9000)]).expect("one range");
+    assert_eq!(&got[0][..], &data[8990..9000]);
     let got = src
-        .read_ranges(&[at(0, 10), at(990, 1000)])
+        .read_ranges(&[at(0, 10), at(8990, 9000)])
         .expect("two ranges");
     assert_eq!(&got[0][..], &data[0..10]);
-    assert_eq!(&got[1][..], &data[990..1000]);
-    let e = src.read_ranges(&[at(990, 1001)]).expect_err("past the end");
+    assert_eq!(&got[1][..], &data[8990..9000]);
+    let e = src
+        .read_ranges(&[at(8990, 9001)])
+        .expect_err("past the end");
     assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
 }
 
@@ -206,7 +208,7 @@ fn one_range_is_a_single_range_request() {
 }
 
 /// Several ranges answered with one part that spans them all are cut
-/// from it, in one request.
+/// from it, in one request, also where most of it was not asked for.
 #[test]
 fn one_part_spanning_several_ranges_is_cut() {
     let data = pattern();
@@ -214,11 +216,11 @@ fn one_part_spanning_several_ranges_is_cut() {
     let src = HttpSource::new(server.url(), pool(), fast()).expect("open");
     let before = server.requests();
     let got = src
-        .read_ranges(&[at(100, 110), at(120, 130)])
+        .read_ranges(&[at(100, 110), at(8120, 8130)])
         .expect("read");
     assert_eq!(server.requests() - before, 1);
     assert_eq!(&got[0][..], &data[100..110]);
-    assert_eq!(&got[1][..], &data[120..130]);
+    assert_eq!(&got[1][..], &data[8120..8130]);
 }
 
 /// A connection the server hangs up on before answering is retried.
@@ -364,23 +366,23 @@ mod asynchronous {
         let url = server.url("f");
         runtime().block_on(async {
             let src = source(&url).await;
-            let got = src.read_at(at(990, 1000)).await.expect("read");
-            assert_eq!(&got[..], &data[990..1000]);
-            let e = src.read_at(at(990, 1001)).await.expect_err("past the end");
+            let got = src.read_at(at(8990, 9000)).await.expect("read");
+            assert_eq!(&got[..], &data[8990..9000]);
+            let e = src.read_at(at(8990, 9001)).await.expect_err("past the end");
             assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
             let got = src
-                .read_ranges(vec![at(990, 1000)])
+                .read_ranges(vec![at(8990, 9000)])
                 .await
                 .expect("one range");
-            assert_eq!(&got[0][..], &data[990..1000]);
+            assert_eq!(&got[0][..], &data[8990..9000]);
             let got = src
-                .read_ranges(vec![at(0, 10), at(990, 1000)])
+                .read_ranges(vec![at(0, 10), at(8990, 9000)])
                 .await
                 .expect("two ranges");
             assert_eq!(&got[0][..], &data[0..10]);
-            assert_eq!(&got[1][..], &data[990..1000]);
+            assert_eq!(&got[1][..], &data[8990..9000]);
             let e = src
-                .read_ranges(vec![at(990, 1001)])
+                .read_ranges(vec![at(8990, 9001)])
                 .await
                 .expect_err("past the end");
             assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
@@ -430,7 +432,7 @@ mod asynchronous {
     }
 
     /// Several ranges answered with one part that spans them all are cut
-    /// from it, in one request.
+    /// from it, in one request, also where most of it was not asked for.
     #[test]
     fn one_part_spanning_several_ranges_is_cut() {
         let data = pattern();
@@ -440,12 +442,12 @@ mod asynchronous {
             let src = source(&url).await;
             let before = server.requests();
             let got = src
-                .read_ranges(vec![at(100, 110), at(120, 130)])
+                .read_ranges(vec![at(100, 110), at(8120, 8130)])
                 .await
                 .expect("read");
             assert_eq!(server.requests() - before, 1);
             assert_eq!(&got[0][..], &data[100..110]);
-            assert_eq!(&got[1][..], &data[120..130]);
+            assert_eq!(&got[1][..], &data[8120..8130]);
         });
     }
 
