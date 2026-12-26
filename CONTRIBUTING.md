@@ -187,11 +187,28 @@ hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
 install lines of `README.md`, of the website (`installation.md`, `wasm.md`,
 `command-line.md`) and of the crates (`README.md` of `rhizoid-io` and
 `rhizoid-cli`, `src/lib.rs` of `rhizoid-io` and `rhizoid-source`), commit,
-then an annotated `git tag -a vX.Y.Z`. This lists the install lines:
+wait for a nightly that passes on that commit (below), then an annotated
+`git tag -a vX.Y.Z`. This lists the install lines:
 
 ```text
 git grep -nE 'tag = "v|--tag v' -- '*.md' '*.rs'
 ```
+
+**A release waits for a nightly that passed on its commit.** The nightly
+compares the benchmarks with the last tag, so once a slower version is
+tagged, it is the reference, and no later night reports it. With the commit
+at the head of `main`, run it by hand (about 35 minutes), then find its run
+by the commit:
+
+```text
+gh workflow run nightly.yml --ref main
+gh run list --workflow nightly.yml --commit "$(git rev-parse HEAD)"
+```
+
+A run by hand opens no issue when it fails: look at its result. If only
+`benchmarks` fails, for a slowdown accepted on purpose, write it in
+`CHANGELOG.md` with its number (the benchmark, and by how many percent);
+that change alone needs no other nightly.
 
 The first publication, which cannot be taken back (a version of a crate can be
 yanked, not replaced):

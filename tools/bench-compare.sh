@@ -49,6 +49,8 @@ for round in $(seq "$rounds"); do
     if [ $((round % 2)) = 1 ]; then order="base head"; else order="head base"; fi
     for name in $order; do run "$name" "$round"; done
 done
-echo "$base against $(git describe --tags --always --dirty), $rounds runs of each on $(nproc) processors:"
+# The model too: one can show a slowdown that another does not.
+cpu=$(LC_ALL=C lscpu | sed -n 's/^Model name: *//p' | paste -sd, -) || cpu=
+echo "$base against $(git describe --tags --always --dirty), $rounds runs of each on $(nproc) processors (${cpu:-model unknown}):"
 echo
 python3 crates/rhizoid-io/benches/regressions.py "$out/results"

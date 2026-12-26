@@ -42,5 +42,6 @@ It builds both versions, each in its own target directory, runs them alternately
 more than 15 % slower **and** the fastest run of the new version is slower than the
 slowest of the old. A benchmark that only one version has is listed and not compared.
 
-The nightly runs it. If it fails for a change that is worth its price, the next tag
+The nightly runs it, and a release waits for a nightly that passed. If it fails for a change
+that is worth its price, `CHANGELOG.md` gives the slowdown with its number, and the next tag
 becomes the new base.
