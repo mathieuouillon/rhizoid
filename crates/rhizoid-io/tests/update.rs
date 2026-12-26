@@ -1127,9 +1127,10 @@ fn root_finds_the_rows_of_references_of_an_extended_tree() {
   auto pid = TProcessID::GetSessionProcessID();
   if (!step) t->SetTitle(pid->GetTitle());
   else {
-    pid = new TProcessID;
+    // Added to ROOT's list: `TRefTable` looks a process up by its number
+    // there, without checking it.
+    pid = TProcessID::AddProcessID();
     pid->SetTitle(t->GetTitle());
-    pid->SetUniqueID(5);
   }
   if (step == 1) {
     printf("ROWS");
