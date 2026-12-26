@@ -26,7 +26,8 @@ CI also runs, on every pull request:
 - a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
   line);
-- the mutants of the library lines the pull request changes.
+- that each exclusion of `.cargo/mutants.toml` still names a mutant (the
+  mutants themselves are tested at night).
 
 Nightly, it adds ROOT 6.26 to 6.38, the coverage against ROOT 6.42, the
 crash harness, fuzzing, the mutants of the lines changed since the last
@@ -93,13 +94,19 @@ target (a line in `replay_target` for each target). The inputs of
 
 ### Mutation testing
 
-`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
-the lines a pull request changes; every night, those changed on `main`
-since the last nightly run of it that finished (without one, since a day
-ago); every week, those changed since the last release (or by hand on a
-branch, since a commit or tag given). Each run splits its mutants into
-parts of about 80, run as 4 to 20 parallel jobs. It fails on a mutant no
-test catches. `.cargo/mutants.toml` builds them with every feature.
+`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates,
+every night, the lines changed on `main` since the last nightly run of it
+that finished (without one, since a day ago); every week, those changed
+since the last release. Each run splits its mutants into parts of about 80,
+run as 4 to 20 parallel jobs. It fails on a mutant no test catches, and
+opens an issue. `.cargo/mutants.toml` builds them with every feature. Not on
+pull requests, where they took half an hour or more: before merging a change
+whose tests you doubt, run it by hand on the branch:
+
+```text
+gh workflow run mutants.yml --ref my-branch -f since=origin/main
+```
+
 Locally, for one file:
 
 ```text
