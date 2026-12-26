@@ -8,10 +8,11 @@
 # version in a comment (Dependabot updates both; dtolnay/rust-toolchain,
 # pinned to a commit of its master branch, is moved by hand).
 #
-# Rust is the version named here and in the other workflows, not the newest
-# one: a release changes rustfmt, clippy and the compiler's messages, and
-# failed every pull request until it was followed (1.101, in December 2026).
-# The nightly's `newest-rust` says when to move them.
+# Rust is the version named here and in the other workflows but the nightly,
+# which follows the newest: a release changes rustfmt, clippy and the
+# compiler's messages, and failed every pull request until it was followed
+# (1.101, in December 2026). The nightly's `newest-rust` says when to move
+# the version.
 name: ci
 
 on:

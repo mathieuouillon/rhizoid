@@ -17,7 +17,7 @@
 #   copy a signal interrupts;
 # - newest-rust: what a new Rust changes (rustfmt, clippy, the compiler's
 #   messages), with the newest stable: a failure here says to move the
-#   version the other workflows name;
+#   version that ci.yml and the workflows beside it name;
 # - timings: `cargo build --timings` for rhizoid-io (an alert, not a gate);
 # - survey: every branch of real experiment files on CERN Open Data, no
 #   more refused or kept undecoded than tools/real-files.txt allows
@@ -638,7 +638,7 @@ jobs:
           if-no-files-found: ignore
 
   # ci.yml's checks that a release of Rust changes, with the newest one:
-  # the version the other workflows name moves when this fails.
+  # the version ci.yml and the workflows beside it name moves when this fails.
   newest-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 30
