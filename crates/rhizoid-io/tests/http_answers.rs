@@ -512,10 +512,12 @@ fn an_answer_that_says_a_huge_length_is_an_error() {
 #[cfg(feature = "async")]
 #[test]
 fn the_async_timeout_is_of_silence() {
-    let client = rhizoid_io::io::AsyncHttpSource::client_builder()
-        .and_then(|b| b.build().map_err(io::Error::other))
-        .expect("client");
-    let shown = format!("{client:?}");
+    let builder = || rhizoid_io::io::AsyncHttpSource::client_builder().expect("builder");
+    let shown = format!("{:?}", builder().build().expect("client"));
     assert!(shown.contains(" read_timeout: 30s"), "{shown}");
     assert!(!shown.contains("TotalTimeout"), "{shown}");
+    // So reqwest shows a timeout of the whole answer, when there is one.
+    let whole = builder().timeout(TIMEOUT).build().expect("client");
+    let shown = format!("{whole:?}");
+    assert!(shown.contains("TotalTimeout"), "{shown}");
 }

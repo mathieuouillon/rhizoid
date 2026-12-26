@@ -707,6 +707,10 @@ mod tests {
         let shown = format!("{client:?}");
         assert!(shown.contains(" read_timeout: 31536000s"), "{shown}");
         assert!(!shown.contains("TotalTimeout"), "{shown}");
+        // So it shows a timeout of the whole answer, when there is one.
+        let whole = super::client(&ClientOptions::new().with_timeout(NO_TIMEOUT));
+        let shown = format!("{:?}", whole.expect("client"));
+        assert!(shown.contains("TotalTimeout"), "{shown}");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .expect("a free port")
