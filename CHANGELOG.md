@@ -106,6 +106,12 @@ All notable changes, per release.
 
 ### Fixed
 
+- **A file replaced on an HTTP server that ignores `If-Match` is an error**,
+  where the new file's bytes were read as the old one's. The HTTP and
+  object-store sources compare the `ETag` of every answer, or its date where
+  there is none, with the one seen at open, and the HTTP ones the length of
+  the file in an answer of several ranges as in one of a single range. An
+  `ETag` that differs with the same date is that of a mirror, and is read.
 - Three faults of remote reads. An answer of several ranges over HTTP whose
   `Content-Range` holds a number too large is an error, where it panicked.
   `HttpSource` and `AsyncHttpSource` open a file whose server refuses `HEAD`

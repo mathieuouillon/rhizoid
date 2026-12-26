@@ -961,6 +961,31 @@ mod tests {
         }
     }
 
+    /// An answer whose `ETag` is another than at open is an error, where no
+    /// condition makes the server refuse: a weak one, without a date.
+    #[cfg(feature = "http")]
+    #[test]
+    fn an_answer_of_another_version_is_an_error() {
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        let tag = |tag: &str| tag.clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        tag("W/\"v1\"");
+        let runtime = crate::Runtime::start().expect("runtime");
+        let (store, path) = store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        let part = FileOffset::new(2)..FileOffset::new(5);
+        assert_eq!(source.read_at(part.clone()).expect("read")[..], b"234"[..]);
+        tag("W/\"v2\"");
+        let e = source.read_at(part).expect_err("replaced");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            e.to_string(),
+            "the object changed in the store while it was read: its ETag is W/\"v2\", it was \
+             W/\"v1\""
+        );
+    }
+
     /// The options of `from_url` are the environment's variables of
     /// Unicode name and value, all of them, each with its value. Failures
     /// name keys and counts only: values may be secrets.

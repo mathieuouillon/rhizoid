@@ -86,7 +86,10 @@ A read asks for at most 8 MiB at a time, in one multi-range request or in single
 made together, and goes on when they are answered: a request's timeout covers its whole
 answer, and requests made together share the link. A longer range is cut, and its pieces
 joined, the only bytes copied; `Coalesce` stops at the same size so that it is rare. Each
-request carries the validator seen at open and is retried alone. Object stores cut ranges
+request carries the validator seen at open and is retried alone. As a server may ignore
+the validator, the `ETag` and date of each answer are compared with those seen at open:
+`ETag`s that agree but for `W/`, or else the same date, are the same version, and what is
+missing on either side is not compared. Object stores cut ranges
 at the same size, and make 10 requests at a time.
 
 ## XRootD

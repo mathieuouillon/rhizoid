@@ -238,3 +238,105 @@ fn a_refused_head_is_asked_with_a_get() {
         assert_eq!(e.to_string(), "HTTP 403 Forbidden", "{name}");
     }
 }
+
+/// What the `ETag` and the date of an answer say of the version, on a
+/// server that ignores the conditions of requests: those of `HEAD`, those
+/// of `GET`, and whether the file may be the same.
+#[test]
+fn an_answer_of_another_version_is_an_error() {
+    const DAY_1: (&str, &str) = ("Last-Modified", "Tue, 01 Dec 2026 10:00:00 GMT");
+    const DAY_2: (&str, &str) = ("Last-Modified", "Wed, 02 Dec 2026 10:00:00 GMT");
+    const V1: (&str, &str) = ("ETag", "\"v1\"");
+    const V2: (&str, &str) = ("ETag", "\"v2\"");
+    const WEAK_1: (&str, &str) = ("ETag", "W/\"v1\"");
+    const WEAK_2: (&str, &str) = ("ETag", "W/\"v2\"");
+    type Headers = &'static [(&'static str, &'static str)];
+    let cases: [(Headers, Headers, bool); 14] = [
+        (&[], &[], true),
+        (&[V1], &[V1], true),
+        (&[V1], &[V2], false),
+        (&[WEAK_1], &[WEAK_1], true),
+        (&[WEAK_1], &[WEAK_2], false),
+        // A proxy that compresses makes a strong one weak.
+        (&[V1], &[WEAK_1], true),
+        // Nothing to compare.
+        (&[V1], &[], true),
+        (&[V1], &[DAY_1], true),
+        (&[DAY_1], &[DAY_1], true),
+        (&[DAY_1], &[DAY_2], false),
+        (&[V1, DAY_1], &[DAY_2], false),
+        // Mirrors: of one file, with an `ETag` or a date of each.
+        (&[V1, DAY_1], &[V2, DAY_1], true),
+        (&[V1, DAY_1], &[V1, DAY_2], true),
+        (&[V1, DAY_1], &[V2, DAY_2], false),
+    ];
+    for (opened, read, same) in cases {
+        let url = server(move |asked, out| {
+            let headers = if asked.method == "HEAD" { opened } else { read };
+            out.write_all(&serve(asked, &pattern(), headers))
+        });
+        for (name, open) in SOURCES {
+            let source = open(&url).expect("open");
+            for ranges in [&[at(5, 15)][..], &[at(5, 15), at(20, 30)]] {
+                match source.read_ranges(ranges) {
+                    Ok(got) => {
+                        assert!(same, "{name}: {opened:?}, then {read:?}");
+                        assert_eq!(got[0][..], pattern()[5..15]);
+                    }
+                    Err(e) => {
+                        assert!(!same, "{name}: {opened:?}, then {read:?}: {e}");
+                        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                        let said = "the file changed on the server while it was read: ";
+                        assert!(e.to_string().starts_with(said), "{e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A file of another size is another version, for several ranges as for one.
+#[test]
+fn an_answer_of_another_size_is_an_error() {
+    let url = server(|asked, out| {
+        let mut data = pattern();
+        if asked.method != "HEAD" {
+            data.push(0);
+        }
+        out.write_all(&serve(asked, &data, &[]))
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        for ranges in [&[at(5, 15)][..], &[at(5, 15), at(20, 30)]] {
+            let e = source.read_ranges(ranges).expect_err("grown");
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{name}");
+            let said = "the file is now 1001 bytes, it was 1000 (Content-Range 5-15)";
+            assert_eq!(e.to_string(), said, "{name}");
+        }
+    }
+}
+
+/// Mirrors that answer in turn, with an `ETag` of each and no date: the one
+/// seen at open is asked again.
+#[test]
+fn mirrors_in_turn_are_read_from_the_first() {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let url = server(move |asked, out| {
+        let turn = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tag = if turn.is_multiple_of(2) {
+            "\"a\""
+        } else {
+            "\"b\""
+        };
+        out.write_all(&serve(asked, &pattern(), &[("ETag", tag)]))
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        for ranges in [&[at(5, 15)][..], &[at(5, 15), at(20, 30)]] {
+            let got = source.read_ranges(ranges);
+            let got = got.map_err(|e| format!("{name}: {e}")).expect("read");
+            assert_eq!(got[0][..], pattern()[5..15], "{name}");
+            // The next request is for the other mirror again.
+        }
+    }
+}

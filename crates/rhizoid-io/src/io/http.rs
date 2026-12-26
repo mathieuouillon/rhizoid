@@ -17,7 +17,8 @@
 //!   retried with exponential backoff, `Retry-After` honoured.
 //! - The file must not change while it is read: requests carry the `ETag`
 //!   (`If-Match`) or `Last-Modified` (`If-Unmodified-Since`) seen at open,
-//!   and a `412` is an error.
+//!   and a `412` is an error. A server may ignore that, so those of every
+//!   answer are compared with the ones seen at open.
 
 use std::io;
 use std::ops::Range;
@@ -29,13 +30,12 @@ use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
-use rhizoid_source::requests::{Pieces, together};
+use rhizoid_source::requests::{Pieces, Version, together};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
-    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    in_file, invalid, parse_multipart, range_spec, refuses_head, refuses_multi_range, transport,
-    validator,
+    Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
+    invalid, range_spec, refuses_head, refuses_multi_range, several, transport, validator, version,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
@@ -222,6 +222,8 @@ pub struct HttpSource {
     len: u64,
     /// The precondition that pins the version read at open.
     validator: Option<(HeaderName, String)>,
+    /// The version seen at open, which every answer is compared with.
+    version: Version,
     multi_range: AtomicBool,
 }
 
@@ -247,6 +249,7 @@ impl HttpSource {
             options,
             len: 0,
             validator: None,
+            version: Version::default(),
             multi_range: AtomicBool::new(options.multi_range),
         };
         source.probe()?;
@@ -329,6 +332,7 @@ impl HttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
+        self.version = version(&headers);
         Ok(())
     }
 
@@ -354,6 +358,7 @@ impl HttpSource {
             }
             let got = content_range(resp.headers());
             check_part(self.len, got, r)?;
+            check_version(&self.version, resp.headers())?;
             let body = resp.bytes().map_err(|e| transport(&e))?;
             if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
                 return Err(Failure::Retry(
@@ -390,26 +395,10 @@ impl HttpSource {
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
             }
+            check_version(&self.version, resp.headers())?;
             let headers = resp.headers().clone();
-            let boundary = boundary(&headers);
             let body = resp.bytes().map_err(|e| transport(&e))?;
-            let parts = if let Some(b) = boundary {
-                parse_multipart(&body, &b).map_err(|e| Failure::Retry(e, None))?
-            } else {
-                {
-                    let Some((a, e, _)) = content_range(&headers) else {
-                        return Ok(None);
-                    };
-                    if u64::try_from(body.len()).ok() != Some(e - a) {
-                        return Err(Failure::Retry(
-                            io::Error::new(io::ErrorKind::UnexpectedEof, "short body"),
-                            None,
-                        ));
-                    }
-                    vec![(a, e, body)]
-                }
-            };
-            assemble(&parts, ranges)
+            several(self.len, &headers, body, ranges)
         })
     }
 

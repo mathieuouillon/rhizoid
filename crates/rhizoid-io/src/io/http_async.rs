@@ -12,22 +12,21 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
-use rhizoid_source::requests::{Pieces, together};
+use rhizoid_source::requests::{Pieces, Version, together};
 #[cfg(not(target_arch = "wasm32"))]
 use rhizoid_source::{AsyncReadAt, BoxFuture};
 use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 
 use super::http_common::{
-    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    in_file, invalid, parse_multipart, range_spec, refuses_head, refuses_multi_range, transport,
-    validator,
+    Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
+    invalid, range_spec, refuses_head, refuses_multi_range, several, transport, validator, version,
 };
 
 /// A file served over HTTP(S), read with `Range` requests from async code:
 /// the requests, checks and retries of the blocking `HttpSource` —
 /// multi-range requests with a fallback to single ranges, every response
 /// checked, transient failures retried with backoff, the version pinned
-/// with `If-Match` / `If-Unmodified-Since`.
+/// with `If-Match` / `If-Unmodified-Since` and compared in every answer.
 ///
 /// - On native targets it implements [`AsyncReadAt`] and runs on tokio,
 ///   as reqwest does.
@@ -46,6 +45,8 @@ pub struct AsyncHttpSource {
     options: HttpOptions,
     len: u64,
     validator: Option<(HeaderName, String)>,
+    /// The version seen at open, which every answer is compared with.
+    version: Version,
     multi_range: AtomicBool,
 }
 
@@ -80,6 +81,7 @@ impl AsyncHttpSource {
             options,
             len: 0,
             validator: None,
+            version: Version::default(),
             multi_range: AtomicBool::new(options.multi_range),
         };
         source.probe().await?;
@@ -201,6 +203,7 @@ impl AsyncHttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
+        self.version = version(&headers);
         Ok(())
     }
 
@@ -225,6 +228,7 @@ impl AsyncHttpSource {
                 )));
             }
             check_part(self.len, content_range(resp.headers()), &r)?;
+            check_version(&self.version, resp.headers())?;
             let body = resp.bytes().await.map_err(|e| transport(&e))?;
             if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
                 return Err(Failure::Retry(
@@ -262,24 +266,10 @@ impl AsyncHttpSource {
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
             }
+            check_version(&self.version, resp.headers())?;
             let headers = resp.headers().clone();
-            let boundary = boundary(&headers);
             let body = resp.bytes().await.map_err(|e| transport(&e))?;
-            let parts = if let Some(b) = boundary {
-                parse_multipart(&body, &b).map_err(|e| Failure::Retry(e, None))?
-            } else {
-                let Some((a, e, _)) = content_range(&headers) else {
-                    return Ok(None);
-                };
-                if u64::try_from(body.len()).ok() != Some(e - a) {
-                    return Err(Failure::Retry(
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "short body"),
-                        None,
-                    ));
-                }
-                vec![(a, e, body)]
-            };
-            assemble(&parts, ranges)
+            several(self.len, &headers, body, ranges)
         })
         .await
     }

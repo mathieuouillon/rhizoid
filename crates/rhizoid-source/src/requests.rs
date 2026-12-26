@@ -1,4 +1,5 @@
-//! How the sources that make a request for each read bound its size: for
+//! How the sources that make a request for each read bound its size, and
+//! tell whether its answer is of the version of the file they opened: for
 //! rhizoid's own crates, and no part of the API.
 
 use std::io;
@@ -90,9 +91,69 @@ pub fn together(pieces: &[Range<u64>], most: usize) -> (&[Range<u64>], &[Range<u
     pieces.split_at(n)
 }
 
+/// What a server says of the version of a file: its `ETag` and its date, as
+/// text, either of which may be missing.
+#[derive(Clone, Debug, Default)]
+pub struct Version {
+    /// The `ETag`, as given.
+    pub e_tag: Option<String>,
+    /// The date of the last change.
+    pub date: Option<String>,
+}
+
+impl Version {
+    /// Why an answer that says `now` is of another version than this one, or
+    /// `None` if it may be of the same.
+    ///
+    /// Two `ETag`s are compared as weak ones (RFC 9110, 8.8.3.2): the bytes
+    /// may be those seen at open although a proxy made the `ETag` weak. When
+    /// they differ, the same date says that the file is the same, served by
+    /// mirrors that make an `ETag` each. Without two `ETag`s, the dates are
+    /// compared; without two dates, there is nothing to tell by.
+    #[must_use]
+    pub fn differs(&self, now: &Self) -> Option<String> {
+        let opaque = |tag: &str| tag.strip_prefix("W/").unwrap_or(tag).to_owned();
+        let dates = self.date.as_ref().zip(now.date.as_ref());
+        match (self.e_tag.as_ref().zip(now.e_tag.as_ref()), dates) {
+            (Some((was, is)), _) if opaque(was) == opaque(is) => None,
+            (_, Some((was, is))) if was == is => None,
+            (Some((was, is)), _) => Some(format!("its ETag is {is}, it was {was}")),
+            (None, Some((was, is))) => Some(format!("its date is {is}, it was {was}")),
+            (None, None) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reason names what differs, as the server gave it.
+    #[test]
+    fn a_version_that_differs_says_how() {
+        let version = |e_tag: &str, date: &str| {
+            let given = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+            Version {
+                e_tag: given(e_tag),
+                date: given(date),
+            }
+        };
+        let differs = |was: Version, is: Version| was.differs(&is);
+        assert_eq!(
+            differs(version("\"a\"", "1"), version("W/\"b\"", "2")).as_deref(),
+            Some("its ETag is W/\"b\", it was \"a\"")
+        );
+        assert_eq!(
+            differs(version("\"a\"", "1"), version("", "2")).as_deref(),
+            Some("its date is 2, it was 1")
+        );
+        assert_eq!(differs(version("\"a\"", "1"), version("\"b\"", "1")), None);
+        assert_eq!(
+            differs(version("W/\"a\"", "1"), version("\"a\"", "2")),
+            None
+        );
+        assert_eq!(differs(version("\"a\"", ""), version("", "2")), None);
+    }
 
     /// A range of the largest size is one piece, not copied; one byte more is
     /// two, joined; an empty range is none.

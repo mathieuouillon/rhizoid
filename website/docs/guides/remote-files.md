@@ -73,8 +73,12 @@ let file = File::open_url("https://example.org/events.root", options)?;
 - Server errors, rate limits and broken connections are retried with exponential
   backoff; `Retry-After` is honoured.
 - The file must not change while it is read. Requests carry the `ETag` (or the
-  modification date) seen at open, and a changed file is an error rather than a
-  mixture of two versions.
+  modification date) seen at open, and those of every answer are compared with it, as
+  some servers ignore it: a changed file is an error rather than a mixture of two
+  versions. An answer with another `ETag` and the same date is of the same file, on
+  a mirror. Of mirrors that agree on neither, only the one that answered at open is
+  read: another's answer is asked for again, as often as the retries allow. A server
+  that gives neither is trusted, but for the length of the file.
 - A client of yours, for headers every request carries (`Authorization`) or a
   proxy, is given to a source you make yourself
   ([below](#a-source-of-your-own)).

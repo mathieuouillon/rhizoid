@@ -69,8 +69,9 @@
 //!   bounds, and in [`ReadCache`](rhizoid_io::io::ReadCache) for a cache
 //!   of the head and recent metadata reads, as the example above does.
 //! - Every request carries the `ETag` seen at open (`If-Match`), or the date
-//!   when the `ETag` is weak, so a file replaced while it is read is an
-//!   error, not a mix of two versions.
+//!   when the `ETag` is weak, and those of every answer are compared with
+//!   them, so a file replaced while it is read is an error, not a mix of two
+//!   versions.
 //! - Every response's length is checked against the request.
 //! - Use one store object for sync sources and sinks, and another for
 //!   async sources. A connection pooled by a tokio runtime that is not
@@ -90,7 +91,7 @@ use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectMeta, ObjectStore, ObjectStoreExt as _};
-use rhizoid_source::requests::Pieces;
+use rhizoid_source::requests::{Pieces, Version};
 use rhizoid_source::{AsyncReadAt, FileOffset, ReadAt};
 
 #[cfg(any(feature = "aws", feature = "gcp", feature = "azure", feature = "http"))]
@@ -214,6 +215,21 @@ struct Object {
     len: u64,
     /// The precondition that pins the version seen at open.
     pinned: GetOptions,
+    /// That version, which every answer is compared with.
+    version: Version,
+}
+
+/// Whether the store said a date: `object_store` gives 1970 for an HTTP
+/// server that says none.
+fn dated(meta: &ObjectMeta) -> bool {
+    meta.last_modified.timestamp() != 0
+}
+
+fn version(meta: &ObjectMeta) -> Version {
+    Version {
+        e_tag: meta.e_tag.clone(),
+        date: dated(meta).then(|| meta.last_modified.to_rfc3339()),
+    }
 }
 
 /// The precondition that pins the version of `meta`: its `ETag`, or its date
@@ -221,11 +237,9 @@ struct Object {
 /// `HttpSource` does.
 fn pinned(meta: &ObjectMeta) -> GetOptions {
     let weak = meta.e_tag.as_ref().is_some_and(|t| t.starts_with("W/"));
-    // `object_store` gives 1970 for a server that says no date.
-    let dated = meta.last_modified.timestamp() != 0;
     GetOptions {
         if_match: meta.e_tag.clone().filter(|_| !weak),
-        if_unmodified_since: (weak && dated).then_some(meta.last_modified),
+        if_unmodified_since: (weak && dated(meta)).then_some(meta.last_modified),
         ..GetOptions::default()
     }
 }
@@ -255,24 +269,30 @@ impl Object {
             path,
             len: meta.size,
             pinned: pinned(&meta),
+            version: version(&meta),
         })
     }
 
     /// One range, not empty, in one request.
     fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + use<> {
         let (store, path) = (Arc::clone(&self.store), self.path.clone());
+        let opened = self.version.clone();
         let options = GetOptions {
             range: Some(GetRange::Bounded(r.clone())),
             ..self.pinned.clone()
         };
         async move {
-            let bytes = store
+            let answer = store
                 .get_opts(&path, options)
                 .await
-                .map_err(|e| store_error(&e))?
-                .bytes()
-                .await
                 .map_err(|e| store_error(&e))?;
+            if let Some(how) = opened.differs(&version(&answer.meta)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the object changed in the store while it was read: {how}"),
+                ));
+            }
+            let bytes = answer.bytes().await.map_err(|e| store_error(&e))?;
             if u64::try_from(bytes.len()).ok() != Some(r.end - r.start) {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

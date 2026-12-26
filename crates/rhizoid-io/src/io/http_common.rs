@@ -11,6 +11,7 @@ use reqwest::header::{
     CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MATCH, IF_UNMODIFIED_SINCE,
     LAST_MODIFIED, RETRY_AFTER,
 };
+use rhizoid_source::requests::Version;
 
 /// How an HTTP source retries and splits its requests.
 ///
@@ -267,7 +268,7 @@ pub(super) fn transport(e: &reqwest::Error) -> Failure {
 }
 
 /// The multipart boundary of a `multipart/byteranges` response.
-pub(super) fn boundary(headers: &HeaderMap) -> Option<String> {
+fn boundary(headers: &HeaderMap) -> Option<String> {
     let ct = header(headers, &CONTENT_TYPE)?;
     if !ct.to_ascii_lowercase().contains("multipart/byteranges") {
         return None;
@@ -288,6 +289,40 @@ pub(super) fn validator(headers: &HeaderMap) -> Option<(HeaderName, String)> {
     }
 }
 
+/// The version of the file that an answer says it is of.
+pub(super) fn version(headers: &HeaderMap) -> Version {
+    Version {
+        e_tag: header(headers, &ETAG),
+        date: header(headers, &LAST_MODIFIED),
+    }
+}
+
+/// Refuses an answer of another version than the one `opened`: a server may
+/// ignore the precondition. Asked again, as mirrors that answer in turn may
+/// give the first one's next.
+pub(super) fn check_version(opened: &Version, headers: &HeaderMap) -> Result<(), Failure> {
+    match opened.differs(&version(headers)) {
+        Some(how) => Err(Failure::Retry(
+            invalid(format!(
+                "the file changed on the server while it was read: {how}"
+            )),
+            None,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses a part of a file that is not of `len` bytes, the length seen at
+/// open.
+fn check_total(len: u64, (a, b, total): (u64, u64, Option<u64>)) -> Result<(), Failure> {
+    match total {
+        Some(t) if t != len => Err(Failure::Fatal(invalid(format!(
+            "the file is now {t} bytes, it was {len} (Content-Range {a}-{b})"
+        )))),
+        _ => Ok(()),
+    }
+}
+
 /// Checks a part's `Content-Range` against the range asked, and the total
 /// against the length seen at open.
 pub(super) fn check_part(
@@ -295,30 +330,56 @@ pub(super) fn check_part(
     got: Option<(u64, u64, Option<u64>)>,
     want: &Range<u64>,
 ) -> Result<(), Failure> {
+    if let Some(got) = got {
+        check_total(len, got)?;
+    }
     match got {
-        Some((a, b, total))
-            if a == want.start && b == want.end && total.is_none_or(|t| t == len) =>
-        {
-            Ok(())
-        }
-        Some((a, b, Some(t))) if t != len => Err(Failure::Fatal(invalid(format!(
-            "the file is now {t} bytes, it was {len} (Content-Range {a}-{b})"
-        )))),
+        Some((a, b, _)) if a == want.start && b == want.end => Ok(()),
         other => Err(Failure::Fatal(invalid(format!(
             "Content-Range {other:?} does not match the requested {want:?}"
         )))),
     }
 }
 
-/// Picks out the ranges asked from the parts received; `None` if one is
-/// missing.
-pub(super) fn assemble(
-    parts: &[(u64, u64, Bytes)],
+/// The bytes of each of `ranges` from a `206` answer to a request for them
+/// all, of a file of `len` bytes: one part for each, or one that spans them.
+/// `None` if the answer does not hold them.
+pub(super) fn several(
+    len: u64,
+    headers: &HeaderMap,
+    body: Bytes,
     ranges: &[Range<u64>],
 ) -> Result<Option<Vec<Bytes>>, Failure> {
+    let parts = if let Some(b) = boundary(headers) {
+        parse_multipart(&body, &b).map_err(|e| Failure::Retry(e, None))?
+    } else {
+        let Some((a, e, total)) = content_range(headers) else {
+            return Ok(None);
+        };
+        if u64::try_from(body.len()).ok() != Some(e - a) {
+            return Err(Failure::Retry(
+                io::Error::new(io::ErrorKind::UnexpectedEof, "short body"),
+                None,
+            ));
+        }
+        vec![(a, e, body, total)]
+    };
+    for (a, e, _, total) in &parts {
+        check_total(len, (*a, *e, *total))?;
+    }
+    assemble(&parts, ranges)
+}
+
+/// A part of an answer: its start and end in the file, its bytes, and the
+/// length of the file, if given.
+type Part = (u64, u64, Bytes, Option<u64>);
+
+/// Picks out the ranges asked from the parts received; `None` if one is
+/// missing.
+fn assemble(parts: &[Part], ranges: &[Range<u64>]) -> Result<Option<Vec<Bytes>>, Failure> {
     let mut out = Vec::with_capacity(ranges.len());
     for r in ranges {
-        let Some((a, _, bytes)) = parts.iter().find(|(a, e, _)| *a <= r.start && r.end <= *e)
+        let Some((a, _, bytes, _)) = parts.iter().find(|(a, e, ..)| *a <= r.start && r.end <= *e)
         else {
             return Ok(None);
         };
@@ -340,8 +401,8 @@ pub(super) fn range_spec(ranges: &[Range<u64>]) -> String {
     format!("bytes={}", spec.join(","))
 }
 
-/// The parts of a `multipart/byteranges` body: `(start, end, bytes)`.
-pub(super) fn parse_multipart(body: &Bytes, boundary: &str) -> io::Result<Vec<(u64, u64, Bytes)>> {
+/// The parts of a `multipart/byteranges` body.
+fn parse_multipart(body: &Bytes, boundary: &str) -> io::Result<Vec<Part>> {
     let delim = format!("--{boundary}");
     let find = |from: usize, needle: &[u8]| -> Option<usize> {
         body.get(from..)?
@@ -376,7 +437,7 @@ pub(super) fn parse_multipart(body: &Bytes, boundary: &str) -> io::Result<Vec<(u
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::UnexpectedEof, "truncated multipart body")
             })?;
-        parts.push((range.0, range.1, body.slice(start..end)));
+        parts.push((range.0, range.1, body.slice(start..end), range.2));
         pos = find(end, delim.as_bytes()).ok_or_else(|| invalid("unterminated multipart body"))?;
     }
     Ok(parts)
