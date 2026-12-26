@@ -146,6 +146,21 @@ fn main() -> rhizoid_io::Result<()> {
 }
 ```
 
+`FileWriter::create` empties a file already at that path at once, as ROOT's
+`RECREATE` does. For a job that may be run again, keep the old file until the
+new one is complete:
+
+```rust,no_run
+use rhizoid_io::{FileWriter, WriteOptions};
+
+fn main() -> rhizoid_io::Result<()> {
+    let options = WriteOptions::new().replace_on_finish(true);
+    let f = FileWriter::create("skim.root", options)?; // the old file is untouched
+    // … if the job fails here, it still is …
+    f.finish() // replaced here
+}
+```
+
 Histograms are plain data:
 
 ```rust,no_run

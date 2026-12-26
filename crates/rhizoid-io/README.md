@@ -41,6 +41,11 @@ assert_eq!(file.get_dyn("pt")?.str("fTitle")?, "p_{T}");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+`FileWriter::create` empties a file already at that path at once. With
+`WriteOptions::new().replace_on_finish(true)`, that file is untouched until
+`finish` puts the new one in its place, so that a job that is run again and
+fails does not lose it.
+
 ## Trees and RNTuples
 
 Typed rows write and read trees and `RNTuple`s; columns read typed or

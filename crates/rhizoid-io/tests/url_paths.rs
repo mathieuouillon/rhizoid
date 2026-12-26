@@ -206,6 +206,10 @@ fn writing_to_a_url_names_what_writes_there() {
         let url = format!("{scheme}://host.example/run.root");
         let created = FileWriter::create(&url, WriteOptions::new());
         assert_eq!(hint(created, &format!("cannot create `{url}`: ")), says);
+        let replaced = FileWriter::create(&url, WriteOptions::new().replace_on_finish(true));
+        let message = replaced.as_ref().map(drop).expect_err("a URL").to_string();
+        assert!(!message.contains("its directory"), "{message}");
+        assert_eq!(hint(replaced, &format!("cannot create `{url}`: ")), says);
     }
     let in_place = "a file on an XRootD server (`root://`) is updated with \
                     `FileWriter::update_xrootd`; one on an HTTP server cannot be, as HTTP has no \

@@ -42,6 +42,36 @@ completed by its own `finish`: call it on every writer. A file ended with
 finished. Variable-length fields get a *counter* branch, as ROOT lays them
 out: `Muon_pt[nMuon]/F` behind `nMuon/I`.
 
+If there is already a file at that path, `create` empties it at once: a second run
+that fails half way has lost the output of the first. For a job you may run again, set
+`replace_on_finish`. The old file is then untouched until `finish` puts the new one in
+its place:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::objects::Named;
+use rhizoid_io::{FileWriter, WriteOptions};
+
+# let f = FileWriter::create("events.root", WriteOptions::new())?;
+# f.put("old", &Named::new("old", ""))?;
+# f.finish()?;
+let options = WriteOptions::new().replace_on_finish(true);
+let f = FileWriter::create("events.root", options)?;   // the old file is untouched
+f.put("note", &Named::new("note", "second run"))?;     // if this fails, it still is
+# // On Windows, the lock keeps readers out until `finish`.
+# assert!(cfg!(windows) || File::open("events.root", ReadOptions::new())?.contains("old"));
+f.finish()?;                                           // replaced here
+# assert!(!File::open("events.root", ReadOptions::new())?.contains("old"));
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+[Running a job again](../guides/files-and-keys.md#running-a-job-again) has the details.
+
 ## 2. Look at it
 
 ```bash

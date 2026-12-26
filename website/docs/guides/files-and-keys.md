@@ -167,7 +167,8 @@ tree writer after the file is finished does not compile.
 
 `finish` completes the file. When something fails part way, call `abort`
 instead: it leaves the file not closed. `File::open` recovers it, with a
-diagnostic: the objects put and the trees finished before can be read. A tree
+diagnostic: the objects put and the trees finished before can be read. (With
+[`replace_on_finish`](#running-a-job-again), `abort` removes it.) A tree
 or `RNTuple` whose writer was dropped before `finish` is not in the file:
 
 ```rust
@@ -196,12 +197,66 @@ assert!(file.contains("ok") && !file.contains("events"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+### Running a job again
+
+`FileWriter::create` empties a file already at its path at once. If the job then fails,
+what the run before wrote is lost. With `WriteOptions::replace_on_finish(true)`, the new
+file is written beside the old one, and `finish` renames it over it:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+use rhizoid_io::objects::Named;
+use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+
+let options = WriteOptions::new().replace_on_finish(true);
+let f = FileWriter::create("hists.root", options.clone())?;
+f.put("run", &Named::new("run", "first"))?;
+f.finish()?;
+
+// The second run fails before `finish`.
+let f = FileWriter::create("hists.root", options)?;
+f.put("run", &Named::new("run", "second"))?;
+f.abort()?;
+
+let run: Named = File::open("hists.root", ReadOptions::new())?.get("run")?;
+assert_eq!(run.title(), "first");
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The new file is `.hists.root.rhizoid-new`, in the same directory, which needs room for
+both. What becomes of it, and of the file at the path:
+
+| The writing ends with | At the path | The new file |
+|---|---|---|
+| `finish` | the new file, whole | renamed over the old one, whose permissions it has |
+| `abort`, or a `finish` that fails | what was there, or nothing | removed: nothing of it can be recovered |
+| a `finish` whose error says that the new file is in place (its directory could not be synced) | the new file, whole | renamed over the old one |
+| a drop, a panic, or the job killed | what was there, or nothing | left there, not closed: `File::open` recovers it; the next run with the option writes over it |
+
+- A second writer of the same path is refused at once (`Io`, "it is locked"): any
+  writer if there is a file there, one with this option, `merge` or `compact` if there
+  is none. If a writer without the option made one there meanwhile, `finish` fails
+  (`Io`) while that writer is still writing, and replaces the file once it is finished.
+  Readers see the old file meanwhile; on Windows, the lock keeps them out.
+- Some network filesystems cannot lock files. The option works there, but nothing keeps
+  two writers of one path apart, with or without it: run one at a time.
+- A symbolic link stays, and the file it names is replaced. A link to a file that is not
+  there, a directory, a device or a pipe is refused (`InvalidInput`).
+- It is for files on a local or mounted disk. `FileWriter::create_in` refuses it
+  (`Unsupported`): on a server, [the sinks' table](remote-files.md#writing) says what a
+  failure leaves.
+
 ### Finishing, aborting and dropping
 
 A [`FileWriter`](pathname:///rhizoid/api/rhizoid_io/struct.FileWriter.html)
 is a value: it can be kept in a struct, or outlive a function. Its methods
 take `&self`, so several trees are filled side by side. You must call
-`finish`, or `abort` to leave a new file not closed or undo an update. A `FileWriter` dropped without either does no I/O: it leaves a new
+`finish`, or `abort` to leave a new file not closed (or, with `replace_on_finish`, remove
+it) or undo an update. A `FileWriter` dropped without either does no I/O: it leaves a new
 file not closed, and an update not undone (the file reads as it was, with what the
 update appended past its end until the next committed update). Only `abort` undoes an
 update.

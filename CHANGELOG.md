@@ -6,6 +6,13 @@ All notable changes, per release.
 
 ### Added
 
+- **A failed rerun can keep the earlier output.** With
+  `WriteOptions::replace_on_finish(true)`, `FileWriter::create` writes
+  `.NAME.rhizoid-new` beside the file, and `finish` renames it over the
+  file, which is as it was until then, and after an error, an `abort`, a
+  drop or a panic. The default is unchanged: `create` empties the file at
+  once, which the quick start and the README now say.
+  `FileWriter::create_in` refuses the option (`Unsupported`).
 - **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
   struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
   their record type that is on disk, and sub-fields a schema extension adds
@@ -45,6 +52,12 @@ All notable changes, per release.
   Huffman data that do not end where they should, is an error; ruzstd let
   them pass. One with Huffman codes of 12 bits, which ruzstd refused, can
   read.
+- `merge` and `compact` refuse (`InvalidInput`) to replace a link to a file
+  that is not there, which they replaced by the new file, and what is not a
+  regular file. They sync the directory once the new file is in place, as a
+  `copy_on_write` update does. Where files cannot be locked (some network
+  filesystems), they replace a file without a lock, as `create` does,
+  instead of failing.
 - Writing a `std::tuple` in an object or in a collection kept whole stays
   refused, now for a measured reason the error gives: without a
   dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
@@ -121,6 +134,18 @@ All notable changes, per release.
   close opens without recovery, and fails too, with an error in
   `CheckReport::errors`: its list of free space is missing or older than
   its header.
+- Two `merge`s or `compact`s at once to one path where there is no file:
+  the second, refused, removed the file the first was writing, or could
+  empty it just before its rename. They no longer write through a link at
+  the name of their new file, `.NAME.rhizoid-new`.
+- `merge` and `compact` to a path with no file no longer replace one that
+  another writer made there meanwhile and still writes: they fail (`Io`).
+- `FileWriter::create` could open a file just before another writer (a
+  `merge`, a `compact`, a `copy_on_write` update) renamed its own over it,
+  write into the one replaced, and report success for an output that was
+  nowhere. It now opens the path again.
+- An update of a file that cannot be locked says so, names the file, and
+  says what to do. It gave the system's error alone.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:
