@@ -589,7 +589,9 @@ fn session(path: &Path, seed: u64) {
     let mut names = 0;
     for round in 0..8 {
         let before = held.clone();
-        let old = File::open(path, ReadOptions::new()).expect("open");
+        // As it was: on Windows, the lock of the update keeps readers out.
+        let bytes = std::fs::read(path).expect("read");
+        let old = File::from_source(bytes, ReadOptions::new()).expect("open");
         let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
         // The directories written to, which are not removed after.
         let mut written: Vec<String> = Vec::new();
