@@ -390,9 +390,14 @@ fn files_of_other_writers_compact(part: usize) {
         let Some(original) = &first[0] else { continue };
         // What ROOT reads of the original, twice (it does not read all it
         // writes the same, without dictionaries), it reads of the copy.
-        let read = root_reads(&dir.0, &[to, from]).expect("ROOT");
-        if read[1].as_ref() == Some(original) {
-            assert_eq!(read[0].as_ref(), Some(original), "{name}");
+        let again = root_reads(&dir.0, &[from]).expect("ROOT");
+        if again[0].as_ref() == Some(original) {
+            // Without dictionaries ROOT crashes at random on three of them
+            // (root_collection_pointers.root: 35 times in 46, and once in 40
+            // on its copy): only a copy it never reads is wrong.
+            let copy =
+                (0..10).find_map(|_| root_reads(&dir.0, std::slice::from_ref(&to))?.remove(0));
+            assert_eq!(copy.as_ref(), Some(original), "{name}");
             assert!(!original.contains("UNREADABLE"), "{name}: {original}");
             compared += 1;
         }

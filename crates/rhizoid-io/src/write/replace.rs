@@ -141,6 +141,9 @@ fn target(path: &Path) -> Result<(PathBuf, bool)> {
         )
     };
     match path.canonicalize() {
+        // Nothing is there, which Linux says of a URL, and Windows that it is
+        // no valid name.
+        Err(e) if is_url(path) => Err(at_path("create", path, e)),
         Ok(to) => {
             // Looked at before it is opened: a rename would put a file where
             // the device or the pipe was.
@@ -160,11 +163,7 @@ fn target(path: &Path) -> Result<(PathBuf, bool)> {
                 return refused("the path names no file");
             };
             let folder = update::folder(path).canonicalize().map_err(|e| {
-                let e = at_path("create", path, e);
-                if is_url(path) {
-                    return e;
-                }
-                e.hinting("its directory must be there first")
+                at_path("create", path, e).hinting("its directory must be there first")
             })?;
             Ok((folder.join(name), false))
         }
