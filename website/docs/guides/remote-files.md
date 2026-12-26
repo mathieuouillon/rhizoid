@@ -48,7 +48,7 @@ let http = HttpOptions::new()
     .backoff(Duration::from_millis(200))
     .max_parallel(8)
     .multi_range(false);          // for servers that mishandle multi-range requests
-// At most 16 requests in flight, each given 20 s.
+// At most 16 requests in flight, each failing after 20 s of silence.
 let pool = HttpPoolOptions::new().max_in_flight(16).timeout(Duration::from_secs(20));
 
 let options = ReadOptions::new().http(http).http_pool(pool);
