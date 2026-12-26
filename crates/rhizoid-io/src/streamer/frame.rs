@@ -225,9 +225,9 @@ pub(crate) fn words(bytes: &[u8]) -> impl Iterator<Item = u32> {
 }
 
 /// What the object of a key, which has `key_len` bytes, names by its place in
-/// the key: the class of each class named in it, and of each object behind a
-/// pointer, by the tag or the number that says it again.
-pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, &str> {
+/// the key, by the tag or the number that says it again: each class (and 0),
+/// and each object behind a pointer, its class and which it is of those.
+pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, (&str, usize)> {
     let place = |at: usize| {
         let at = u32::try_from(at).ok()?.checked_add(key_len)?;
         map_position(at).ok()
@@ -244,10 +244,11 @@ pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, &str> {
             .take_while(|b| matches!(b, b' '..=b'~'));
         let (name, end) = rest.split_at(len.count());
         if let (Some(place), Ok(class), [0, ..]) = (place(at), str::from_utf8(name), end) {
-            places.insert(place | CLASS_MASK, class);
+            places.insert(place | CLASS_MASK, (class, 0));
         }
     }
     // An object starts with its byte count, then the tag of its class.
+    let mut counts = HashMap::new();
     for (at, (count, tag)) in words(object).zip(words(object).skip(4)).enumerate() {
         if count & (BYTE_COUNT_MASK | CLASS_MASK) != BYTE_COUNT_MASK || tag & CLASS_MASK == 0 {
             continue;
@@ -258,8 +259,10 @@ pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, &str> {
             Some(tag)
         };
         let class = tag.and_then(|tag| places.get(&tag).copied());
-        if let (Some(place), Some(class)) = (place(at), class) {
-            places.insert(place, class);
+        if let (Some(place), Some((class, _))) = (place(at), class) {
+            let count = counts.entry(class).or_insert(0);
+            places.insert(place, (class, *count));
+            *count += 1;
         }
     }
     places
@@ -547,14 +550,14 @@ mod tests {
         // The first object is at 11, its class at 15; it has 17 bytes. A
         // number before that tag is no object, nor a count before the
         // number of one.
-        let foo = |at: u32| (at + 100 + MAP_OFFSET, "TFoo");
-        let class = (foo(15).0 | CLASS_MASK, "TFoo");
-        for data in [7, class.0, BYTE_COUNT_MASK | 4, foo(11).0] {
+        let foo = |at: u32, which| (at + 100 + MAP_OFFSET, ("TFoo", which));
+        let class = (foo(15, 0).0 | CLASS_MASK, ("TFoo", 0));
+        for data in [7, class.0, BYTE_COUNT_MASK | 4, foo(11, 0).0] {
             w.write_u32(data);
         }
         let bytes = w.into_inner();
         let found = named_places(&bytes, 100);
-        assert_eq!(found, HashMap::from([foo(11), class, foo(28)]));
+        assert_eq!(found, HashMap::from([foo(11, 0), class, foo(28, 1)]));
     }
 
     /// Map positions past 32 bits, of the tag or of its class, are

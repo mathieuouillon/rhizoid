@@ -76,16 +76,20 @@ From a shell: `rhizoid merge all.root job*.root`.
 - References (`TRef`, `TRefArray`) in objects name the objects they did, as with `hadd`:
   the processes they name are written, each once, and their numbers in the objects
   changed. A reference to an object of a process that its file has not names nothing, as
-  there; a tree with such references in its baskets, of a file without any process, is
-  refused (`Unsupported`) where there are others. A merged tree is the first file's, with
-  its user info: references to these name them still, and those to the trees of the files
-  after name nothing. An object that is not all decoded, or a tree with one in its user
-  info, is refused (`Unsupported`) if it may name one whose number changes: give the file
-  of that tree first, or take the object out of the tree with ROOT. So is a tree with one
-  that names a class or an object by its place in the tree's key (of two pointers to
-  objects of one class, the second does), if the place changes. `copy_from` does the same,
-  and refuses a tree with references if its file's processes have other numbers in the new
-  file: copy that tree first.
+  there; a tree with a branch of `TRef` or `TRefArray`, of a file without any process, is
+  refused (`Unsupported`) where there are others. One with collections of them, or
+  pointers to them, is copied, as these may be empty: references in them whose process is
+  lost may name other objects. A merged tree is the first file's, with its user info:
+  references to these name them still, and those to the trees of the files after name
+  nothing. An object that is not all decoded, or a tree with one in its user info, is
+  refused (`Unsupported`) if it may name one whose number changes: give the file of that
+  tree first, or take the object out of the tree with ROOT. So is a tree with one that
+  names a class or an object by its place in the tree's key (of two pointers to objects of
+  one class, the second does), if the place changes. A pointer from such an object to a
+  branch or a leaf of the tree is not noticed, as its number is like any small integer:
+  ROOT may then read another object or nothing. `copy_from` does the same, and refuses a
+  tree with references if its file's processes have other numbers in the new file: copy
+  that tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.

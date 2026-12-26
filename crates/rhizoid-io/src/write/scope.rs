@@ -212,10 +212,12 @@ impl<'f> DirWriter<'f> {
     /// object comes with its baskets, and references (`TRef`, `TRefArray`)
     /// name their objects' processes (`TProcessID`s), which come too, each
     /// once. A reference to an object of a process that `from` has not names
-    /// nothing, as there; those in a tree's baskets keep their numbers, and the
-    /// tree is refused if `from` has no process and this file has. A process copied into the root
-    /// directory has the next number free there (`ProcessID1`), and one
-    /// that is there is not copied.
+    /// nothing, as there; those in a tree's baskets keep their numbers. If
+    /// `from` has no process and this file has, a tree with a branch of `TRef`
+    /// or `TRefArray` is refused, and one with collections of them, which may
+    /// be empty, is copied: lost references in these may name other objects. A
+    /// process copied into the root directory has the next number free there
+    /// (`ProcessID1`), and one that is there is not copied.
     ///
     /// ```
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));

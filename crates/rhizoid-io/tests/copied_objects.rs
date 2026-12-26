@@ -852,6 +852,60 @@ fn undecoded_objects_that_name_places_are_refused_where_they_move() {
     assert!(e.to_string().contains("in key `pairs`"), "{e}");
 }
 
+/// The same where an object of the same class is at the old place of the one
+/// pointed to, as it is with three files.
+#[test]
+fn undecoded_objects_that_would_name_another_are_refused() {
+    let dir = Dir::new("strings");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["strings"]).expect("copy");
+    let e = rhizoid_io::merge([&one; 3], &to, MergeOptions::new()).expect_err("it moves");
+    assert!(
+        e.to_string().contains("names a TObjString by its place"),
+        "{e}"
+    );
+}
+
+/// Integers in an object that is not decoded are not taken for pointers.
+#[test]
+fn undecoded_tables_of_integers_are_merged() {
+    let dir = Dir::new("table");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["table"]).expect("copy");
+    rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect("merge");
+    let items = user_info(&to, "table");
+    assert!(matches!(&items[0], Value::Opaque { class, .. } if class == "CoTable"));
+    assert_eq!(items, user_info(&one, "table"));
+}
+
+/// Branches that could hold references and hold none, of a file that never
+/// had a process, are copied among others.
+#[test]
+fn collections_without_references_are_copied_among_others() {
+    let dir = Dir::new("no-references");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["no_references"]).expect("copy");
+    let f = FileWriter::update(&one, UpdateOptions::new()).expect("update");
+    f.remove("ProcessID0").expect("remove");
+    f.finish().expect("finish");
+    let says = |path: &Path| {
+        root_says(
+            path,
+            "auto t = f.Get<TTree>(\"no_references\"); \
+             for (auto n : {\"refs\", \"in_class.fNone\", \"items\"}) \
+             printf(\"\\nSAYS %lld %d\\n\", t->GetEntries(), t->GetBranch(n)->GetEntry(2));",
+        )
+    };
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    f.copy_from(&open(&data(FILES[0])), "obj1").expect("copy");
+    f.copy_from(&open(&one), "no_references").expect("copy");
+    f.finish().expect("finish");
+    assert_eq!(says(&to), says(&one));
+    let files = [data(FILES[0]), one.clone()];
+    rhizoid_io::merge(&files, &to, MergeOptions::new()).expect("merge");
+    assert_eq!(says(&to), says(&one));
+}
+
 /// Objects of ROOT's own classes in a merged tree's user info are kept.
 #[test]
 fn user_info_of_known_classes_is_merged() {

@@ -441,7 +441,9 @@ impl Mover {
 
     /// Checks that the baskets of the trees in `object` hold no `TRef`, or
     /// `TRefArray`, whose process is lost, to go where there are others. ROOT
-    /// writes one with each: a file without any has lost it.
+    /// writes one with each: a file without any has lost it. A collection of
+    /// them (31 and 41 are the members of its items), or a pointer to one,
+    /// may be empty, and is not refused.
     ///
     /// # Errors
     ///
@@ -457,8 +459,8 @@ impl Mover {
             if let Part::Object(o) = part
                 && o.class() == "TBranchElement"
                 && may_refer(o, &set)
-                && (branch_type(o, &set).split(|c: char| "<>, *".contains(c)))
-                    .any(|word| matches!(word, "TRef" | "TRefArray"))
+                && matches!(branch_type(o, &set).as_str(), "TRef" | "TRefArray")
+                && !matches!(int(o, "fType"), 31 | 41)
             {
                 files.insert(text(o, "fFileName"));
             }

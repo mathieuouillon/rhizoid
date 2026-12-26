@@ -177,8 +177,8 @@ impl MergeOptions {
 /// its `fUserInfo`), an object not all decoded that may refer to a process
 /// whose number is another in the merged file, one in a tree's user info that
 /// names a class or an object by a place in the tree's key that changes, a
-/// tree with references in its baskets whose process its file has lost, if
-/// another has one, a branch with fewer entries than
+/// tree with a branch of `TRef` or `TRefArray` whose process its file has
+/// lost, if another has one, a branch with fewer entries than
 /// its tree in a file other than the last that adds entries to it (`hadd`
 /// writes it so that ROOT reads values past its last basket), a tree with
 /// a table of references after one without (`hadd` writes a table ROOT

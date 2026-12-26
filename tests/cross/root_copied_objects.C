@@ -22,6 +22,13 @@
 //   TObjStrings in its user info, and a TObjString after it.
 // - `known`: a tree with objects of ROOT's own classes in its user info.
 // - `referring_alone`: a tree of a branch of TRefs.
+// - `strings`: a tree with 60 TObjStrings in its user info, all as long, and a
+//   `CoPair` of two pointers to the 51st.
+// - `table`: a tree with a `CoTable`, not described either, of the integers
+//   0 to 499 in its user info.
+// - `no_references`: a tree of branches that could hold TRefs, and hold none:
+//   a vector of them, one in a `CoRefs`, a null pointer, and a split vector of
+//   `CoItem`.
 //
 // Run where it is to be, as the file holds its own name:
 //
@@ -150,6 +157,47 @@ void CoPair::Streamer(TBuffer &b)
    }
 }
 
+class CoTable : public TObject {
+public:
+   std::vector<Int_t> fV;
+   ClassDef(CoTable, 1)
+};
+
+void CoTable::Streamer(TBuffer &b)
+{
+   if (b.IsReading()) {
+      UInt_t start, count;
+      Int_t n;
+      b.ReadVersion(&start, &count);
+      b >> n;
+      fV.resize(n);
+      for (auto &v : fV)
+         b >> v;
+      b.CheckByteCount(start, count, CoTable::IsA());
+   } else {
+      UInt_t count = b.WriteVersion(CoTable::IsA(), kTRUE);
+      b << Int_t(fV.size());
+      for (auto v : fV)
+         b << v;
+      b.SetByteCount(count, kTRUE);
+   }
+}
+
+class CoRefs {
+public:
+   std::vector<TRef> fRefs;
+   TRef *fNone = nullptr;
+   virtual ~CoRefs() {}
+   ClassDef(CoRefs, 1)
+};
+
+class CoItem {
+public:
+   TRef fRef;
+   virtual ~CoItem() {}
+   ClassDef(CoItem, 1)
+};
+
 #ifdef __ROOTCLING__
 #pragma link C++ class CoHit + ;
 #pragma link C++ class CoValues + ;
@@ -157,6 +205,11 @@ void CoPair::Streamer(TBuffer &b)
 #pragma link C++ class CoHolder - ;
 #pragma link C++ class CoKeeper - ;
 #pragma link C++ class CoPair - ;
+#pragma link C++ class CoTable - ;
+#pragma link C++ class CoRefs + ;
+#pragma link C++ class CoItem + ;
+#pragma link C++ class std::vector<TRef> + ;
+#pragma link C++ class std::vector<CoItem> + ;
 #endif
 
 static TTree *filled(const char *name)
@@ -297,6 +350,35 @@ void root_copied_objects(const char *path)
    alone->Branch("to_named", "TRef", &to_named);
    alone->Fill();
    alone->Write();
+
+   auto strings = filled("strings");
+   auto same = new CoPair;
+   for (int i = 0; i < 60; ++i) {
+      auto s = new TObjString(Form("s%03d__", i));
+      strings->GetUserInfo()->Add(s);
+      if (i == 50)
+         same->fFirst = same->fSecond = s;
+   }
+   strings->GetUserInfo()->Add(same);
+   strings->Write();
+
+   auto table = filled("table");
+   auto integers = new CoTable;
+   for (int i = 0; i < 500; ++i)
+      integers->fV.push_back(i);
+   table->GetUserInfo()->Add(integers);
+   table->Write();
+
+   auto no_references = new TTree("no_references", "");
+   std::vector<TRef> refs;
+   CoRefs in_class;
+   std::vector<CoItem> items;
+   no_references->Branch("refs", &refs);
+   no_references->Branch("in_class.", &in_class);
+   no_references->Branch("items", &items);
+   for (int e = 0; e < 3; ++e)
+      no_references->Fill();
+   no_references->Write();
 
    referring.Clear("nodelete");
    elsewhere.Clear("nodelete");

@@ -165,6 +165,10 @@ exclude_re = [
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
+    # A number never points into the 8 bytes an object starts with: a few
+    # bytes more or less before it are the same.
+    "used\\.rs:\\d+:42: replace \\+ with - in Pointers::of",
+    "replace < with <= in Pointers::of",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
     # A field has one parent, and `_userData` is its own: nothing under it
