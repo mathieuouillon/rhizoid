@@ -324,6 +324,43 @@ impl WriteOptions {
         self
     }
 
+    /// Creates a file with these options, as [`FileWriter::create`] does
+    /// with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::create`]. With
+    /// [`replace_on_finish`](Self::replace_on_finish), `InvalidInput` for a
+    /// path that is not a regular file's (a directory, a device, a pipe, a
+    /// link to a file that is not there).
+    pub fn create(self, path: impl AsRef<Path>) -> Result<FileWriter> {
+        WritableFile::create(path.as_ref(), self).map(FileWriter::from_file)
+    }
+
+    /// Starts a file in any [`WriteAt`] sink with these options, as
+    /// [`FileWriter::create_in`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::create_in`]; `Unsupported` with
+    /// [`replace_on_finish`](Self::replace_on_finish), which is for files
+    /// created at a path.
+    pub fn create_in(
+        self,
+        sink: impl WriteAt + 'static,
+        name: impl Into<String>,
+    ) -> Result<FileWriter> {
+        if self.replace_on_finish {
+            return Err(Error::unsupported(
+                "`replace_on_finish` writes a local file, then renames it over the one it \
+                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
+                 file whole at `finish` replaces nothing before), or write the file here with \
+                 `FileWriter::create`, and send it once it is finished",
+            ));
+        }
+        WritableFile::to_sink(Box::new(sink), name, self).map(FileWriter::from_file)
+    }
+
     /// The same options, writing as `deep` says: an update's, a merge's, a
     /// compaction's, whose errors name their own option.
     pub(crate) fn with_deep(mut self, deep: streamer::Deep) -> Self {

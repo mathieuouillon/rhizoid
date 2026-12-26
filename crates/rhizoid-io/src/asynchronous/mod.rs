@@ -234,7 +234,7 @@ impl File {
         source: impl AsyncReadAt + 'static,
         options: ReadOptions,
     ) -> Result<AsyncFile> {
-        AsyncFile::from_shared(Arc::new(source) as Arc<dyn AsyncReadAt>, options).await
+        options.open_async(source).await
     }
 
     /// Opens a file from a source whose futures are not `Send` (the
@@ -247,7 +247,32 @@ impl File {
         source: impl LocalAsyncReadAt + 'static,
         options: ReadOptions,
     ) -> Result<LocalAsyncFile> {
-        AsyncFile::from_shared(Rc::new(source) as Rc<dyn LocalAsyncReadAt>, options).await
+        options.open_local_async(source).await
+    }
+}
+
+impl ReadOptions {
+    /// Opens a file from an async source with these options, as
+    /// [`File::open_async`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`File::open_async`] and [`open`](Self::open).
+    pub async fn open_async(self, source: impl AsyncReadAt + 'static) -> Result<AsyncFile> {
+        AsyncFile::from_shared(Arc::new(source) as Arc<dyn AsyncReadAt>, self).await
+    }
+
+    /// Opens a file from a source whose futures are not `Send` with these
+    /// options, as [`File::open_local_async`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`open_async`](Self::open_async).
+    pub async fn open_local_async(
+        self,
+        source: impl LocalAsyncReadAt + 'static,
+    ) -> Result<LocalAsyncFile> {
+        AsyncFile::from_shared(Rc::new(source) as Rc<dyn LocalAsyncReadAt>, self).await
     }
 }
 

@@ -469,7 +469,7 @@ impl FileWriter {
     /// `InvalidInput` for a path that is not a regular file's (a directory,
     /// a device, a pipe, a link to a file that is not there).
     pub fn create(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
-        WritableFile::create(path.as_ref(), options).map(Self::from_file)
+        options.create(path)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name,
@@ -485,15 +485,7 @@ impl FileWriter {
         name: impl Into<String>,
         options: WriteOptions,
     ) -> Result<Self> {
-        if options.replace_on_finish {
-            return Err(Error::unsupported(
-                "`replace_on_finish` writes a local file, then renames it over the one it \
-                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
-                 file whole at `finish` replaces nothing before), or write the file here with \
-                 `FileWriter::create`, and send it once it is finished",
-            ));
-        }
-        WritableFile::to_sink(Box::new(sink), name, options).map(Self::from_file)
+        options.create_in(sink, name)
     }
 
     /// Opens an existing file to add to it, with `options`
@@ -537,7 +529,7 @@ impl FileWriter {
     /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it; the
     /// system's error where files cannot be locked.
     pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
-        WritableFile::update(path.as_ref(), options).map(Self::from_file)
+        options.update(path)
     }
 
     /// Updates a file read through `source` and written through `sink`,
@@ -559,7 +551,7 @@ impl FileWriter {
         sink: impl WriteAt + 'static,
         options: UpdateOptions,
     ) -> Result<Self> {
-        WritableFile::update_in(source, Box::new(sink), options).map(Self::from_file)
+        options.update_in(source, sink)
     }
 
     /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
@@ -621,7 +613,7 @@ impl FileWriter {
         xrootd: crate::io::XrootdOptions,
         options: UpdateOptions,
     ) -> Result<Self> {
-        super::update::open_xrootd(url, xrootd, options).map(Self::from_file)
+        options.update_xrootd(url, xrootd)
     }
 
     /// The root directory.

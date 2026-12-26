@@ -58,6 +58,28 @@ impl CompactOptions {
         self.read = options;
         self
     }
+
+    /// Copies the file at `from` to `to` without its free space, with these
+    /// options, as [`compact`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`compact`].
+    pub fn compact(self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<u64> {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        // It would take the place of the file being read.
+        if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
+            && a == b
+        {
+            return Err(Error::invalid_input(
+                "a file is compacted into another file, not into itself",
+            ));
+        }
+        let deep = Deep::compact(self.read.deep().threads());
+        let file = File::open_local(from, PathUse::CopyFrom, self.read.with_deep(deep))?;
+        let in_file = |e: Error| e.with_context(Context::file(from));
+        super::replace(to, |create| copy(&file, create).map_err(in_file))
+    }
 }
 
 /// Copies the file at `from` to `to` without its free space, with
@@ -121,19 +143,7 @@ pub fn compact(
     to: impl AsRef<Path>,
     options: CompactOptions,
 ) -> Result<u64> {
-    let (from, to) = (from.as_ref(), to.as_ref());
-    // It would take the place of the file being read.
-    if let (Ok(a), Ok(b)) = (from.canonicalize(), to.canonicalize())
-        && a == b
-    {
-        return Err(Error::invalid_input(
-            "a file is compacted into another file, not into itself",
-        ));
-    }
-    let deep = Deep::compact(options.read.deep().threads());
-    let file = File::open_local(from, PathUse::CopyFrom, options.read.with_deep(deep))?;
-    let in_file = |e: Error| e.with_context(Context::file(from));
-    super::replace(to, |create| copy(&file, create).map_err(in_file))
+    options.compact(from, to)
 }
 
 /// Copies `file` into the file `create` makes with the options given to

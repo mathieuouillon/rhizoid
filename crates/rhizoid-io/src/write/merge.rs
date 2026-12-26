@@ -83,6 +83,56 @@ impl MergeOptions {
         self.read = options;
         self
     }
+
+    /// Merges the files `from` into a new one, `to`, with these options, as
+    /// [`merge`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`merge`], but for what [`repeated`](Self::repeated) allows.
+    pub fn merge<P: AsRef<Path>>(
+        mut self,
+        from: impl IntoIterator<Item = P>,
+        to: impl AsRef<Path>,
+    ) -> Result<u64> {
+        let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
+        let to = to.as_ref();
+        // It would take the place of one of those read.
+        if let Ok(to) = to.canonicalize()
+            && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
+        {
+            return Err(Error::invalid_input(
+                "files are merged into another file, not into one of them",
+            ));
+        }
+        if from.is_empty() {
+            return Err(Error::invalid_input("no files to merge"));
+        }
+        let read = self
+            .read
+            .clone()
+            .with_deep(Deep::merge(self.read.deep().threads()));
+        let mut again = sets_written_again(&from, &read)?;
+        super::replace(to, |create| {
+            let mut merge: Option<Merge> = None;
+            for path in &from {
+                let in_file = |e: Error| e.with_context(Context::file(path));
+                let file = File::open_local(path, PathUse::CopyFrom, read.clone())?;
+                let merge = match &mut merge {
+                    Some(merge) => merge,
+                    None => merge.insert(Merge::new(
+                        &file,
+                        (core::mem::take(&mut self), core::mem::take(&mut again)),
+                        &mut *create,
+                    )?),
+                };
+                merge.add(&file).map_err(in_file)?;
+            }
+            merge
+                .ok_or_else(|| Error::malformed("a merge of no file"))?
+                .finish()
+        })
+    }
 }
 
 /// Merges the files `from` into a new one, `to`, with `options`
@@ -191,42 +241,9 @@ impl MergeOptions {
 pub fn merge<P: AsRef<Path>>(
     from: impl IntoIterator<Item = P>,
     to: impl AsRef<Path>,
-    mut options: MergeOptions,
+    options: MergeOptions,
 ) -> Result<u64> {
-    let from: Vec<PathBuf> = from.into_iter().map(|p| p.as_ref().to_owned()).collect();
-    let to = to.as_ref();
-    // It would take the place of one of those read.
-    if let Ok(to) = to.canonicalize()
-        && from.iter().any(|f| f.canonicalize().is_ok_and(|f| f == to))
-    {
-        return Err(Error::invalid_input(
-            "files are merged into another file, not into one of them",
-        ));
-    }
-    if from.is_empty() {
-        return Err(Error::invalid_input("no files to merge"));
-    }
-    let read = (options.read.clone()).with_deep(Deep::merge(options.read.deep().threads()));
-    let mut again = sets_written_again(&from, &read)?;
-    super::replace(to, |create| {
-        let mut merge: Option<Merge> = None;
-        for path in &from {
-            let in_file = |e: Error| e.with_context(Context::file(path));
-            let file = File::open_local(path, PathUse::CopyFrom, read.clone())?;
-            let merge = match &mut merge {
-                Some(merge) => merge,
-                None => merge.insert(Merge::new(
-                    &file,
-                    (core::mem::take(&mut options), core::mem::take(&mut again)),
-                    &mut *create,
-                )?),
-            };
-            merge.add(&file).map_err(in_file)?;
-        }
-        merge
-            .ok_or_else(|| Error::malformed("a merge of no file"))?
-            .finish()
-    })
+    options.merge(from, to)
 }
 
 /// An object, an `RNTuple` or a tree being merged.

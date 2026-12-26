@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_source::{FileOffset, WriteAt};
 
 use super::used::garbage;
-use super::{Classes, DIRECTORY_CLASS, DirState, WritableFile, WriteOptions};
+use super::{Classes, DIRECTORY_CLASS, DirState, FileWriter, WritableFile, WriteOptions};
 use crate::compress::Compression;
 use crate::core::buffer::{RBuffer, WBuffer};
 use crate::core::directory::{DirectoryRecord, FreeSegment};
@@ -45,9 +45,9 @@ use crate::url_hint::{PathUse, hint_url};
 /// inside one.
 const SECTOR: u64 = 512;
 
-/// Options for [`FileWriter::update`](super::FileWriter::update),
-/// [`update_in`](super::FileWriter::update_in) and
-/// [`update_xrootd`](super::FileWriter::update_xrootd).
+/// Options for [`FileWriter::update`],
+/// [`update_in`](FileWriter::update_in) and
+/// [`update_xrootd`](FileWriter::update_xrootd).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UpdateOptions {
     copy_on_write: bool,
@@ -70,7 +70,7 @@ impl UpdateOptions {
     /// The default is `false`.
     ///
     /// The copy is `.NAME.rhizoid-update`, next to the file `NAME`. `finish`
-    /// renames it over the file, and [`abort`](super::FileWriter::abort)
+    /// renames it over the file, and [`abort`](FileWriter::abort)
     /// removes it. An update dropped without either (or ended by a panic)
     /// leaves it there, and the file as it was: remove it, or let the next
     /// `copy_on_write` update of the file remove it, and make a new one.
@@ -119,6 +119,46 @@ impl UpdateOptions {
     pub fn deep_threads(mut self, yes: bool) -> Self {
         self.deep_threads = yes;
         self
+    }
+
+    /// Opens an existing file to add to it with these options, as
+    /// [`FileWriter::update`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update`], but that a file whose layout an update in
+    /// place cannot commit atomically is updated with
+    /// [`copy_on_write`](Self::copy_on_write).
+    pub fn update(self, path: impl AsRef<Path>) -> Result<FileWriter> {
+        WritableFile::update(path.as_ref(), self).map(FileWriter::from_file)
+    }
+
+    /// Updates a file read through `source` and written through `sink` with
+    /// these options, as [`FileWriter::update_in`] does with the default
+    /// ones. [`copy_on_write`](Self::copy_on_write) does not apply.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update_in`].
+    pub fn update_in(
+        self,
+        source: impl rhizoid_source::ReadAt + 'static,
+        sink: impl WriteAt + 'static,
+    ) -> Result<FileWriter> {
+        WritableFile::update_in(source, Box::new(sink), self).map(FileWriter::from_file)
+    }
+
+    /// Opens the file at `url` on an XRootD server to add to it with these
+    /// options, as [`FileWriter::update_xrootd`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::update_xrootd`]; `Unsupported` with
+    /// [`copy_on_write`](Self::copy_on_write): the server has no copy of a
+    /// file to make.
+    #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
+    pub fn update_xrootd(self, url: &str, xrootd: crate::io::XrootdOptions) -> Result<FileWriter> {
+        open_xrootd(url, xrootd, self).map(FileWriter::from_file)
     }
 }
 
