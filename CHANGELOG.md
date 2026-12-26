@@ -106,6 +106,10 @@ All notable changes, per release.
 
 ### Fixed
 
+- `merge` refuses a branch that is signed in one file and unsigned in
+  another (`x/I` and `x/i`), as it does other branches that differ: it
+  joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still
+  joins them.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come

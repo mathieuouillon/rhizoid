@@ -1603,7 +1603,13 @@ fn join(
                 return Err(differs(member, &here, &before));
             }
         }
-        for member in ["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"] {
+        let mut numbers = vec!["fType", "fID", "fStreamerType", "fClassVersion", "fLenType"];
+        // `x/I` and `x/i` are leaves of one class. Of a class's member, its
+        // branch's `fStreamerType` says it: not every ROOT marks its leaf.
+        if kind != "TLeafElement" {
+            numbers.push("fIsUnsigned");
+        }
+        for member in numbers {
             let (before, here) = (int(a, member), int(b, member));
             if before != here {
                 return Err(differs(member, &here, &before));
@@ -2600,6 +2606,15 @@ mod tests {
             let all = joined(&titled(class, "energy"), &titled(class, "energy in MeV"));
             assert_eq!(text(&all.expect("joined"), "fTitle"), "energy");
         }
+        // Leaves of one class are of a sign; ROOT marks not every member's.
+        let signed = |class: &str, unsigned: bool| {
+            DynObject::new(class)
+                .with("fName", "x")
+                .with("fIsUnsigned", unsigned)
+        };
+        joined(&signed("TLeafI", true), &signed("TLeafI", false)).expect_err("unlike");
+        let member = "TLeafElement";
+        joined(&signed(member, true), &signed(member, false)).expect("a member");
         // What is neither may say what it will.
         let list = |title: &str| DynObject::new("TObjArray").with("fTitle", title);
         joined(&list("a"), &list("b")).expect("not a branch");
