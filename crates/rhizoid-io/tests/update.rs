@@ -1192,6 +1192,53 @@ fn root_finds_the_rows_of_references_of_an_extended_tree() {
     );
 }
 
+/// A class at version 1 that a file describes with another checksum, and
+/// that an update needs a description of but writes no object of, is not
+/// described again: objects that say only their version would be of either.
+#[test]
+fn classes_not_written_are_not_described_again() {
+    let path = out("other_checksum.root");
+    let options = WriteOptions::new().compression(rhizoid_io::Compression::NONE);
+    let f = FileWriter::create(&path, options).expect("write");
+    let add = |f: &FileWriter, name: &str| {
+        let mut t = f.tree::<X>(name, TreeOptions::new()).expect("tree");
+        t.fill(X { x: 1 }).expect("fill");
+        t.finish().expect("finish");
+    };
+    add(&f, "t");
+    f.finish().expect("write");
+    let described = || -> Vec<(String, i32, u32)> {
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let infos = file.streamer_infos().expect("infos");
+        let all = infos
+            .iter()
+            .map(|i| (i.class_name().to_owned(), i.class_version(), i.checksum()));
+        all.collect()
+    };
+    // Trees point to a table of references, which this one has not.
+    let ours = described();
+    let (_, version, checksum) = ours
+        .iter()
+        .find(|i| i.0 == "TBranchRef")
+        .expect("a description of TBranchRef");
+    assert_eq!(*version, 1);
+    let mut bytes = std::fs::read(&path).expect("read");
+    let own = checksum.to_be_bytes();
+    let places: Vec<usize> = (0..bytes.len())
+        .filter(|&at| bytes[at..].starts_with(&own))
+        .collect();
+    assert_eq!(places.len(), 1);
+    bytes[places[0]..places[0] + 4].copy_from_slice(&0x1234_5678_u32.to_be_bytes());
+    std::fs::write(&path, bytes).expect("write");
+    let theirs = described();
+    assert!(theirs.contains(&("TBranchRef".to_owned(), 1, 0x1234_5678)));
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    add(&f, "u");
+    f.finish().expect("update");
+    assert_eq!(described(), theirs);
+}
+
 /// A tree of one cluster cut into baskets is one cluster still once
 /// extended, in baskets of another size.
 #[test]
