@@ -153,6 +153,12 @@ All notable changes, per release.
   nowhere. It now opens the path again.
 - An update of a file that cannot be locked says so, names the file, and
   says what to do. It gave the system's error alone.
+- An XRootD read that fails no longer makes the reads beside it fail. Its
+  retry closed the connection they share, and each lost one of its own
+  retries: 4 of 20 reads failed beside a range that always does. The retry
+  still takes a new connection, on which a manager may choose another
+  replica, but the other reads finish on the old one, which closes with the
+  last of them. Requests answered beside one that failed are not sent again.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

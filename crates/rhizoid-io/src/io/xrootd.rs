@@ -15,9 +15,11 @@
 //!   handle); a response larger than asked closes the connection.
 //! - Transient failures (connection lost, timeouts, overloaded or
 //!   restarted servers) are retried on a new connection with exponential
-//!   backoff, from the URL first given. The file must not change while it
-//!   is read: a reopened file must have the size and modification time
-//!   seen at first.
+//!   backoff, from the URL first given: a manager may then choose another
+//!   replica. The other reads in flight finish on the old connection, which
+//!   closes with the last of them. The file must not change while it is
+//!   read: a reopened file must have the size and modification time seen at
+//!   first.
 //! - Authentication: none, `unix`, a bearer token (`ztn`), or an X.509
 //!   proxy or a user's certificate and key (`gsi`, feature `xrootd-gsi`,
 //!   see `xrootd_gsi`), which may delegate the proxy when allowed. Kerberos
@@ -204,7 +206,10 @@ impl XrootdOptions {
         Ok(self)
     }
 
-    /// Retries after a transient failure. The default is 3.
+    /// Retries of a read, or of an open, after a transient failure, each on
+    /// a new connection. The other reads finish on the old one, which stays
+    /// open until then: there are at most as many connections as reads in
+    /// flight, and one more. The default is 3.
     #[must_use]
     pub fn retries(mut self, n: u32) -> Self {
         self.retries = n;
@@ -1522,14 +1527,13 @@ impl Core {
         Ok(session)
     }
 
-    /// Drops `session` (if still current), to start again from `next`.
-    pub(super) fn invalidate(&self, session: &Arc<Session>, next: Option<Url>) {
+    /// Drops `session` (if still current), to start again from `next`. The
+    /// reads in flight on it hold it, and finish: its connection closes
+    /// with the last of them.
+    fn invalidate(&self, session: &Arc<Session>, next: Option<Url>) {
         let mut s = lock(&self.state);
         if s.session.as_ref().is_some_and(|x| Arc::ptr_eq(x, session)) {
             s.session = None;
-            session.conn.shutdown();
-        }
-        if next.is_some() {
             s.next = next;
         }
     }
@@ -1671,7 +1675,9 @@ impl XrootdSource {
 }
 
 /// Runs read ops on the file open as `fh` on `conn`, filling the
-/// `results` not yet filled, at most `max_in_flight` at a time.
+/// `results` not yet filled, at most `max_in_flight` at a time. When the
+/// server refuses one for now, the answers to those sent with it are still
+/// taken, not to ask them again.
 pub(super) fn run_ops(
     (conn, fh, url): (&Connection, FileHandle, &Url),
     options: &XrootdOptions,
@@ -1679,7 +1685,6 @@ pub(super) fn run_ops(
     results: &mut [Option<Vec<Bytes>>],
 ) -> Result<(), Failure> {
     let todo: Vec<usize> = (0..ops.len()).filter(|&i| results[i].is_none()).collect();
-    let timeout = options.timeout;
     for window in todo.chunks(options.max_in_flight) {
         let mut tickets = Vec::with_capacity(window.len());
         for &i in window {
@@ -1689,29 +1694,43 @@ pub(super) fn run_ops(
                 .map_err(transport)?;
             tickets.push((i, t));
         }
-        for (i, mut ticket) in tickets {
-            let op = &ops[i];
-            let mut waits = 0;
-            loop {
-                let reply = ticket.wait(timeout).map_err(transport)?;
-                match proto::classify(reply.status, reply.body, url) {
-                    Outcome::Done(body) => {
-                        results[i] = Some(op.decode(body, fh)?);
-                        break;
-                    }
-                    Outcome::Wait(d) if waits < MAX_WAITS => {
-                        waits += 1;
-                        std::thread::sleep(d);
-                        ticket = conn
-                            .submit(op.max_body(), |sid| op.request(sid, fh))
-                            .map_err(transport)?;
-                    }
-                    other => return Err(outcome_failure(other)),
-                }
+        let mut refused = Ok(());
+        for (i, ticket) in tickets {
+            match answer((conn, fh, url), options, &ops[i], ticket)? {
+                Ok(parts) => results[i] = Some(parts),
+                Err(Failure::Retry(e)) => refused = Err(Failure::Retry(e)),
+                Err(other) => return Err(other),
             }
         }
+        refused?;
     }
     Ok(())
+}
+
+/// What the server answers to `op`, sent as `ticket`, waits honoured: its
+/// bytes, or a refusal. The outer error is that no answer came: none will
+/// to the requests sent with it either.
+fn answer(
+    (conn, fh, url): (&Connection, FileHandle, &Url),
+    options: &XrootdOptions,
+    op: &Op,
+    mut ticket: Ticket,
+) -> Result<Result<Vec<Bytes>, Failure>, Failure> {
+    let mut waits = 0;
+    loop {
+        let reply = ticket.wait(options.timeout).map_err(transport)?;
+        match proto::classify(reply.status, reply.body, url) {
+            Outcome::Done(body) => return Ok(op.decode(body, fh)),
+            Outcome::Wait(d) if waits < MAX_WAITS => {
+                waits += 1;
+                std::thread::sleep(d);
+                ticket = conn
+                    .submit(op.max_body(), |sid| op.request(sid, fh))
+                    .map_err(transport)?;
+            }
+            other => return Ok(Err(outcome_failure(other))),
+        }
+    }
 }
 
 /// Runs `attempt` until it succeeds, fails for good, or the retries run
@@ -2008,6 +2027,50 @@ mod tests {
         assert!(demux.is_broken());
         assert!(lock(&slot_e.state).done.take().expect("done").is_err());
         assert!(demux.register(1).is_err());
+    }
+
+    /// A failed read replaces the session it used, not a newer one, and
+    /// where a redirect sent it is forgotten with it. The connection stays
+    /// for who still holds the session, then closes.
+    #[test]
+    fn only_the_session_that_failed_is_replaced() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let url = Url::parse("root://given//f").expect("url");
+        let other = Url::parse("root://other//f").expect("url");
+        let session = || {
+            let stream = TcpStream::connect(addr).expect("connect");
+            let (server, _) = listener.accept().expect("accept");
+            let session = Session {
+                conn: Connection::start(stream, None).expect("start"),
+                fh: [0; 4],
+                stat: Stat {
+                    size: 1,
+                    flags: 0,
+                    mtime: 0,
+                },
+                url: url.clone(),
+            };
+            (session, server)
+        };
+        let (first, mut server) = session();
+        let first = Arc::new(first);
+        let core = Core::new(url.clone(), "f", XrootdOptions::new(), Arc::clone(&first));
+        core.invalidate(&first, Some(other.clone()));
+        assert!(core.current().is_none());
+        assert_eq!(core.start(), other);
+
+        let (second, _open) = session();
+        let second = core.install(second).expect("install");
+        core.invalidate(&first, Some(other));
+        assert!(Arc::ptr_eq(&core.current().expect("current"), &second));
+        assert_eq!(core.start(), url);
+
+        first.conn.submit(1, |_| vec![7]).expect("still open");
+        drop(first);
+        let mut sent = Vec::new();
+        server.read_to_end(&mut sent).expect("closed");
+        assert_eq!(sent, [7]);
     }
 
     /// A request given up leaves the demux, unless its stream id was

@@ -259,7 +259,9 @@ directory handle of one file refused by another.
   whether they are empty, what a read costs, a stream's columns, the batches it has left,
   and the entries of a fetched batch.
 - `xrootd.rs`: a server written for the tests that speaks the protocol: vector reads,
-  partial answers, redirections with tokens, logins, waits, asynchronous answers, lost
+  partial answers, redirections with tokens, logins, waits, asynchronous answers, reads
+  that go on beside others the server refuses, bad replicas behind a manager, a server that
+  never answers, lost
   connections (a TLS handshake hung up on among them), refusals, GSI logins and delegation, requests signed at each
   `sec.level`, updates in place (commit, abort by `kXR_truncate`, lost connections, and
   a real server's under `RHIZOID_XROOTD_WRITABLE`). `a_real_gsi_server_serves_every_fixture` logs in to a real

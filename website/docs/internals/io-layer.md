@@ -71,6 +71,16 @@ many reads. Partial answers, redirections, waits and asynchronous answers are st
 of that demultiplexer. Parsing is in a module without I/O, which is what a fuzz target
 feeds with arbitrary bytes.
 
+A failed read does not disturb the others. Each retry takes a new connection from the URL
+first given, even when only one request was refused: the server may have a bad copy, and
+the manager another. The connection that failed is replaced for the reads to come, not
+closed. The reads in flight hold it and finish on it, and it closes when the last of them
+ends, so there are at most as many connections as reads in flight, and one more. Reads that
+fail on one connection share the next. A read whose requests went out together keeps the
+answers it got beside a refusal, and sends again only what was refused. Nothing that writes
+is sent again once the file is open, except after a `kXR_wait`, which says that the server
+did not do it.
+
 ### Logins
 
 A server offers its login protocols; the client picks one in its own order, whatever
