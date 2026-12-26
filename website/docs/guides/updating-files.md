@@ -104,6 +104,14 @@ unless the options say what to do about it. `IfExists::Extend` continues it, wit
 same row type. The old baskets are not touched; a new cycle of the tree describes old
 and new entries together.
 
+The tree keeps its title (unless `TreeOptions::title` gives another), weight, aliases,
+friends, user information and settings. Its index (`TTree::BuildIndex`) is dropped:
+it does not have the new entries, and ROOT, which keeps it, does not find them by it.
+Build it again with ROOT. Its table of references (`TTree::BranchRef`) stays as it was:
+the references of the entries it was made for are followed as before, and the new
+entries have no row in it. Should ROOT fill the tree further, it adds its rows right
+after the old ones, not at their entries, and may not find what these reference.
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;

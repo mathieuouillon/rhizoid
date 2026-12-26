@@ -172,6 +172,16 @@ pub enum IfExists {
     /// branches or fields, and have been there when the update began: what
     /// the update itself wrote is not extended (`AlreadyExists`). One that
     /// is not there is written as new.
+    ///
+    /// A tree keeps its title, unless [`TreeOptions::title`] gives another,
+    /// and its weight, aliases, friends, user information and settings. Its
+    /// index (`TTree::BuildIndex`) is dropped, as it does not have the new
+    /// entries: build it again with ROOT. Its table of references
+    /// (`TTree::BranchRef`) is kept, for the entries it was made for; it
+    /// has no row for the new ones, so if ROOT then fills the tree further,
+    /// the rows it adds are not at their entries.
+    ///
+    /// [`TreeOptions::title`]: crate::TreeOptions::title
     Extend,
     /// Add these branches to it, for the entries it has: as many must be
     /// written. It must have been there when the update began (`NotFound`,

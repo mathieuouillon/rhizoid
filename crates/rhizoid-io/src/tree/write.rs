@@ -241,7 +241,8 @@ impl TreeOptions {
         self
     }
 
-    /// Sets the tree's title. The default is empty.
+    /// Sets the tree's title. The default is empty; a tree that is extended
+    /// ([`IfExists::Extend`]) then keeps its own.
     #[must_use]
     pub fn title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
@@ -907,9 +908,9 @@ pub(crate) struct TreeState {
     extends: Option<KeyHeader>,
     /// The entries before this session.
     first_new: u64,
-    /// The tree these branches are added to (update mode), replaced at
-    /// finish.
-    adds_to: Option<Box<DynObject>>,
+    /// That tree: at finish, what the new entries or branches change is
+    /// changed in it, and the rest is written as it was.
+    old: Option<Box<DynObject>>,
 }
 
 impl TreeState {
@@ -995,7 +996,7 @@ impl TreeState {
             ranges: Vec::new(),
             extends: None,
             first_new: 0,
-            adds_to: None,
+            old: None,
         })
     }
 
@@ -1039,7 +1040,7 @@ impl TreeState {
     /// Continues the tree `old` (update mode): same branches, its baskets
     /// kept, its entries as the first ones; its clusters become an explicit
     /// range, and its key is replaced by the new cycle at finish.
-    fn extend(mut self, old: &DynObject, key: KeyHeader) -> Result<Self> {
+    fn extend(mut self, old: DynObject, key: KeyHeader) -> Result<Self> {
         let name = self.name.clone();
         let mismatch = |what: String| {
             Error::invalid_input(format!(
@@ -1049,9 +1050,9 @@ impl TreeState {
         // A leaf may be read first in another's `fLeafCount`, and be a
         // reference in its branch's `fLeaves`.
         let index = old.index();
-        let branches: Vec<&DynObject> = objects(old, "fBranches").collect();
+        let branches: Vec<&DynObject> = objects(&old, "fBranches").collect();
         for branch in &branches {
-            check_all_whole(branch, int(old, "fEntries"))?;
+            check_all_whole(branch, int(&old, "fEntries"))?;
         }
         if branches.len() != self.branches.len() {
             return Err(mismatch(format!(
@@ -1107,13 +1108,14 @@ impl TreeState {
                 b.longest = usize::try_from(longest).unwrap_or(0);
             }
         }
-        let entries = u64::try_from(int(old, "fEntries")).unwrap_or(0);
+        let entries = u64::try_from(int(&old, "fEntries")).unwrap_or(0);
         // The old clusters: its ranges, then its tail as one more range.
-        self.ranges = cluster_ranges(old)?;
+        self.ranges = cluster_ranges(&old)?;
         self.entries = entries;
         self.first_new = entries;
-        self.flushed_bytes = int(old, "fFlushedBytes");
+        self.flushed_bytes = int(&old, "fFlushedBytes");
         self.extends = Some(key);
+        self.old = Some(Box::new(old));
         Ok(self)
     }
 
@@ -1130,8 +1132,48 @@ impl TreeState {
             }
         }
         self.extends = Some(key);
-        self.adds_to = Some(Box::new(old));
+        self.old = Some(Box::new(old));
         Ok(self)
+    }
+
+    /// The tree `old` with the entries `new` has after its own: its
+    /// branches list the baskets of both. What says nothing of the entries
+    /// stays (weight, aliases, friends, user information, ...). The table of
+    /// references stays that of the first entries: as in a merged tree, those
+    /// after it have no row. An index would say that the new entries are
+    /// not there: it is left out.
+    fn with_entries(&self, mut old: DynObject, new: &DynObject) -> DynObject {
+        if !self.options.title.is_empty() {
+            old.set("fTitle", self.options.title.as_str());
+        }
+        let table = old.get("fBranchRef").and_then(Value::as_object);
+        let bytes = |member: &str| {
+            let table = table.map_or(0, |table| int(table, member));
+            int(new, member).saturating_add(table)
+        };
+        let (tot, zip) = (bytes("fTotBytes"), bytes("fZipBytes"));
+        // A tree of an early ROOT 5 has no ranges to say where clusters of
+        // another size begin: they are then found from the baskets.
+        if old.get("fClusterRangeEnd").is_some() {
+            take(&mut old, new, "fAutoFlush");
+        } else if old.get("fAutoFlush").is_some() {
+            old.set("fAutoFlush", DEFAULT_AUTO_FLUSH);
+        }
+        for member in [
+            "fEntries",
+            "fFlushedBytes",
+            "fNClusterRange",
+            "fClusterRangeEnd",
+            "fClusterSize",
+            "fTreeIndex",
+            "fIndexValues",
+            "fIndex",
+        ] {
+            take(&mut old, new, member);
+        }
+        old.set("fTotBytes", tot).set("fZipBytes", zip);
+        continue_branches(&mut old, new);
+        old
     }
 
     /// The tree `old` with the branches and leaves of `new` after its own.
@@ -1379,12 +1421,17 @@ impl TreeState {
         let kept = self.kept.take().unwrap_or_default();
         let written = self.write_cluster(file, &kept, true);
         file.of_key(self.dir, &self.name, written)?;
-        if self.extends.is_some() && self.entries == self.first_new && self.adds_to.is_none() {
+        let adds = self.options.adds_branches();
+        if self.extends.is_some() && self.entries == self.first_new && !adds {
             return Ok(()); // nothing added: the tree stays as it is
         }
         let mut tree = self.object(file.compression_setting_value())?;
-        if let Some(old) = self.adds_to.take() {
-            tree = self.with_branches(*old, &tree)?;
+        if let Some(old) = self.old.take() {
+            tree = if adds {
+                self.with_branches(*old, &tree)?
+            } else {
+                self.with_entries(*old, &tree)
+            };
         }
         file.put_dyn(self.dir, &self.name, &tree)?;
         if let Some(old) = self.extends.take() {
@@ -1632,6 +1679,86 @@ impl TreeState {
             .with("fFriends", Value::Null)
             .with("fUserInfo", Value::Null)
             .with("fBranchRef", Value::Null))
+    }
+}
+
+/// Gives a member that `old` has the value it has in `new`.
+fn take(old: &mut DynObject, new: &DynObject, member: &str) {
+    if let (Some(slot), Some(value)) = (old.get_mut(member), new.get(member)) {
+        slot.clone_from(value);
+    }
+}
+
+/// The same, if the value is a larger integer.
+fn take_larger(old: &mut DynObject, new: &DynObject, member: &str) {
+    if int(new, member) > int(old, member) {
+        take(old, new, member);
+    }
+}
+
+/// The objects a list of `o` holds, to change, where they are first (see
+/// [`objects`]).
+fn objects_mut<'o>(
+    o: &'o mut DynObject,
+    member: &str,
+) -> impl Iterator<Item = &'o mut DynObject> + use<'o> {
+    let list = match o.get_mut(member) {
+        Some(Value::Object(list)) => list.get_mut("fObjects"),
+        _ => None,
+    };
+    let items = match list {
+        Some(Value::List(items)) => items.as_mut_slice(),
+        _ => &mut [],
+    };
+    items.iter_mut().filter_map(|item| match item {
+        Value::Object(o) => Some(&mut **o),
+        _ => None,
+    })
+}
+
+/// Gives the branches of `old` the baskets and the counts of those of `new`,
+/// the same ones ([`TreeState::extend`] compared them).
+fn continue_branches(old: &mut DynObject, new: &DynObject) {
+    for (old, new) in objects_mut(old, "fBranches").zip(objects(new, "fBranches")) {
+        for member in [
+            "fCompress",
+            "fWriteBasket",
+            "fEntryNumber",
+            "fMaxBaskets",
+            "fEntries",
+            "fTotBytes",
+            "fZipBytes",
+            "fBaskets",
+            "fBasketBytes",
+            "fBasketEntry",
+            "fBasketSeek",
+        ] {
+            take(old, new, member);
+        }
+        // ROOT reads no entry offsets of a branch where this is zero.
+        take_larger(old, new, "fEntryOffsetLen");
+        // The longest collection, of a branch that counts one.
+        take_larger(old, new, "fMaximum");
+        for (old, new) in objects_mut(old, "fLeaves").zip(objects(new, "fLeaves")) {
+            continue_leaf(old, new);
+        }
+        continue_branches(old, new);
+    }
+}
+
+/// Gives a leaf, and the one that counts it if it is read first there, the
+/// longest string or the largest count of `new`: ROOT reads no more.
+fn continue_leaf(old: &mut DynObject, new: &DynObject) {
+    if matches!(new.get("fIsRange"), Some(Value::Bool(true))) || new.class() == "TLeafC" {
+        take_larger(old, new, "fMaximum");
+        take(old, new, "fMinimum");
+    }
+    if new.class() == "TLeafC" {
+        take_larger(old, new, "fLen");
+    }
+    let count = new.get("fLeafCount").and_then(Value::as_object);
+    if let (Some(Value::Object(old)), Some(new)) = (old.get_mut("fLeafCount"), count) {
+        continue_leaf(old, new);
     }
 }
 
@@ -1897,7 +2024,7 @@ impl TreeState {
             (_, Some(key)) => match existing_tree(f, dir, key)? {
                 Some((key, old)) => {
                     if how == IfExists::Extend {
-                        self.extend(&old, key)
+                        self.extend(old, key)
                     } else {
                         one_version_each(infos, Some(&old))?;
                         self.add_to(old, key)
@@ -2076,6 +2203,57 @@ mod tests {
         let basket = super::super::basket::decode(&record, 1 << 20).expect("basket");
         assert_eq!((basket.entries, basket.entry_size), (n, n + 1));
         std::fs::remove_dir_all(&dir).expect("clean");
+    }
+
+    /// A tree of an early ROOT 5, without ranges of clusters, says after it is
+    /// extended that its clusters are to be found from its baskets, and
+    /// what later versions added is not added to it.
+    #[test]
+    fn extended_trees_without_ranges_claim_no_cluster_size() {
+        let state = TreeState::new("t", TreeOptions::new(), &[], 0).expect("state");
+        let new = state.object(Compression::default()).expect("object");
+        let old = DynObject::new("TTree")
+            .with("fTitle", "theirs")
+            .with("fEntries", 0i64)
+            .with("fAutoFlush", 10i64);
+        let tree = state.with_entries(old, &new);
+        assert_eq!(int(&tree, "fAutoFlush"), DEFAULT_AUTO_FLUSH);
+        assert_eq!(text(&tree, "fTitle"), "theirs");
+        let has = |member: &str| tree.get(member).is_some();
+        assert!(!has("fClusterRangeEnd") && !has("fNClusterRange") && !has("fTreeIndex"));
+        // One without `fAutoFlush` either is given none.
+        let tree = state.with_entries(DynObject::new("TTree"), &new);
+        assert!(tree.get("fAutoFlush").is_none());
+    }
+
+    /// The largest count reaches a leaf read first in the leaf it counts,
+    /// and the longest string its leaf; neither gets smaller, and the range
+    /// of another leaf is its user's.
+    #[test]
+    fn leaves_keep_the_largest_of_old_and_new() {
+        let leaf = |class: &str, range: bool, max: i32, count: Value| {
+            DynObject::new(class)
+                .with("fIsRange", range)
+                .with("fLen", max)
+                .with("fMinimum", 0i32)
+                .with("fMaximum", max)
+                .with("fLeafCount", count)
+        };
+        let counted = |max: i32| {
+            let count = leaf("TLeafI", true, max, Value::Null);
+            leaf("TLeafF", false, max, Value::Object(Box::new(count)))
+        };
+        for (old, new, most) in [(2, 5, 5), (5, 2, 5)] {
+            let mut x = counted(old);
+            continue_leaf(&mut x, &counted(new));
+            let count = x.get("fLeafCount").and_then(Value::as_object);
+            let count = count.expect("a leaf");
+            assert_eq!(int(count, "fMaximum"), most);
+            assert_eq!([int(&x, "fMaximum"), int(&x, "fLen")], [i64::from(old); 2]);
+            let mut s = leaf("TLeafC", false, old, Value::Null);
+            continue_leaf(&mut s, &leaf("TLeafC", false, new, Value::Null));
+            assert_eq!([int(&s, "fMaximum"), int(&s, "fLen")], [most; 2]);
+        }
     }
 
     /// Types a tree has no branch for say which they are.

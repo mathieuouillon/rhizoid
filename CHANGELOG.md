@@ -353,6 +353,12 @@ All notable changes, per release.
   `ClassDef`, whose objects say their layout by its checksum). Descriptions
   were compared by name and version alone: an object of a third layout was
   written without its description, and could not be read.
+- A tree that an update extends (`IfExists::Extend`) keeps its title, weight,
+  aliases, friends, user information, table of references and settings, such
+  as its colours. They were lost without a word: the title was empty and the
+  weight 1. `TreeOptions::title` gives it another title. Its index
+  (`TTree::BuildIndex`) is still dropped, which the documentation now says:
+  it does not have the new entries.
 
 ## 2.0.0 — 2026-12-11
 

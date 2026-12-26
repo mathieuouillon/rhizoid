@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
-use rhizoid_io::tree::TreeOptions;
+use rhizoid_io::tree::{TreeOptions, TreeWriter};
 use rhizoid_io::{
     Directory, DynObject, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value,
     WriteOptions,
@@ -730,6 +730,151 @@ fn extended_trees_keep_their_metadata() {
     assert_eq!(read, all);
 }
 
+#[derive(Root, Debug, PartialEq, Clone)]
+struct Described {
+    run: i32,
+    #[root(count = "n")]
+    x: Vec<f32>,
+    label: String,
+}
+
+/// Adds rows to the tree `events` of `root_described_tree.root`.
+fn extend_described(path: &Path, options: TreeOptions) {
+    let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+    let options = options.if_exists(rhizoid_io::IfExists::Extend);
+    let mut t = f.tree::<Described>("events", options).expect("extend");
+    for (run, items) in [(20, 4), (21, 1)] {
+        t.fill(Described {
+            run,
+            x: vec![0.25; items],
+            label: "new".to_owned(),
+        })
+        .expect("fill");
+    }
+    t.finish().expect("finish");
+    f.finish().expect("commit");
+}
+
+/// What of the tree and its branches is not the same in `a` and `b`, by the
+/// names of the members: `x.fEntries` for one of the branch `x`.
+fn differences(a: &DynObject, b: &DynObject, at: &str, out: &mut Vec<String>) {
+    for (o, p) in a.bases().iter().zip(b.bases()) {
+        differences(o, p, at, out);
+    }
+    assert_eq!(a.members().count(), b.members().count(), "{at}");
+    for ((name, v), (other, w)) in a.members().zip(b.members()) {
+        assert_eq!(name, other);
+        if ["fBranches", "fLeaves"].contains(&name) {
+            let (a, b) = (objects(a, name), objects(b, name));
+            assert_eq!(a.len(), b.len(), "{at}{name}");
+            for (o, p) in a.iter().zip(&b) {
+                assert_eq!(o.class(), p.class());
+                let kind = if name == "fLeaves" { "leaf " } else { "" };
+                let name = o.str("fName").expect("a name");
+                differences(o, p, &format!("{at}{kind}{name}."), out);
+            }
+        } else if v.with_canonical_ids() != w.with_canonical_ids() {
+            out.push(format!("{at}{name}"));
+        }
+    }
+}
+
+/// A tree that is extended keeps what describes it: only what counts its
+/// entries, or lists their baskets, changes. Its index, which would say
+/// that the new entries are not there, is left out, and its table of
+/// references is that of the entries it had.
+#[test]
+fn extended_trees_keep_what_describes_them() {
+    let path = copy_of("root_described_tree.root", "described.root");
+    let tree = |path: &Path| {
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        file.get_dyn("events").expect("events")
+    };
+    let before = tree(&path);
+    assert!(!member(&before, "fTreeIndex").is_null());
+    assert!(!member(&before, "fBranchRef").is_null());
+    // Given no rows, it is not written again: it keeps its index too.
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let options = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    f.tree::<Described>("events", options)
+        .and_then(TreeWriter::finish)
+        .expect("no rows");
+    f.finish().expect("commit");
+    assert_eq!(tree(&path), before);
+
+    extend_described(&path, TreeOptions::new());
+
+    let mut changed = Vec::new();
+    differences(&before, &tree(&path), "", &mut changed);
+    changed.sort_unstable();
+    let mut expected: Vec<String> = [
+        "fAutoFlush",
+        "fClusterRangeEnd",
+        "fClusterSize",
+        "fEntries",
+        "fNClusterRange",
+        "fTotBytes",
+        "fTreeIndex",
+        "fZipBytes",
+        // The largest count, 4 now.
+        "n.leaf n.fMaximum",
+        // What ROOT makes room for: no less than it was.
+        "label.fEntryOffsetLen",
+        "x.fEntryOffsetLen",
+    ]
+    .map(str::to_owned)
+    .into();
+    for branch in ["run", "n", "x", "label"] {
+        for member in [
+            "fBasketBytes",
+            "fBasketEntry",
+            "fBasketSeek",
+            "fBaskets",
+            "fEntries",
+            "fEntryNumber",
+            "fTotBytes",
+            "fWriteBasket",
+            "fZipBytes",
+        ] {
+            expected.push(format!("{branch}.{member}"));
+        }
+    }
+    expected.sort_unstable();
+    assert_eq!(changed, expected);
+
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let t = file.tree("events").expect("events");
+    assert_eq!(t.title(), "a described tree");
+    assert_eq!(t.alias("twice"), Some("2*run"));
+    assert_eq!(t.friends().len(), 1);
+    assert!(t.index().is_none());
+    assert!(t.has_reference_table());
+    let rows: Vec<Described> = t
+        .rows()
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("read");
+    let runs: Vec<(i32, usize, &str)> = rows
+        .iter()
+        .map(|r| (r.run, r.x.len(), r.label.as_str()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (10, 0, "abc"),
+            (9, 1, "longest"),
+            (8, 2, "abc"),
+            (20, 4, "new"),
+            (21, 1, "new")
+        ]
+    );
+    // A title that is given is the tree's.
+    extend_described(&path, TreeOptions::new().title("another"));
+    let titled = tree(&path);
+    assert_eq!(titled.str("fTitle").expect("title"), "another");
+    assert_eq!(titled.f64("fWeight").expect("weight"), 2.5);
+}
+
 /// A tree of one cluster cut into baskets is one cluster still once
 /// extended, in baskets of another size.
 #[test]
@@ -1265,6 +1410,77 @@ fn root_reads_extended_trees_and_new_classes() {
         stdout.contains("ENTRIES 35 SUM 595 CLUSTERS 20 35 H 4"),
         "{stdout}{stderr}"
     );
+}
+
+/// ROOT finds what describes a tree that was extended, and every entry
+/// through its alias and its friend; it fills it further.
+#[test]
+fn root_reads_what_describes_an_extended_tree() {
+    let Some(root_exe) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = copy_of("root_described_tree.root", "root_described.root");
+    extend_described(&path, TreeOptions::new());
+    let script = out("root_described.C");
+    std::fs::write(
+        &script,
+        r#"void root_described(const char *p) {
+  TFile f(p, "UPDATE");
+  auto t = f.Get<TTree>("events");
+  auto show = [&] {
+    auto info = t->GetUserInfo();
+    printf("TREE %s, weight %g, index %d, note %s, lumi %g\n", t->GetTitle(), t->GetWeight(),
+           t->GetTreeIndex() != nullptr, info->FindObject("note")->GetTitle(),
+           ((TParameter<double> *)info->FindObject("lumi"))->GetVal());
+    printf("READ");
+    for (Long64_t e = 0; e < t->GetEntries(); ++e) {
+      t->GetEntry(e);
+      auto x = t->GetLeaf("x");
+      printf(" %g", t->GetLeaf("run")->GetValue());
+      for (int k = 0; k < x->GetLen(); ++k) printf("/%g", x->GetValue(k));
+    }
+    auto n = t->Draw("twice:calib.gain", "", "goff");
+    printf("\nDRAW");
+    for (int i = 0; i < n; ++i) printf(" %g/%g", t->GetV1()[i], t->GetV2()[i]);
+    printf("\n");
+  };
+  show();
+  int run = 30, n = 1;
+  float x[4] = {7};
+  char label[16] = "root";
+  t->SetBranchAddress("run", &run);
+  t->SetBranchAddress("n", &n);
+  t->SetBranchAddress("x", x);
+  t->SetBranchAddress("label", label);
+  t->Fill();
+  t->Write("", TObject::kOverwrite);
+  t->ResetBranchAddresses();
+  show();
+}
+"#,
+    )
+    .expect("macro");
+    let out = std::process::Command::new(&root_exe)
+        .args(["-b", "-q", "-l"])
+        .arg(format!("{}(\"{}\")", script.display(), path.display()))
+        .output()
+        .expect("run root");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains("Error") && !stderr.contains("Warning"),
+        "{stderr}"
+    );
+    let described = "TREE a described tree, weight 2.5, index 0, note kept by hand, lumi 41.5\n";
+    let read = "READ 10 9/1 8/2/2.5 20/0.25/0.25/0.25/0.25 21/0.25";
+    let drawn = "DRAW 20/1 18/2 16/3 40/4 42/5";
+    let ours = format!("{described}{read}\n{drawn}\n");
+    let filled = format!("{described}{read} 30/7\n{drawn}");
+    let at = stdout.find(&ours);
+    assert!(at.is_some(), "{stdout}{stderr}");
+    let rest = &stdout[at.unwrap_or(0) + ours.len()..];
+    assert!(rest.starts_with(&filled), "{stdout}{stderr}");
 }
 
 /// A tree of ROOT 3's layout (`TTree` version 5, counts in doubles), as
