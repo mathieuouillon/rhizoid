@@ -39,7 +39,7 @@ use crate::core::buffer::WBuffer;
 use crate::core::directory::{
     DirectoryRecord, FreeSegment, encode_free_list, encode_key_list, free_list_len,
 };
-use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
+use crate::core::error::{Context, Diagnostic, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
 use crate::core::names;
@@ -2039,7 +2039,12 @@ impl WritableFile {
     /// `InvalidInput` if a writer was dropped before `finish`: the file is
     /// then neither completed nor synced (a new file stays "not closed",
     /// an update is undone), with the error of aborting it, if any.
-    pub(crate) fn close(mut self) -> Result<()> {
+    pub(crate) fn close(self) -> Result<()> {
+        self.close_reported().map(drop)
+    }
+
+    /// As [`close`](Self::close), with what an update kept.
+    pub(crate) fn close_reported(mut self) -> Result<Option<Diagnostic>> {
         if let Some(e) = self.unfinished() {
             return Err(self.aborted(e));
         }
@@ -2049,7 +2054,10 @@ impl WritableFile {
         let completed = self
             .complete()
             .and_then(|()| self.replacement.take().map_or(Ok(()), Replacement::commit));
-        completed.map_err(|e| self.aborted(e))
+        match completed {
+            Ok(()) => Ok(None),
+            Err(e) => Err(self.aborted(e)),
+        }
     }
 
     /// Writes the bookkeeping records and the final header of a new file,

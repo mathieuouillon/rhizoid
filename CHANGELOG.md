@@ -47,6 +47,9 @@ All notable changes, per release.
 - With `replace_on_finish`, and in `merge` and `compact`, a new file that is
   whole is no longer removed when only its rename fails: it stays beside the
   old one, and the error says where.
+- `FileWriter::finish_reported`: as `finish`, and says when an update kept bytes
+  it no longer needs because something left in the file could not be read, how
+  many at most, and why (`DiagnosticKind::SpaceKept`).
 
 ### Changed
 

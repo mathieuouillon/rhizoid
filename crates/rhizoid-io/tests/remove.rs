@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist2, Named};
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{
+    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions,
+};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -409,12 +411,43 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
         bytes[at + key_len..at + key_len + 60].fill(0xff);
         std::fs::write(&path, bytes).expect("write");
     };
+    // What is kept is said, with the reason: nothing, with nothing damaged.
+    std::fs::write(&path, SHARED).expect("write");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("t").expect("remove");
+    assert_eq!(f.finish_reported().expect("update"), None);
+    // Nor for an object alone, however long its key is: its space is free.
+    for len in [10, 5000, 30_000] {
+        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        for name in ["a", "b"] {
+            f.put(name, &Named::new(name, "x".repeat(len)))
+                .expect("put");
+        }
+        f.finish().expect("finish");
+        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        f.remove("a").expect("remove");
+        assert_eq!(f.finish_reported().expect("update"), None, "{len}");
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let free = file.check().expect("check").gap_bytes;
+        assert!(free > u64::try_from(len).expect("small"), "{len}: {free}");
+    }
+    let says = |f: FileWriter, why: &str| {
+        let kept = f.finish_reported().expect("update").expect("kept");
+        assert_eq!(kept.kind(), DiagnosticKind::SpaceKept);
+        let kept = kept.to_string();
+        let (bytes, rest) = kept
+            .strip_prefix("up to ")
+            .and_then(|k| k.split_once(" bytes this update no longer needs are kept"))
+            .expect("the bytes");
+        assert!(rest.contains(why), "{kept}");
+        bytes.parse::<u64>().expect("a number")
+    };
     // `backup` is damaged: what `t` and `d/t` were on stays.
     spoiled("backup");
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.remove("t").expect("remove");
     f.remove("d").expect("remove");
-    f.finish().expect("update");
+    assert_eq!(says(f, "`backup`"), baskets);
     let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(!file.contains("t") && !file.contains("d") && file.contains("backup"));
     let free = file.check().expect("check").gap_bytes;
@@ -424,7 +457,7 @@ fn nothing_is_freed_that_an_unreadable_tree_may_use() {
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.remove("t").expect("remove");
     f.remove("backup").expect("remove");
-    f.finish().expect("update");
+    assert!(says(f, "`d`") > baskets, "the keys too");
     let file = File::open(&path, ReadOptions::new()).expect("open");
     assert!(!file.contains("t") && !file.contains("backup"));
     assert_eq!(file.check().expect("check").gap_bytes, 0);
