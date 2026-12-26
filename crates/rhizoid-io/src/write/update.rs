@@ -36,7 +36,7 @@ use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Context, Error, ErrorKind, Result, at_path};
 use crate::core::header::FileHeader;
 use crate::core::key::{KeyForm, KeyHeader};
-use crate::core::walk::{Step, walk};
+use crate::core::walk::{Step, walk_doubting};
 use crate::file::{Allowance, ReadOptions, Strictness};
 use crate::streamer::{self, Deep, StreamerInfo};
 use crate::url_hint::{PathUse, hint_url};
@@ -562,13 +562,14 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
 /// where the records of blobs and of anchors are.
 fn free_and_blobs(reader: &crate::File) -> Result<(Vec<FreeSegment>, Records)> {
     // The free list, checked against the records: an interior segment is
-    // kept only where the walk finds a gap (ROOT marks freed space).
+    // kept only where the walk finds a gap. ROOT marks freed space, but for
+    // some that ATLAS's files have; uproot does not.
     let old_free = reader.free_list()?;
     let (begin, end) = (reader.header().begin(), reader.header().end);
     let mut gaps = Vec::new();
     let mut blobs = Vec::new();
     let mut at = begin.get();
-    walk(reader.source(), begin, end, &[], &mut |s| {
+    walk_doubting(reader.source(), begin, end, &old_free, &mut |s| {
         match s {
             Step::Gap { len } => {
                 gaps.push((at, at.saturating_add(len)));
@@ -2008,7 +2009,7 @@ mod tests {
         let baskets = file.tree("t").expect("t").basket_records();
         let (root, old_end) = (file.header().begin(), file.header().end);
         let mut records = Vec::new();
-        walk(file.source(), root, old_end, &[], &mut |s| {
+        crate::core::walk::walk(file.source(), root, old_end, &[], &mut |s| {
             if let Step::Record(k) = s {
                 records.push((k.seek_key, k.nbytes));
             }

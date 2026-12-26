@@ -808,6 +808,64 @@ fn files_with_damaged_keys_are_copied() {
     );
 }
 
+/// Free space without a marker, which ATLAS's files have and uproot leaves:
+/// an update keeps it in the free list, and uses it. It dropped it and all
+/// the free space after it, and `check` then refused the file.
+#[test]
+fn free_space_without_a_marker_stays_free() {
+    let dir = Dir::new("unmarked");
+    let path = dir.0.join("f.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let text = "0123456789".repeat(20);
+    let long = |name: &str| Named::new(name, &text);
+    for name in ["a", "first", "b", "second", "c"] {
+        f.put(name, &long(name)).expect("put");
+    }
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let root = file.root();
+    let gaps = ["first", "second"].map(|name| {
+        let key = root.key(name, None).expect("key");
+        usize::try_from(key.offset().get()).expect("small")
+    });
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.remove("first").expect("remove");
+    f.remove("second").expect("remove");
+    f.finish().expect("finish");
+    let mut bytes = std::fs::read(&path).expect("read");
+    for at in gaps {
+        let marker = i32::from_be_bytes(bytes[at..at + 4].try_into().expect("four"));
+        assert!(marker < -50, "a gap: {marker}");
+        bytes[at..at + 4].fill(0);
+    }
+    std::fs::write(&path, bytes).expect("write");
+    let report = || {
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        file.check().expect("check")
+    };
+    let before = report();
+    assert!(before.is_ok(), "{before:?}");
+
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("n", &Named::new("n", "")).expect("put");
+    f.finish().expect("finish");
+    let after = report();
+    assert!(after.is_ok(), "{after:?}");
+    assert!(
+        after.gap_bytes >= before.gap_bytes,
+        "the space is still free: {before:?} {after:?}"
+    );
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("m", &Named::new("m", "")).expect("put");
+    f.finish().expect("finish");
+    assert!(report().is_ok());
+    assert_eq!(keys(&path), ["a", "b", "c", "n", "m"]);
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    for name in ["a", "b", "c"] {
+        assert_eq!(file.get::<Named>(name).expect(name), long(name));
+    }
+}
+
 /// A class has one layout a version in a file: objects of another one would
 /// read as something else.
 #[test]

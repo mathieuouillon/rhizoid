@@ -92,6 +92,34 @@ pub(crate) fn walk(
     free: &[FreeSegment],
     visit: &mut dyn FnMut(Step) -> Result<()>,
 ) -> Result<Option<Error>> {
+    walk_with(source, begin, end, free, true, visit)
+}
+
+/// [`walk`], for who will write into the free space: `free`, which a damaged
+/// file may say of records in use, is believed only where there is neither a
+/// record nor a marker, and only if what follows is one again, or the end.
+///
+/// # Errors
+///
+/// As [`walk`].
+pub(crate) fn walk_doubting(
+    source: &dyn ReadAt,
+    begin: FileOffset,
+    end: FileOffset,
+    free: &[FreeSegment],
+    visit: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<Option<Error>> {
+    walk_with(source, begin, end, free, false, visit)
+}
+
+fn walk_with(
+    source: &dyn ReadAt,
+    begin: FileOffset,
+    end: FileOffset,
+    free: &[FreeSegment],
+    trusted: bool,
+    visit: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<Option<Error>> {
     let free = normalized(free);
     let mut window = Window {
         start: 0,
@@ -99,20 +127,35 @@ pub(crate) fn walk(
     };
     // Gaps that touch are reported as one.
     let mut gap = 0u64;
+    // What `gap` was before the listed space just passed, if not trusted.
+    let mut before = None;
     let mut at = begin;
     let mut stopped = None;
     while at < end {
         // Free space listed in the free list may carry no marker at all.
         let i = free.partition_point(|s| s.first <= at);
-        if let Some(seg) = i.checked_sub(1).and_then(|i| free.get(i))
-            && at <= seg.last
+        let listed = i.checked_sub(1).and_then(|i| free.get(i));
+        let listed = listed.filter(|seg| at <= seg.last);
+        let found = match listed {
+            Some(_) if trusted => None,
+            _ => Some(step(source, &mut window, at, end)),
+        };
+        if let Some(seg) = listed
+            && found
+                .as_ref()
+                .is_none_or(|f| f.as_ref().is_err_and(|e| !e.source_failed()))
         {
             let stop = seg.last.get().saturating_add(1).min(end.get());
+            before = (!trusted).then_some(gap);
             gap = gap.saturating_add(stop - at.get());
             at = FileOffset::new(stop);
             continue;
         }
-        match step(source, &mut window, at, end) {
+        let Some(found) = found else { break };
+        if found.is_ok() {
+            before = None;
+        }
+        match found {
             Ok((Step::Gap { len }, _)) => {
                 gap = gap.saturating_add(len);
                 match at.checked_add(len) {
@@ -135,6 +178,7 @@ pub(crate) fn walk(
                 return Err(e.reading("a record").with_context(Context::Offset(at)));
             }
             Err(e) => {
+                gap = before.unwrap_or(gap);
                 stopped = Some(e);
                 break;
             }
@@ -259,6 +303,34 @@ mod tests {
         // The marked gap and the listed space touch: one gap.
         assert_eq!(kinds, ["R", "G", "R"]);
 
+        // Doubted, the list is believed where nothing else is there...
+        let doubting = |free: &[FreeSegment]| {
+            let mut steps = Vec::new();
+            let stopped = walk_doubting(&file, FileOffset::new(100), end, free, &mut |s| {
+                steps.push(match s {
+                    Step::Record(k) => (true, u64::from(k.nbytes)),
+                    Step::Gap { len } => (false, len),
+                });
+                Ok(())
+            });
+            (steps, stopped.expect("the source does not fail").is_some())
+        };
+        let (one, two) = (r1.len() as u64, file.len() as u64 - r2_at);
+        assert_eq!(
+            doubting(&free),
+            (vec![(true, one), (false, 70), (true, two)], false)
+        );
+        // ... not of a record...
+        let segment = |first: u64, last: u64| FreeSegment {
+            first: FileOffset::new(first),
+            last: FileOffset::new(last),
+        };
+        assert_eq!(doubting(&[segment(100, 100 + one - 1)]).0[0], (true, one));
+        // ... nor if what it says ends inside a record: the marked gap stays.
+        assert_eq!(
+            doubting(&[segment(free_first.get(), r2_at + 3)]),
+            (vec![(true, one), (false, 20)], true)
+        );
         // Without the free list, the unmarked space stops the walk cleanly.
         let (steps, err) = walk_all(&file, FileOffset::new(100), end, &[]);
         assert_eq!(steps.len(), 2);
