@@ -486,6 +486,28 @@ fn an_answer_without_an_end_is_not_kept() {
     }
 }
 
+/// The length an answer says it has is not believed: no more room is made
+/// than for what was asked, and a body cut short is an error.
+#[test]
+fn an_answer_that_says_a_huge_length_is_an_error() {
+    let url = server(|asked, out| {
+        if asked.method == "HEAD" {
+            return out.write_all(&serve(asked, &pattern(), &[]));
+        }
+        let head = "HTTP/1.1 206 Partial Content\r\nConnection: close\r\n\
+                    Content-Range: bytes 0-9/1000\r\nContent-Length: 9223372036854775808\r\n\r\n";
+        out.write_all(head.as_bytes())?;
+        out.write_all(&pattern()[..3])
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        for ranges in [&[at(0, 10)][..], &[at(0, 3), at(5, 10)]] {
+            let e = source.read_ranges(ranges).expect_err("cut short");
+            assert!(e.to_string().contains("(after 1 retries)"), "{name}: {e}");
+        }
+    }
+}
+
 /// The async client's own timeout is one of silence.
 #[cfg(feature = "async")]
 #[test]
