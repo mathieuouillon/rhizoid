@@ -318,7 +318,8 @@ impl DynObject {
             .ok_or_else(|| Error::not_found(format!("class {} has no member {name}", self.class)))
     }
 
-    fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
+    /// A member by name, as [`get`](Self::get), to change in place.
+    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut Value> {
         if let Some(i) = self.members.iter().position(|(n, _)| &**n == name) {
             return self.members.get_mut(i).map(|(_, v)| v);
         }

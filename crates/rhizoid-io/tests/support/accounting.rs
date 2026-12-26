@@ -82,14 +82,17 @@ fn branch(file: &[u8], obj: &DynObject, path: &str) -> (i64, i64, usize) {
 
 /// Each branch's `fTotBytes` and `fZipBytes` are its baskets' (`ObjLen +
 /// KeyLen` and `Nbytes`, as ROOT counts them), its basket tables as long
-/// as ROOT makes them, and the tree's totals are its branches' summed; the reader reports the same. Returns the number of
+/// as ROOT makes them, and the tree's totals are its branches'
+/// summed, its table of references included; the reader reports the same. Returns the number of
 /// baskets.
 pub(crate) fn check_byte_totals(path: &Path, tree: &str) -> usize {
     let file = std::fs::read(path).expect("read");
     let f = File::open(path, ReadOptions::new()).expect("open");
     let t: DynObject = f.get(tree).expect("tree object");
     let (mut tot, mut zip, mut baskets) = (0, 0, 0);
-    for b in objects(&t, "fBranches") {
+    // The table of references counts in them too.
+    let table = t.get("fBranchRef").and_then(Value::as_object);
+    for b in objects(&t, "fBranches").into_iter().chain(table) {
         let (bt, bz, k) = branch(&file, b, "");
         tot += bt;
         zip += bz;

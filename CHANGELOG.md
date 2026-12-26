@@ -394,6 +394,24 @@ All notable changes, per release.
   rhizoid cannot measure how deep a read is, and `sources_agree` saw lists
   65 deep read through one source and refused through the next. The `crash`
   job also runs an update whose copy is interrupted (`strace`).
+- An update stores the description of a class in a layout the file does not
+  have yet, when it has two others at the same version (a class without a
+  `ClassDef`, whose objects say their layout by its checksum). Descriptions
+  were compared by name and version alone: an object of a third layout was
+  written without its description, and could not be read.
+- A tree that an update extends (`IfExists::Extend`) keeps its title, weight,
+  aliases, friends, user information, table of references and settings, such
+  as its colours. They were lost without a word: the title was empty and the
+  weight 1. `TreeOptions::title` gives it another title. The entries of a
+  cluster (`fAutoFlush`) and the compression of its branches become those of
+  the new entries. Given no entries, the tree is left as it is. Its index
+  (`TTree::BuildIndex`) is still dropped, which the documentation now says:
+  it does not have the new entries. The table of references has a row for each
+  new entry, which names no branch.
+  A tree that holds an object rhizoid does not write (a `TMap`, a
+  `TClonesArray` or a `TRefArray` in its user information) cannot be
+  extended: it is refused at once, before any row is taken, as it now is too
+  when it is given branches (`IfExists::AddBranches`).
 
 ## 2.0.0 — 2026-12-11
 
