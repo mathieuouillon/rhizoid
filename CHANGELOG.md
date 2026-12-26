@@ -85,10 +85,9 @@ All notable changes, per release.
   is decoded. An `RNTuple`'s cluster read in part takes one more request
   for each level of collections. Files on a local disk are read as before.
 - The HTTP sources ask for at most 8 MiB at a time, in one request or in
-  several single ranges, so that a long read is not cut by the timeout of
-  one request (30 s by default) on a link of 280 kB/s or more. `Coalesce`
-  merges up to that size, and object stores make a request for each 8 MiB
-  of a range.
+  several single ranges, so that a long read that fails is made again in
+  part. `Coalesce` merges up to that size, and object stores make a request
+  for each 8 MiB of a range.
 - `ReadStats::requests` counts such a batch as the one request it is, sync
   and async: it counted one for each branch.
 - `read_columns` of a chain opens each file once, not once for each column.
@@ -131,6 +130,28 @@ All notable changes, per release.
 - An update of a file whose free list names the same space twice wrote two
   objects there, one over the other, and `File::check` saw nothing. Such a
   list is damaged, and is dropped.
+- **A file replaced on an HTTP server that ignores `If-Match` is an
+  error**, where the new file's bytes were read as the old one's. The HTTP
+  and object-store sources compare the `ETag` of every answer, or its date
+  where there is none, with the one seen at open, and the HTTP ones the
+  length of the file in an answer of several ranges as in one of a single
+  range. An `ETag` that differs with the same date is that of a mirror, and
+  is read; an answer that differs is asked for again before it is an error.
+  A server that refuses the condition (412) is an error at once, as before,
+  a mirror that knows only its own `ETag` too. A date of less than a minute
+  at open is not compared, as some servers give the present one in every
+  answer.
+- **A slow link no longer fails an HTTP read that goes on.** The timeout
+  (`HttpPoolOptions::timeout`, and that of `AsyncHttpSource::client_builder`),
+  30 s by default, was for a whole answer, and is for silence now. An
+  answer longer than what was asked for is no longer kept whole in memory.
+- Three faults of remote reads. An answer of several ranges over HTTP whose
+  `Content-Range` holds a number too large is an error, where it panicked.
+  `HttpSource` and `AsyncHttpSource` open a file whose server refuses `HEAD`
+  in any way, not only with 405 or 501, by asking for its first byte: a link
+  signed for `GET` may answer 403 to `HEAD`. `ObjectStoreSource` and
+  `AsyncObjectStoreSource` read an object whose `ETag` is weak: they sent it
+  in `If-Match`, which never matches a weak one, and now send the date.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come

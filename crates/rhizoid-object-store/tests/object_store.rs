@@ -189,7 +189,10 @@ fn a_replaced_object_is_refused() {
     let e = source
         .read_at(FileOffset::new(0)..FileOffset::new(4))
         .expect_err("changed");
-    assert!(e.to_string().contains("changed"), "{e}");
+    // Refused by the store, which was given the `ETag`: not found in the
+    // answer, whose bytes would have been fetched.
+    let said = "the object changed in the store while it was read: Request precondition failure";
+    assert!(e.to_string().starts_with(said), "{e}");
 }
 
 /// A sync call blocks only the thread that makes it: from a tokio

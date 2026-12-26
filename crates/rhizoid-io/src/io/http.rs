@@ -7,9 +7,9 @@
 //!   does when the server refuses them (`501`, `416`, `400`), for the rest
 //!   of the request and every later one.
 //! - At most 8 MiB are asked for at a time: more is read in several
-//!   requests, one after another, each retried alone. The timeout of a
-//!   request is for its whole answer, and requests made together share the
-//!   link.
+//!   requests, one after another, each retried alone.
+//! - The timeout is for silence: a request fails when nothing of its answer
+//!   comes for that long, not when the whole takes longer.
 //! - Every response is checked against the request: status `206`, each
 //!   `Content-Range`, the total length, the body length. A truncated or
 //!   mislabelled body is never decoded.
@@ -17,9 +17,10 @@
 //!   retried with exponential backoff, `Retry-After` honoured.
 //! - The file must not change while it is read: requests carry the `ETag`
 //!   (`If-Match`) or `Last-Modified` (`If-Unmodified-Since`) seen at open,
-//!   and a `412` is an error.
+//!   and a `412` is an error. A server may ignore that, so those of every
+//!   answer are compared with the ones seen at open.
 
-use std::io;
+use std::io::{self, Read as _};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -27,14 +28,15 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use reqwest::StatusCode;
-use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
-use rhizoid_source::requests::{Pieces, together};
+use rhizoid_source::requests::{Pieces, Version, together};
 use rhizoid_source::{FileOffset, ReadAt};
 
 use super::http_common::{
-    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    in_file, invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
+    invalid, most_of_several, range_spec, refuses_head, refuses_multi_range, several, transport,
+    validator, version_at_open, whole,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
@@ -52,7 +54,7 @@ pub struct HttpPool {
 }
 
 /// The options of an [`HttpPool`] with a client of rhizoid's: how many
-/// requests may be in flight at once, and each one's timeout.
+/// requests may be in flight at once, and the silence each one bears.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HttpPoolOptions {
     max_in_flight: usize,
@@ -69,7 +71,7 @@ impl Default for HttpPoolOptions {
 }
 
 impl HttpPoolOptions {
-    /// At most 64 requests in flight, and a 30 s timeout.
+    /// At most 64 requests in flight, and a timeout after 30 s of silence.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -82,7 +84,10 @@ impl HttpPoolOptions {
         self
     }
 
-    /// The timeout of each request.
+    /// How long a request may go without anything of its answer: until the
+    /// answer starts (a file an [`HttpSink`](super::HttpSink) sends is to be
+    /// sent by then), and between two pieces of it. An answer that keeps
+    /// coming may take longer.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -122,8 +127,9 @@ impl HttpPool {
     }
 
     /// A builder of the client the pool makes its own: rhizoid's user
-    /// agent, a 30 s timeout, and its TLS (rustls with graviola, the
-    /// operating system's verifier and roots). Add what every request must
+    /// agent, a timeout after 30 s of silence, as
+    /// [`HttpPoolOptions::timeout`] says, and its TLS (rustls with graviola,
+    /// the operating system's verifier and roots). Add what every request must
     /// carry (an `Authorization` header, with `default_headers`), a proxy,
     /// other timeouts, and give the client to
     /// [`with_client`](Self::with_client).
@@ -212,6 +218,20 @@ pub(super) fn retrying<T>(
     Err(io::Error::other("no attempt was made"))
 }
 
+/// The body of an answer, or `None` if it has more than `most` bytes. Read
+/// this way, each piece has the client's timeout; with `Response::bytes`,
+/// the whole has one.
+fn body(resp: Response, most: u64) -> Result<Option<Bytes>, Failure> {
+    let room = resp.content_length().unwrap_or(0).min(most);
+    let mut body = Vec::with_capacity(usize::try_from(room).unwrap_or(0));
+    // One more byte than `most` tells that there are too many.
+    resp.take(most.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| Failure::Retry(io::Error::other(e.to_string()), None))?;
+    let fits = u64::try_from(body.len()).is_ok_and(|n| n <= most);
+    Ok(fits.then(|| body.into()))
+}
+
 /// A file served over HTTP(S), read with `Range` requests.
 #[derive(Debug)]
 pub struct HttpSource {
@@ -221,6 +241,8 @@ pub struct HttpSource {
     len: u64,
     /// The precondition that pins the version read at open.
     validator: Option<(HeaderName, String)>,
+    /// The version seen at open, which every answer is compared with.
+    version: Version,
     multi_range: AtomicBool,
 }
 
@@ -246,6 +268,7 @@ impl HttpSource {
             options,
             len: 0,
             validator: None,
+            version: Version::default(),
             multi_range: AtomicBool::new(options.multi_range),
         };
         source.probe()?;
@@ -281,9 +304,7 @@ impl HttpSource {
                 .head(&self.url)
                 .send()
                 .map_err(|e| transport(&e))?;
-            if resp.status() == StatusCode::METHOD_NOT_ALLOWED
-                || resp.status() == StatusCode::NOT_IMPLEMENTED
-            {
+            if refuses_head(resp.status()) {
                 return Ok(None);
             }
             check_status(resp.status(), resp.headers())?;
@@ -330,6 +351,7 @@ impl HttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
+        self.version = version_at_open(&headers);
         Ok(())
     }
 
@@ -355,17 +377,8 @@ impl HttpSource {
             }
             let got = content_range(resp.headers());
             check_part(self.len, got, r)?;
-            let body = resp.bytes().map_err(|e| transport(&e))?;
-            if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
-                return Err(Failure::Retry(
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        format!("{} bytes received for {r:?}", body.len()),
-                    ),
-                    None,
-                ));
-            }
-            Ok(body)
+            check_version(&self.version, resp.headers())?;
+            whole(body(resp, r.end - r.start)?, r)
         })
     }
 
@@ -391,26 +404,13 @@ impl HttpSource {
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
             }
+            check_version(&self.version, resp.headers())?;
             let headers = resp.headers().clone();
-            let boundary = boundary(&headers);
-            let body = resp.bytes().map_err(|e| transport(&e))?;
-            let parts = if let Some(b) = boundary {
-                parse_multipart(&body, &b).map_err(|e| Failure::Retry(e, None))?
-            } else {
-                {
-                    let Some((a, e, _)) = content_range(&headers) else {
-                        return Ok(None);
-                    };
-                    if u64::try_from(body.len()).ok() != Some(e - a) {
-                        return Err(Failure::Retry(
-                            io::Error::new(io::ErrorKind::UnexpectedEof, "short body"),
-                            None,
-                        ));
-                    }
-                    vec![(a, e, body)]
-                }
+            // Far more than was asked for: single ranges, as for a 200.
+            let Some(body) = body(resp, most_of_several(ranges))? else {
+                return Ok(None);
             };
-            assemble(&parts, ranges)
+            several(self.len, &headers, body, ranges)
         })
     }
 

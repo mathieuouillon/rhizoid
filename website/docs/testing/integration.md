@@ -243,7 +243,7 @@ The contract: paths and cycles; a directory listed inside itself walked once; mi
 output; handles shared across threads; a `Send + Sync` check of every public type; a
 directory handle of one file refused by another.
 
-### `sources.rs`, `one_request.rs`, `http_ranges.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
+### `sources.rs`, `one_request.rs`, `http_ranges.rs`, `http_answers.rs`, `asynchronous.rs`, `async_handles.rs`, `xrootd.rs`, `dcap.rs`
 
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
@@ -256,6 +256,11 @@ directory handle of one file refused by another.
 - `http_ranges.rs`: the ranges an HTTP source asks for, sync and async: reads that end at
   the end of the file, empty ranges not requested, one range never sent as a multi-range
   request, one part answering several ranges, a connection hung up on retried.
+- `http_answers.rs`: servers that are wrong, odd or slow, sync and async: a
+  `Content-Range` with a number too large, `HEAD` refused in five ways, an answer of
+  another version or size, dates too recent to tell, mirrors with an `ETag` each, an
+  answer slower than the timeout, one that stops, one longer than asked or without an
+  end, one that says it is of 2^63 bytes.
 - `asynchronous.rs`: everything the sync API reads, the async API reads the same; a column
   is one request; futures are `Send`; damage fails the same way.
 - `async_handles.rs`: what async handles say of themselves: the title and description,
@@ -297,7 +302,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | Crate | Tests |
 |---|---|
 | `rhizoid-cli` | 17: each command's output and exit code, directories inside themselves, the grid's credentials an XRootD or `gsidcap://` file takes from the environment |
-| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 44: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; a disabled timeout; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
+| `rhizoid-object-store` | 7: a local store reads like a local file; async like sync; a replaced object is refused; the sync API works from async code (`spawn_blocking`, a worker thread); the caller's runtime runs until its last clone is dropped, which never panics, for sources and sinks; files are uploaded whole; a builder without `with_rhizoid` has no client. In the crate, 46: SHA-256, HMAC-SHA256 and RS256 against published vectors and OpenSSL; S3 (SigV4, an upload in parts too, a store built by hand with `with_rhizoid` and options set in code), GCS (RS256 tokens) and Azure (Shared Key) requests signed, checked by a local server against signers written from the specifications; HTTP stores read files as they are, with a weak `ETag` too, never one replaced meanwhile, from mirrors in turn, from a server that dates each answer, and on a second runtime after the first is dropped; each client option applied or refused by name, root certificates, unknown options and unknown forms too; timeouts, and a disabled one; the environment's Unicode variables as options; errors classed for retries as `object_store` classes them; URLs and their errors |
 | `rhizoid-derive` | In the crate, 7: a type that holds itself refused, by its name, as `Self` or in an array, and one that only names a path through itself (`Self::LEN`, `other::Node`) accepted; a count names an earlier member; skipped fields not bound to be elements; a variant holds one value; every error of an expansion given; `rename_all = "none"`. What the derived code does is tested in `rhizoid-io`'s `derive.rs` and `ui.rs` |
 
 ## Fixtures

@@ -48,7 +48,7 @@ let http = HttpOptions::new()
     .backoff(Duration::from_millis(200))
     .max_parallel(8)
     .multi_range(false);          // for servers that mishandle multi-range requests
-// At most 16 requests in flight, each given 20 s.
+// At most 16 requests in flight, each failing after 20 s of silence.
 let pool = HttpPoolOptions::new().max_in_flight(16).timeout(Duration::from_secs(20));
 
 let options = ReadOptions::new().http(http).http_pool(pool);
@@ -64,17 +64,24 @@ let file = File::open_url("https://example.org/events.root", options)?;
   `501`, `416` or `400` (raw.githubusercontent.com answers `501`).
 - At most 8 MiB are asked for at a time, whether in one request or in several single
   ranges. A longer read is made of several requests, one after another, and one that
-  fails is made again alone. The timeout, 30 s by default, is for a request's whole
-  answer: a link must carry 280 kB/s for each read made at a time, so 2.2 MB/s for
-  `par_batches` on 8 threads. On a slower one, give more time
-  (`HttpPoolOptions::timeout`).
+  fails is made again alone.
+- The timeout (`HttpPoolOptions::timeout`), 30 s by default, is for silence: a request
+  fails when nothing of its answer comes for that long. A slow link that keeps
+  delivering is waited for, however long the whole answer takes.
 - Every answer is checked against the request: status, `Content-Range`, total
   length, body length. A short or mislabelled body is never decoded.
 - Server errors, rate limits and broken connections are retried with exponential
   backoff; `Retry-After` is honoured.
 - The file must not change while it is read. Requests carry the `ETag` (or the
-  modification date) seen at open, and a changed file is an error rather than a
-  mixture of two versions.
+  modification date) seen at open, and those of every answer are compared with it, as
+  some servers ignore it: a changed file is an error rather than a mixture of two
+  versions. Where the condition is ignored, an answer with another `ETag` and the same
+  date is of the same file, on a mirror; of mirrors that agree on neither, only the one
+  that answered at open is read: another's answer is asked for again, as often as the
+  retries allow. Where it is honoured, a mirror that does not know the `ETag` seen at
+  open refuses (`412`), which is an error at once. A server that gives neither is
+  trusted, but for the length of the file; so is one that gives no `ETag` and a date
+  less than a minute old at open, which may be that of the answer and not of the file.
 - A client of yours, for headers every request carries (`Authorization`) or a
   proxy, is given to a source you make yourself
   ([below](#a-source-of-your-own)).
