@@ -117,7 +117,7 @@ exclude_re = [
     "replace > with >= in <impl ReadAt for std::fs::File>::read_at",
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: replace << with >>$",
     # A free segment that ends at fEND is not inside a gap either.
-    "replace < with <= in open_sink",
+    "replace < with <= in free_inside",
     # Cutting a file to the length it already has changes nothing.
     "replace > with >= in commit_steps",
     # Loops for ever: a timeout, where a test would catch a wrong result.

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::update::{self, LockGuard};
 use super::{WritableFile, WriteOptions, file_name, open_or_make};
 use crate::core::error::{Context, Error, Result, at_path};
-use crate::url_hint::{PathUse, hint_url};
+use crate::url_hint::{PathUse, hint_url, is_url};
 
 /// A new file, `.NAME.rhizoid-new`, written beside the file `NAME` whose
 /// place it takes. Both are locked, the second if it is there, on
@@ -160,7 +160,11 @@ fn target(path: &Path) -> Result<(PathBuf, bool)> {
                 return refused("the path names no file");
             };
             let folder = update::folder(path).canonicalize().map_err(|e| {
-                at_path("create", path, e).hinting("its directory must be there first")
+                let e = at_path("create", path, e);
+                if is_url(path) {
+                    return e;
+                }
+                e.hinting("its directory must be there first")
             })?;
             Ok((folder.join(name), false))
         }

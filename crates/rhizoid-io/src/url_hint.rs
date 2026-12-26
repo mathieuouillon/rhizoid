@@ -40,6 +40,11 @@ pub(crate) fn hint_url(path: &Path, given_for: PathUse, e: Error) -> Error {
     }
 }
 
+/// Whether [`hint_url`] has something to say of `path`.
+pub(crate) fn is_url(path: &Path) -> bool {
+    !cfg!(target_arch = "wasm32") && url_scheme(path).is_some()
+}
+
 /// `path` and its scheme, in lower case, if it is a URL: letters, digits and
 /// `+`, more than the one of a Windows drive, then `://`. Where there is a
 /// directory of that name (`data:`), it is a path in it.

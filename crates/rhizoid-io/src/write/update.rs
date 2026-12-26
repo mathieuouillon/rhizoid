@@ -531,6 +531,31 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
     Ok(())
 }
 
+/// The free list, checked against the records: a segment before the end is
+/// kept only where the walk finds a gap (ROOT marks freed space).
+fn free_inside(reader: &crate::File) -> Result<Vec<FreeSegment>> {
+    let (begin, end) = (reader.header().begin(), reader.header().end);
+    let old_free = reader.free_list()?;
+    let mut gaps = Vec::new();
+    let mut at = begin.get();
+    walk(reader.source(), begin, end, &[], &mut |s| {
+        match s {
+            Step::Gap { len } => {
+                gaps.push((at, at.saturating_add(len)));
+                at = at.saturating_add(len);
+            }
+            Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
+        }
+        Ok(())
+    })?;
+    Ok(old_free
+        .iter()
+        .filter(|s| s.last < end)
+        .filter(|s| borne_out(&gaps, s))
+        .copied()
+        .collect())
+}
+
 /// Opens a file for update from a reader of its current bytes and a sink
 /// writing to the same file. (Tests drive the crash harness through it.)
 pub(crate) fn open_sink(
@@ -560,28 +585,7 @@ pub(crate) fn open_sink(
     let keys = reader.root().raw_keys().to_vec();
     check_places(&header, &record, &keys)?;
 
-    // The free list, checked against the records: an interior segment is
-    // kept only where the walk finds a gap (ROOT marks freed space).
-    let old_free = reader.free_list()?;
-    let mut gaps = Vec::new();
-    let mut at = begin.get();
-    walk(source, begin, header.end, &[], &mut |s| {
-        match s {
-            Step::Gap { len } => {
-                gaps.push((at, at.saturating_add(len)));
-                at = at.saturating_add(len);
-            }
-            Step::Record(k) => at = at.saturating_add(u64::from(k.nbytes)),
-        }
-        Ok(())
-    })?;
-    let free = old_free
-        .iter()
-        .filter(|s| s.last < header.end)
-        .filter(|s| borne_out(&gaps, s))
-        .copied()
-        .collect();
-
+    let free = free_inside(&reader)?;
     let old_infos = reader
         .streamer_infos()?
         .iter()
