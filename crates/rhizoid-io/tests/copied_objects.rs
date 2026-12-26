@@ -866,6 +866,20 @@ fn undecoded_objects_that_would_name_another_are_refused() {
     );
 }
 
+/// The same of an object that holds a pointer to its owner.
+#[test]
+fn undecoded_objects_that_point_to_their_owner_are_refused_where_they_move() {
+    let dir = Dir::new("owner");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["owner"]).expect("copy");
+    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("nothing moves");
+    let e = rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect_err("it moves");
+    assert!(
+        e.to_string().contains("names a CoKeeper by its place"),
+        "{e}"
+    );
+}
+
 /// Integers in an object that is not decoded are not taken for pointers.
 #[test]
 fn undecoded_tables_of_integers_are_merged() {

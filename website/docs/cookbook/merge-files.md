@@ -86,10 +86,13 @@ From a shell: `rhizoid merge all.root job*.root`.
   tree first, or take the object out of the tree with ROOT. So is a tree with one that
   names a class or an object by its place in the tree's key (of two pointers to objects of
   one class, the second does), if the place changes. A pointer from such an object to a
-  branch or a leaf of the tree is not noticed, as its number is like any small integer:
-  ROOT may then read another object or nothing. `copy_from` does the same, and refuses a
-  tree with references if its file's processes have other numbers in the new file: copy
-  that tree first.
+  branch, a leaf or the user info list of the tree is not noticed, as its number is like
+  any small integer: ROOT may then read another object or nothing. A number that happens
+  to equal another such place is taken for a pointer, so an object with a large table of
+  integers, in a tree of very few branches, may be refused: take it out of the tree with
+  ROOT, and write it under a key of its own. `copy_from` does the same, and refuses a tree
+  with references if its file's processes have other numbers in the new file: copy that
+  tree first.
 - A branch with fewer entries than its tree (filled alone) keeps them as the tree's first
   when no later file adds entries. Otherwise it is refused (`Unsupported`): `hadd` would
   merge it so that ROOT reads values past its last basket.

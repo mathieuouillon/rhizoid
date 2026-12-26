@@ -26,6 +26,8 @@
 //   `CoPair` of two pointers to the 51st.
 // - `table`: a tree with a `CoTable`, not described either, of the integers
 //   0 to 499 in its user info.
+// - `owner`: a tree with a `CoKeeper` in its user info whose list holds the
+//   `CoKeeper` itself.
 // - `no_references`: a tree of branches that could hold TRefs, and hold none:
 //   a vector of them, one in a `CoRefs`, a null pointer, and a split vector of
 //   `CoItem`.
@@ -368,6 +370,14 @@ void root_copied_objects(const char *path)
       integers->fV.push_back(i);
    table->GetUserInfo()->Add(integers);
    table->Write();
+
+   auto owner = filled("owner");
+   CoKeeper itself;
+   itself.fList.Add(&itself);
+   owner->GetUserInfo()->Add(&itself);
+   owner->Write();
+   owner->GetUserInfo()->Clear("nodelete");
+   itself.fList.Clear("nodelete");
 
    auto no_references = new TTree("no_references", "");
    std::vector<TRef> refs;

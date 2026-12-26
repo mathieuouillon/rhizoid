@@ -161,8 +161,8 @@ All notable changes, per release.
   that object names a class or another object by its place in the tree's key and
   the place changes: of two pointers to objects of one class, ROOT read the
   second as null. `compact` and `copy_from` do so for a tree they write again,
-  one with baskets in another file. A pointer to a branch or a leaf of the tree
-  is not noticed.
+  one with baskets in another file. A pointer to a branch, a leaf or
+  the user info list of the tree is not noticed.
 - A list with an object that is not decoded, and after it one whose class was
   first named inside that object, is read: it was an error (`reference to unknown
   class tag`).

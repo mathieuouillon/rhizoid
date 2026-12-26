@@ -583,12 +583,18 @@ impl Pointers {
     ///
     /// Numbers in the parts that are not pointers may look like them. So a
     /// class counts only after the byte count of an object, and an object only
-    /// if its number is after it in the key, and not if it is a branch or a
-    /// leaf: a pointer to one of these is missed.
+    /// if its number is after it in the key, and not if it is a branch, a leaf
+    /// or the list of the user info: a pointer to one of these is missed.
     pub(super) fn of(tree: &DynObject, object: &[u8], key_len: u16) -> Self {
         let mut places = named_places(object, u32::from(key_len));
-        places.retain(|number, (class, _)| {
+        // Of the lists of a tree, that of its user info is written last.
+        let lists = ["fAliases", "fFriends"].iter();
+        let lists = lists.filter(|name| tree.get(name).is_some_and(|list| !list.is_null()));
+        let user_info = ("TList", lists.count());
+        places.retain(|number, place| {
+            let class = place.0;
             let own = class.starts_with("TBranch") || class.starts_with("TLeaf");
+            let own = own || *place == user_info;
             number & CLASS_MASK != 0 || !own
         });
         let start = usize::from(key_len) + MAP_OFFSET as usize;
@@ -785,6 +791,41 @@ mod tests {
             assert!(found([count, tag, 0]).is_empty(), "{count}");
         }
         assert_eq!(found([tag, 0, 0]), [0; 0]);
+    }
+
+    /// The list of the user info, after those of the aliases and the friends
+    /// if the tree has them, is not taken for what a number points to; another
+    /// list is, and the object the number is in.
+    #[test]
+    fn numbers_do_not_point_to_the_user_info() {
+        // Lists at 0 and 14; an object at 22, whose part not decoded is at 38.
+        let bytes: Vec<u8> = [102_u32, 116, 124]
+            .iter()
+            .flat_map(|w| w.to_be_bytes())
+            .collect();
+        let object = [
+            &b"\x40\0\0\x0a\xff\xff\xff\xffTList\0"[..],
+            b"\x40\0\0\x18\x80\0\0\x6a",
+            b"\x40\0\0\x18\xff\xff\xff\xffCoTable\0",
+            &bytes,
+        ]
+        .concat();
+        let class = "CoTable".to_owned();
+        let part = Value::Opaque { class, bytes };
+        let list = || Value::Object(Box::new(DynObject::new("TList")));
+        for (aliases, friends, expected) in [
+            (Value::Null, Value::Null, [116, 124]),
+            (list(), Value::Null, [102, 124]),
+            (Value::Null, list(), [102, 124]),
+        ] {
+            let tree = DynObject::new("TTree")
+                .with("fAliases", aliases)
+                .with("fFriends", friends)
+                .with("fUserInfo", part.clone());
+            let mut numbers: Vec<u32> = Pointers::of(&tree, &object, 100).0.into_keys().collect();
+            numbers.sort_unstable();
+            assert_eq!(numbers, expected);
+        }
     }
 
     /// A record is in use if a byte of it is, and records that overlap are
