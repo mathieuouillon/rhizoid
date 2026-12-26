@@ -660,6 +660,39 @@ mod tests {
         );
     }
 
+    /// The timeouts of the options are the client's: a server that never
+    /// answers is given up after either.
+    #[test]
+    fn the_timeouts_of_the_options_are_applied() {
+        // Connections are made by the system, and nothing answers them.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", silent.local_addr().expect("address"));
+        let short = Duration::from_millis(200);
+        let options = ClientOptions::new().with_allow_http(true);
+        for (name, options) in [
+            ("timeout", options.clone().with_timeout(short)),
+            (
+                "read_timeout",
+                options.with_timeout_disabled().with_read_timeout(short),
+            ),
+        ] {
+            let client = client(&options).expect("client");
+            let url = url.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // In a thread, as without its timeout it would not end.
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                let _ = tx.send(rt.block_on(async { client.get(url).send().await }));
+            });
+            let answer = rx.recv_timeout(Duration::from_secs(20)).expect(name);
+            let e = answer.expect_err("silence");
+            assert!(e.is_timeout(), "{name}: {e}");
+        }
+    }
+
     /// Without a timeout in the options (`with_timeout_disabled`), the
     /// client has none either: rhizoid-io's 30 s is lifted, and requests
     /// run.
