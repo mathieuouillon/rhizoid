@@ -136,9 +136,10 @@ pub(crate) struct UpdateState {
     /// The old free list's segments inside the file, checked against the
     /// records (the tail segment from `fEND` is rebuilt).
     pub(crate) free: Vec<FreeSegment>,
-    /// What the old free list names past where the walk of the records
-    /// stopped, in file order: whether it is free cannot be told. It is
-    /// neither written to nor marked, and stays in the list.
+    /// What the old free list names and the records do not bear out for
+    /// sure, in file order: past where their walk stopped, or all of a list
+    /// that is damaged. It is neither written to nor marked, and stays in
+    /// the list.
     pub(crate) unproven: Vec<FreeSegment>,
     /// The old free list record.
     pub(crate) free_record: (FileOffset, u32),
@@ -566,7 +567,8 @@ fn check_places(header: &FileHeader, record: &DirectoryRecord, keys: &[KeyHeader
 struct Walked {
     /// The free segments inside the file, borne out by the records.
     free: Vec<FreeSegment>,
-    /// Those that the free list names past where the walk stopped.
+    /// Those that may be free: past where the walk stopped, or of a list that
+    /// names a byte twice.
     unproven: Vec<FreeSegment>,
     /// Where the records of blobs and of anchors are.
     blobs: Records,
@@ -577,19 +579,14 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
     // kept only where the walk finds a gap (ROOT marks freed space).
     let old_free = reader.free_list()?;
     let (begin, end) = (reader.header().begin(), reader.header().end);
-    // Each from its start to past its end; gaps that touch are one.
-    let mut gaps: Vec<(u64, u64)> = Vec::new();
+    let mut gaps = Vec::new();
     let mut blobs = Vec::new();
     let mut at = begin.get();
     let stopped = walk(reader.source(), begin, end, &[], &mut |s| {
         match s {
             Step::Gap { len } => {
-                let past = at.saturating_add(len);
-                match gaps.last_mut() {
-                    Some(g) if g.1 == at => g.1 = past,
-                    _ => gaps.push((at, past)),
-                }
-                at = past;
+                gaps.push((at, at.saturating_add(len)));
+                at = at.saturating_add(len);
             }
             Step::Record(k) => {
                 at = at.saturating_add(u64::from(k.nbytes));
@@ -601,31 +598,28 @@ fn free_and_blobs(reader: &crate::File) -> Result<Walked> {
         }
         Ok(())
     })?;
-    // Of a segment that goes past where the walk stopped, what comes before.
-    let before = |s: &FreeSegment| FreeSegment {
-        first: s.first,
-        last: s.last.min(FileOffset::new(at.saturating_sub(1))),
-    };
-    let free = old_free
-        .iter()
-        .filter(|s| s.last < end)
-        .map(before)
-        .filter(|s| borne_out(&gaps, s))
-        .collect();
-    // Free space without a marker (uproot's, some of ATLAS's) stops the walk.
-    // The rest of the list is not checked then, so nothing is written there;
-    // dropped, that space would be neither free nor a record.
-    let mut unproven = Vec::new();
-    if stopped.is_some() {
-        let inside = old_free.iter().filter(|s| s.last < end);
-        unproven.extend(inside.filter(|s| s.last.get() >= at).map(|s| FreeSegment {
-            first: s.first.max(FileOffset::new(at)),
-            last: s.last,
-        }));
+    let inside: Vec<_> = old_free.into_iter().filter(|s| s.last < end).collect();
+    // A list that names a byte twice is damaged, and may name anything.
+    let mut sorted = inside.clone();
+    sorted.sort_by_key(|s| s.first);
+    let sound = sorted.windows(2).all(|w| match w {
+        [a, b] => a.last < b.first,
+        _ => true,
+    });
+    // Free space without a marker (uproot's, some of ATLAS's) stops the walk,
+    // and what the list names from there on is not checked. Dropped, that
+    // space would be neither free nor a record.
+    let (mut free, mut unproven) = (Vec::new(), Vec::new());
+    for s in inside {
+        let gap = borne_out(&gaps, &s);
+        if gap && sound {
+            free.push(s);
+        } else if gap || (stopped.is_some() && s.last.get() >= at) {
+            unproven.push(s);
+        }
     }
     Ok(Walked {
-        // A list may name the same space twice: it is given out once.
-        free: merge(free),
+        free,
         unproven: merge(unproven),
         blobs,
     })
@@ -1171,7 +1165,9 @@ fn mark(file: &mut WritableFile, s: &FreeSegment) -> Result<()> {
 /// names that could not be checked, but for what `free` has of it. The two
 /// are not joined where they touch: only `free` is marked.
 fn with_unproven(file: &WritableFile, free: &[FreeSegment]) -> Vec<FreeSegment> {
-    let mut out = free.to_vec();
+    let mut free = free.to_vec();
+    free.sort_by_key(|s| s.first);
+    let mut out = free.clone();
     for s in file.update.iter().flat_map(|u| &u.unproven) {
         let mut first = s.first;
         let from = free.partition_point(|f| f.last < s.first);

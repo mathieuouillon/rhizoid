@@ -108,7 +108,8 @@ The walk stops at free space without a marker, which uproot can leave, and some 
 ATLAS's files have. Whether the space listed past there is free cannot be told from its
 bytes, which may be those of an old record: it stays in the list, and the update neither
 writes to it nor marks it. Listed space that still holds a whole old record, which uproot
-leaves too, is a record for the walk: it is dropped from the list.
+leaves too, is a record for the walk: it is dropped from the list. A list that names a
+byte twice is damaged, and nothing it names is written to.
 
 ## An update that fails
 

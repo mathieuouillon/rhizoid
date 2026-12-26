@@ -861,17 +861,17 @@ fn with_removed(path: &Path, names: &[&str], gone: &[&str]) -> Vec<u64> {
     places
 }
 
-/// A free list that names the same space twice gives it out once: two
-/// objects were written there, one over the other.
+/// A free list that names the same space twice is damaged: nothing it names
+/// is written to. Two objects were written there, one over the other.
 #[test]
-fn space_listed_twice_is_given_once() {
+fn space_listed_twice_is_not_written_to() {
     let dir = Dir::new("twice");
     let path = dir.0.join("f.root");
     let at = with_removed(&path, &["a", "x", "b", "y", "c"], &["x", "y"]);
     let mut bytes = std::fs::read(&path).expect("read");
     let second = listed_at(&bytes, at[3], at[4] - 1);
     bytes[second..second + 10].copy_from_slice(&segment(at[1], at[2] - 1));
-    std::fs::write(&path, bytes).expect("write");
+    std::fs::write(&path, &bytes).expect("write");
 
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     // As long as what was there: the space holds one of them.
@@ -884,14 +884,16 @@ fn space_listed_twice_is_given_once() {
         let read = file.get::<Named>(name).expect(name);
         assert_eq!(read, Named::new(name, title));
     }
-    let place = file.root().key("p", None).expect("key").offset().get();
-    assert_eq!(place, at[1], "the space is used");
+    let small = |n: u64| usize::try_from(n).expect("small");
+    let gap = small(at[1])..small(at[2]);
+    let after = std::fs::read(&path).expect("read");
+    assert_eq!(after[gap.clone()], bytes[gap], "written to");
 }
 
-/// Of a free segment that starts with a marker and goes on past where the
-/// records can be followed, what the marker covers is used.
+/// A free segment that goes on past where the records can be followed stays
+/// in the list whole, and is not written to.
 #[test]
-fn a_segment_is_free_up_to_where_the_records_stop() {
+fn a_segment_past_where_the_records_stop_is_kept() {
     let dir = Dir::new("part");
     let path = dir.0.join("f.root");
     let at = with_removed(&path, &["a", "x", "y", "b"], &["x", "y"]);
@@ -906,19 +908,13 @@ fn a_segment_is_free_up_to_where_the_records_stop() {
     let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
     f.put("n", &Named::new("n", "")).expect("put");
     f.finish().expect("finish");
+    let after = std::fs::read(&path).expect("read");
+    listed_at(&after, at[1], at[3] - 1);
+    let gap = small(at[1])..small(at[3]);
+    assert_eq!(after[gap.clone()], bytes[gap], "written to");
     let file = File::open(&path, ReadOptions::new()).expect("open");
-    let place = file.root().key("n", None).expect("key").offset().get();
-    assert_eq!(place, at[1], "the space is used");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
-    let after = std::fs::read(&path).expect("read");
-    let list = free_list(&after);
-    assert!(
-        !list.iter().any(|s| s.1 <= place && place <= s.2),
-        "the list names an object: {list:?}"
-    );
-    let rest = small(at[2])..small(at[3]);
-    assert_eq!(after[rest.clone()], bytes[rest], "written to");
 }
 
 /// A free list that is damaged and names objects in use does not get them

@@ -129,7 +129,8 @@ All notable changes, per release.
   nothing there, as it cannot check that it is free.
   Space that still holds a whole old record is dropped as before.
 - An update of a file whose free list names the same space twice wrote two
-  objects there, one over the other, and `File::check` saw nothing.
+  objects there, one over the other, and `File::check` saw nothing. Such a
+  list is damaged: nothing it names is written to.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come
