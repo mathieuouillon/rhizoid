@@ -11,22 +11,23 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
-use reqwest::{Client, Method, RequestBuilder, StatusCode};
-use rhizoid_source::requests::{Pieces, together};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
+use rhizoid_source::requests::{Pieces, Version, together};
 #[cfg(not(target_arch = "wasm32"))]
 use rhizoid_source::{AsyncReadAt, BoxFuture};
 use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 
 use super::http_common::{
-    Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    in_file, invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
+    invalid, most_of_several, range_spec, refuses_head, refuses_multi_range, several, transport,
+    validator, version_at_open, whole,
 };
 
 /// A file served over HTTP(S), read with `Range` requests from async code:
 /// the requests, checks and retries of the blocking `HttpSource` —
 /// multi-range requests with a fallback to single ranges, every response
 /// checked, transient failures retried with backoff, the version pinned
-/// with `If-Match` / `If-Unmodified-Since`.
+/// with `If-Match` / `If-Unmodified-Since` and compared in every answer.
 ///
 /// - On native targets it implements [`AsyncReadAt`] and runs on tokio,
 ///   as reqwest does.
@@ -45,12 +46,39 @@ pub struct AsyncHttpSource {
     options: HttpOptions,
     len: u64,
     validator: Option<(HeaderName, String)>,
+    /// The version seen at open, which every answer is compared with.
+    version: Version,
     multi_range: AtomicBool,
 }
 
 /// Waits, on any executor.
 async fn sleep(d: Duration) {
     futures_timer::Delay::new(d).await;
+}
+
+/// The body of an answer, or `None` if it has more than `most` bytes.
+async fn body(resp: Response, most: u64) -> Result<Option<Bytes>, Failure> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let body = pieces(resp, most).await?;
+    // The browser gives it whole.
+    #[cfg(target_arch = "wasm32")]
+    let body = resp.bytes().await.map_err(|e| transport(&e))?;
+    let fits = u64::try_from(body.len()).is_ok_and(|n| n <= most);
+    Ok(fits.then_some(body))
+}
+
+/// The body of an answer, up to the piece that passes `most` bytes.
+#[cfg(not(target_arch = "wasm32"))]
+async fn pieces(mut resp: Response, most: u64) -> Result<Bytes, Failure> {
+    let room = resp.content_length().unwrap_or(0).min(most);
+    let mut body = Vec::with_capacity(usize::try_from(room).unwrap_or(0));
+    while u64::try_from(body.len()).is_ok_and(|n| n <= most) {
+        let Some(piece) = resp.chunk().await.map_err(|e| transport(&e))? else {
+            break;
+        };
+        body.extend_from_slice(&piece);
+    }
+    Ok(body.into())
 }
 
 impl AsyncHttpSource {
@@ -79,6 +107,7 @@ impl AsyncHttpSource {
             options,
             len: 0,
             validator: None,
+            version: Version::default(),
             multi_range: AtomicBool::new(options.multi_range),
         };
         source.probe().await?;
@@ -86,10 +115,11 @@ impl AsyncHttpSource {
     }
 
     /// A builder of the client the sources make their own: rhizoid's user
-    /// agent and, on native targets, a 30 s timeout and rhizoid's TLS
-    /// (rustls with graviola, the operating system's verifier and roots),
-    /// as `HttpPool::client_builder` says. Add what every request must carry (`default_headers`), build
-    /// it, and give it to [`new`](Self::new).
+    /// agent and, on native targets, a timeout after 30 s of silence
+    /// (reqwest's `read_timeout`; its `timeout`, for a whole answer, is not
+    /// set) and rhizoid's TLS (rustls with graviola, the operating system's
+    /// verifier and roots), as `HttpPool::client_builder` says. Add what every
+    /// request must carry (`default_headers`), build it, and give it to [`new`](Self::new).
     ///
     /// # Errors
     ///
@@ -97,7 +127,7 @@ impl AsyncHttpSource {
     pub fn client_builder() -> io::Result<reqwest::ClientBuilder> {
         let builder = Client::builder().user_agent(concat!("rhizoid/", env!("CARGO_PKG_VERSION")));
         #[cfg(not(target_arch = "wasm32"))]
-        let builder = builder.timeout(Duration::from_secs(30));
+        let builder = builder.read_timeout(Duration::from_secs(30));
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let builder = builder.tls_backend_preconfigured(super::tls::http_config()?);
         Ok(builder)
@@ -155,9 +185,7 @@ impl AsyncHttpSource {
                     .send()
                     .await
                     .map_err(|e| transport(&e))?;
-                if resp.status() == StatusCode::METHOD_NOT_ALLOWED
-                    || resp.status() == StatusCode::NOT_IMPLEMENTED
-                {
+                if refuses_head(resp.status()) {
                     return Ok(None);
                 }
                 check_status(resp.status(), resp.headers())?;
@@ -202,6 +230,7 @@ impl AsyncHttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
+        self.version = version_at_open(&headers);
         Ok(())
     }
 
@@ -226,17 +255,8 @@ impl AsyncHttpSource {
                 )));
             }
             check_part(self.len, content_range(resp.headers()), &r)?;
-            let body = resp.bytes().await.map_err(|e| transport(&e))?;
-            if u64::try_from(body.len()).ok() != Some(r.end - r.start) {
-                return Err(Failure::Retry(
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        format!("{} bytes received for {r:?}", body.len()),
-                    ),
-                    None,
-                ));
-            }
-            Ok(body)
+            check_version(&self.version, resp.headers())?;
+            whole(body(resp, r.end - r.start).await?, &r)
         })
         .await
     }
@@ -263,24 +283,13 @@ impl AsyncHttpSource {
             if resp.status() != StatusCode::PARTIAL_CONTENT {
                 return Ok(None); // a 200: dropped unread
             }
+            check_version(&self.version, resp.headers())?;
             let headers = resp.headers().clone();
-            let boundary = boundary(&headers);
-            let body = resp.bytes().await.map_err(|e| transport(&e))?;
-            let parts = if let Some(b) = boundary {
-                parse_multipart(&body, &b).map_err(|e| Failure::Retry(e, None))?
-            } else {
-                let Some((a, e, _)) = content_range(&headers) else {
-                    return Ok(None);
-                };
-                if u64::try_from(body.len()).ok() != Some(e - a) {
-                    return Err(Failure::Retry(
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "short body"),
-                        None,
-                    ));
-                }
-                vec![(a, e, body)]
+            // Far more than was asked for: single ranges, as for a 200.
+            let Some(body) = body(resp, most_of_several(ranges)).await? else {
+                return Ok(None);
             };
-            assemble(&parts, ranges)
+            several(self.len, &headers, body, ranges)
         })
         .await
     }

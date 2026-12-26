@@ -16,10 +16,14 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ObjectIndex;
 use crate::columnar::{Column, Interpretation, Scalar, Scalars};
+use crate::compress::Compression;
 use crate::core::error::{Context, Error, Result};
 use crate::streamer::{Deep, DynObject, Value};
+use crate::write::{BasketRecord, WritableFile};
 
-use super::{Branch, Codec, Tree, stored};
+use super::stored::{StoredBasket, basket_tables, int, text};
+use super::write::{BASKET_SIZE, Entries, OFFSETS_CAPACITY};
+use super::{Branch, Codec, Loc, Tree, basket_refs, stored};
 
 /// What to do about a damaged table.
 const DAMAGED: &str = "the file is damaged; the tree's other branches read: read the branch \
@@ -134,6 +138,138 @@ impl RefTable {
             parents,
             guids,
         })
+    }
+}
+
+/// The table of a tree that is extended, to be given a row for each new
+/// entry: ROOT finds a row by its entry, and puts the next one after the
+/// last.
+#[derive(Debug)]
+pub(super) struct NewRows {
+    /// The table's baskets.
+    baskets: Vec<(Loc, i64)>,
+    /// The row of an entry whose references name no branch.
+    row: Vec<u8>,
+}
+
+impl NewRows {
+    /// For the table of `tree`. `None` if it has none, or one that takes no
+    /// more rows: of fewer rows than the tree has entries (merged with a
+    /// tree without a table), with baskets in another file, or damaged.
+    pub(super) fn of(tree: &DynObject) -> Option<Self> {
+        let table = tree.get("fBranchRef")?.as_object()?;
+        let entries = int(tree, "fEntries");
+        if int(table, "fEntries") != entries || !text(table, "fFileName").is_empty() {
+            return None;
+        }
+        let refs = basket_refs(table, u64::try_from(entries).ok()?).ok()?;
+        let end = refs.last().map_or(0, |b| b.entries.end);
+        if i64::try_from(end) != Ok(entries) {
+            return None;
+        }
+        let mut baskets = Vec::with_capacity(refs.len());
+        for b in refs {
+            if let Loc::Embedded(kept) = &b.loc {
+                kept.offsets.as_ref()?.get(..kept.entries)?;
+            }
+            baskets.push((b.loc, i64::try_from(b.entries.start).ok()?));
+        }
+        // As ROOT writes it: minus the number of process IDs, and no unique
+        // ID of each.
+        let guids = table.get("fRefTable")?.as_object()?.get("fProcessGUIDs")?;
+        let processes = guids.as_list()?.len();
+        let mut row = i32::try_from(processes)
+            .ok()?
+            .wrapping_neg()
+            .to_be_bytes()
+            .to_vec();
+        row.resize(4 * (processes + 1), 0);
+        Some(Self { baskets, row })
+    }
+
+    /// Gives the table of `tree`, at `(directory, name)`, rows up to entry
+    /// `end`. A basket the tree's object keeps, as ROOT leaves the last one
+    /// there, becomes a basket of its own.
+    pub(super) fn add(
+        self,
+        file: &mut WritableFile,
+        (dir, name): (usize, &str),
+        tree: &mut DynObject,
+        end: i64,
+        compression: Compression,
+    ) -> Result<()> {
+        let own = int(tree, "fEntries");
+        let Some(Value::Object(table)) = tree.get_mut("fBranchRef") else {
+            return Ok(());
+        };
+        let branch = text(table, "fName").to_owned();
+        let place = (dir, branch.as_str(), name);
+        let limit = usize::try_from(BASKET_SIZE).unwrap_or(usize::MAX);
+        let mut listed: Vec<StoredBasket> = Vec::with_capacity(self.baskets.len() + 1);
+        let (mut tot, mut zip) = (int(table, "fTotBytes"), int(table, "fZipBytes"));
+        let mut written = |listed: &mut Vec<StoredBasket>, w: &BasketRecord, first| {
+            tot = tot.saturating_add(i64::from(w.key_len) + i64::from(w.obj_len));
+            zip = zip.saturating_add(i64::from(w.nbytes));
+            listed.push(StoredBasket::new(w, first)?);
+            Ok(())
+        };
+        for (loc, entry) in self.baskets {
+            match loc {
+                Loc::Disk { seek, bytes } => listed.push(StoredBasket {
+                    nbytes: i32::try_from(bytes)
+                        .map_err(|_| Error::limit_exceeded("basket too large"))?,
+                    entry,
+                    seek: i64::try_from(seek.get())
+                        .map_err(|_| Error::limit_exceeded("file too large"))?,
+                }),
+                Loc::Embedded(kept) => {
+                    let starts = kept.offsets.as_ref().and_then(|o| o.get(..kept.entries));
+                    let rows = Entries {
+                        data: &kept.data,
+                        starts,
+                        first: entry,
+                        count: kept.entries,
+                        size: OFFSETS_CAPACITY,
+                    };
+                    rows.write(file, place, (usize::MAX, compression), |w, first| {
+                        written(&mut listed, w, first)
+                    })?;
+                }
+            }
+        }
+        // A basket at a time: with its offset, a row takes 4 bytes more.
+        let most = (limit / (self.row.len() + 4)).max(1);
+        for first in (own..end).step_by(most) {
+            let left = usize::try_from(end - first).unwrap_or(usize::MAX);
+            let count = left.min(most);
+            let starts: Vec<usize> = (0..count).map(|e| e * self.row.len()).collect();
+            let rows = Entries {
+                data: &self.row.repeat(count),
+                starts: Some(&starts),
+                first,
+                count,
+                size: OFFSETS_CAPACITY,
+            };
+            rows.write(file, place, (usize::MAX, compression), |w, first| {
+                written(&mut listed, w, first)
+            })?;
+        }
+        let number =
+            |n: usize| i32::try_from(n).map_err(|_| Error::limit_exceeded("too many baskets"));
+        let (bytes, entries, seeks) = basket_tables(&listed, Some(end));
+        table
+            .set("fCompress", compression.setting())
+            .set("fWriteBasket", number(listed.len())?)
+            .set("fMaxBaskets", number(bytes.len())?)
+            .set("fEntries", end)
+            .set("fEntryNumber", end)
+            .set("fTotBytes", tot)
+            .set("fZipBytes", zip)
+            .set("fBaskets", stored::obj_array(0, Vec::new()))
+            .set("fBasketBytes", Scalars::I32(bytes))
+            .set("fBasketEntry", Scalars::I64(entries))
+            .set("fBasketSeek", Scalars::I64(seeks));
+        Ok(())
     }
 }
 
@@ -352,7 +488,9 @@ impl Tree {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAMAGED, Slot, slots};
+    use super::super::basket::tests::embedded;
+    use super::super::stored::obj_array;
+    use super::{DAMAGED, NewRows, Slot, slots};
     use crate::ReadOptions;
     use crate::streamer::{DynObject, Value};
     use crate::{ErrorKind, File, Tree};
@@ -363,6 +501,36 @@ mod tests {
             uid,
             branch,
         }
+    }
+
+    /// A table with baskets in another file, or whose basket does not say
+    /// where its rows start, takes no more of them.
+    #[test]
+    fn tables_that_take_no_rows() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/root_described_tree.root"
+        );
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        let tree = file.get_dyn("events").expect("events");
+        assert!(NewRows::of(&tree).is_some());
+        let changed = |member: &str, value: Value| {
+            let mut tree = tree.clone();
+            let Some(Value::Object(table)) = tree.get_mut("fBranchRef") else {
+                unreachable!("a table");
+            };
+            table.set(member, value);
+            NewRows::of(&tree)
+        };
+        assert!(changed("fFileName", Value::from("other.root".to_owned())).is_none());
+        assert!(changed("fEntries", Value::I64(2)).is_none());
+        // Three rows of one size.
+        let basket = Value::Opaque {
+            class: "TBasket".to_owned(),
+            bytes: embedded(4, &[0; 12], None),
+        };
+        let baskets = obj_array(0, vec![basket]);
+        assert!(changed("fBaskets", Value::Object(Box::new(baskets))).is_none());
     }
 
     #[test]

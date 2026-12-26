@@ -457,16 +457,19 @@ fn without_ids(values: &[Value]) -> Vec<Value> {
 }
 
 /// A tree whose user information holds an object of a built-in decoder's
-/// class (a `TChainElement`) is merged, and branches are added to it: its
-/// object is read to be written again without decoders, that object kept
-/// as it was. (`IfExists::Extend` writes a tree object of its own, without
-/// the user information, as it always did.)
+/// class (a `TChainElement`) is merged, extended, and branches are added to
+/// it: its object is read to be written again without decoders, that object
+/// kept as it was.
 #[cfg(feature = "derive")]
 #[test]
-fn trees_holding_decoded_objects_are_merged_and_added_to() {
+fn trees_holding_decoded_objects_are_merged_extended_and_added_to() {
     #[derive(rhizoid_io::Root)]
     struct Added {
         m: i32,
+    }
+    #[derive(rhizoid_io::Root)]
+    struct Counted {
+        n: i32,
     }
     let info = |file: &File| {
         let tree = file.get_dyn("info").expect("info");
@@ -487,6 +490,17 @@ fn trees_holding_decoded_objects_are_merged_and_added_to() {
     .expect("merge");
     let (entries, again) = info(&File::open(&merged, ReadOptions::new()).expect("merged"));
     assert_eq!((entries, without_ids(&again)), (6.0, without_ids(&items)));
+
+    let extended = temp("extended.root");
+    std::fs::copy(fixture(), &extended).expect("copy");
+    let f = FileWriter::update(&extended, UpdateOptions::new()).expect("extend");
+    let options = rhizoid_io::tree::TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    let mut t = f.tree::<Counted>("info", options).expect("extend");
+    t.fill(Counted { n: 7 }).expect("extend");
+    t.finish().expect("extend");
+    f.finish().expect("extend");
+    let (entries, again) = info(&File::open(&extended, ReadOptions::new()).expect("extended"));
+    assert_eq!((entries, without_ids(&again)), (4.0, without_ids(&items)));
 
     let added = temp("added.root");
     std::fs::copy(fixture(), &added).expect("copy");
