@@ -410,6 +410,10 @@ pub enum DiagnosticKind {
     Recovered,
     /// A structure was irregular but readable.
     Irregular,
+    /// An update kept bytes it no longer needs, as something that may use
+    /// them could not be read
+    /// ([`FileWriter::finish_reported`](crate::FileWriter::finish_reported)).
+    SpaceKept,
 }
 
 impl Diagnostic {
