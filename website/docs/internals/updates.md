@@ -38,8 +38,51 @@ end. After the header write it still is: `fEND` is larger, `fSeekInfo` points at
 the root directory record is the commit. Afterwards it reads as updated.
 
 A tree or an `RNTuple` that goes on from an old one lists the old one's baskets or pages
-with its own. Removing another cycle of the name in the same update frees what is left
-when those are taken away, so it must know which old key each new one continues.
+with its own, so the update keeps which old key each new one continues.
+
+What an update removes or replaces, others may refer to as well. So everything it would
+free goes through one check before the commit (`write/used.rs`): the records are sorted,
+then each byte that the keys left in the file refer to is looked up among them, and only
+a record with none of these bytes is freed.
+
+- Every commit reads every directory, and looks up its keys and key lists. A directory
+  that cannot be read may refer to anything: then nothing is freed.
+- If baskets or pages may be freed, every object left is read too. One that names a
+  branch's or a leaf's class in its bytes (ROOT writes the name before the first object of
+  a class) is decoded, and the baskets of each branch in it are looked up, at any depth: a
+  tree's, those of its table of references, those of a tree in a `TList`, in a tree's user
+  info, or continued by this update. Those a branch has in another file are too:
+  `SetFile` with the file the tree is in leaves its name in the branch.
+- An `RNTuple`'s header, footer and page lists are read, and the records of its blobs
+  looked up whole.
+- If one of these objects cannot be read, or has a part that is not decoded and may hold a
+  tree, no basket and no page is freed. The same when no object was read. A key or a key
+  list then is, if the record there is one by its own header, and not a basket's, a page's
+  or an `RNTuple`'s.
+
+Records are read together, 8 MiB at a time (or one, if larger): the directories of a
+level, then their key lists, then the next level; then the objects. A source that fails is
+not a file that cannot be read: the update ends with its error, and is undone.
+
+Nothing is kept of what is looked up, however much it is. Each record is read once,
+whichever keys are on it. Records do not overlap, but a crafted file's keys can, so there
+are bounds, past which what is left counts as not read:
+
+- directories: twice the size of the file, read, and as much decompressed, as no writer
+  compresses them;
+- objects: twice the size of the file, read, and decompressed, what one read may be: 8
+  times the object limit (8 GiB in all), and 64 bytes for each of the file. They are
+  decompressed one at a time, so this bounds the time, not the memory. ROOT writes
+  histograms that shrink a thousandfold, and less would refuse these. A file of 1.4 MB made
+  for it, of 300 empty `TH3D` in LZMA, takes 19 seconds; in Zstandard or zlib, 6 or 7.
+
+What `remove` itself reads, to find what goes with the keys it removes, has the same
+bounds again, for all the removals of an update together: a crafted file can take twice
+the time.
+
+Three uses are not looked for: a tree in an entry of another tree; an `RNTuple` in another
+object; and, unless baskets or pages are freed, a basket inside a key's record or a key
+list, which no writer makes.
 
 The last header write lists replaced records (old key lists, old directory records,
 replaced tree cycles) as free space. It can be lost: the space leaks, and nothing else

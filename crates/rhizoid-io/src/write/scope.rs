@@ -195,7 +195,7 @@ impl<'f> DirWriter<'f> {
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
         let (at, name) = self.place(name)?;
         let object = object.to_dyn();
-        with(self.file, |f| f.put_dyn(at.dir, name, &object))
+        with(self.file, |f| f.put_object(at.dir, name, &object))
     }
 
     /// Copies what `from` has under `path` into this directory, under its own
@@ -241,10 +241,23 @@ impl<'f> DirWriter<'f> {
 
     /// Removes an object from this directory: every cycle of `name`, which
     /// may be a path (`"a/b/h"`), or one (`"h;2"`). In an update, what only
-    /// it referred to becomes free space, which this update and later ones
-    /// write into: a tree's baskets, an `RNTuple`'s pages, and everything in
-    /// and under a directory. Like the rest of an update, nothing is removed until it
-    /// is committed.
+    /// it referred to becomes free space, which later updates write into: a
+    /// tree's baskets, an `RNTuple`'s pages, and everything in and under a
+    /// directory. Like the rest of an update, nothing is removed until it is
+    /// committed.
+    ///
+    /// Baskets that another tree of the file uses too stay, whatever its name
+    /// and directory (ROOT's `t.Write(); t.Write("backup")` makes two trees on
+    /// the same baskets), and if it is in a list or another object. To know
+    /// which are used, finishing an update that removed a tree or an
+    /// `RNTuple` reads every object left in the file and decompresses it, but
+    /// not the baskets, nor the pages. Of a directory, this call reads all the
+    /// directories in it, and the trees and `RNTuple`s. When it cannot tell, the file keeps the
+    /// bytes, unused: no basket and no page is freed if an object cannot be
+    /// read, or may hold a tree and is of a class that is not decoded, and
+    /// nothing at all if a directory cannot be read. Nor is what is at the
+    /// places of the baskets that a tree left in the file has in another file,
+    /// which may be this one.
     ///
     /// The file does not get smaller: its free space is reused.
     ///
@@ -586,6 +599,16 @@ impl FileWriter {
     ///   file over several servers may not.
     /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
     ///   of a file to make.
+    /// - Each read is a round trip. Opening walks the file, which takes about
+    ///   one for each record that is large, or far from the one before.
+    ///   [`finish`](Self::finish) reads every directory of the file, a level
+    ///   at a time: about two for each level, and more past 8 MiB of
+    ///   them, or 1,024 that lie apart.
+    ///   After a tree or an `RNTuple` was removed it reads every object too,
+    ///   8 MiB at a time, and a few times for each `RNTuple` left.
+    ///   [`remove`](DirWriter::remove) of a directory takes about two for
+    ///   each level in it: one directory is quicker to remove than what is
+    ///   in it, name by name.
     ///
     /// # Errors
     ///
@@ -746,11 +769,16 @@ impl FileWriter {
     /// [`WriteOptions::replace_on_finish`], renames the new file over the
     /// one it replaces.
     ///
+    /// An update that changed something reads every directory of the file for
+    /// this, to free only what nothing uses, and after the
+    /// [removal](DirWriter::remove) of a tree or an `RNTuple`, every object
+    /// too.
+    ///
     /// # Errors
     ///
-    /// I/O errors of the sink. On such an error a new file stays marked
-    /// "not closed", and an update is undone, as [`abort`](Self::abort)
-    /// does. With `replace_on_finish`, the new file is removed, and the
+    /// I/O errors of the sink, and in an update of the source. On such an
+    /// error a new file stays marked "not closed", and an update is undone,
+    /// as [`abort`](Self::abort) does. With `replace_on_finish`, the new file is removed, and the
     /// error says that the one it was to replace is as it was; only if the
     /// directory cannot be synced after the rename is the new file in place,
     /// which the error says.

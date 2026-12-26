@@ -221,7 +221,8 @@ whole objects.
 
 ### Changing files
 
-- `remove.rs`, `compact.rs`, `merge.rs`: what is removed is gone and its space used again;
+- `remove.rs`, `compact.rs`, `merge.rs`: what is removed is gone and its space used again,
+  but for the baskets another tree is on; random sessions of updates keep all that is left;
   compacted and merged files hold what they did, of ROOT and uproot too; what does not go
   together is refused, and nothing written.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
@@ -332,6 +333,8 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `root_record_members.root` | ROOT, `root_record_members.C` (ACLiC) | an RNTuple of classes with `std::atomic`, `std::bitset` and `std::unique_ptr` members (of a number, a class, a `TObject`, a vector), with vectors, arrays, pairs, tuples and pointers of these and of `std::variant`, and the descriptions of two with `std::optional`s: rhizoid's descriptions of them are compared with ROOT's, element by element. `root_record_checksums.C` prints the checksums and elements the unit tests compare with, of maps and sets of these too |
 | `root_base_checksums.root` | ROOT, `root_base_checksums.C` (ACLiC) | classes with a user base two deep and a `TObject` base: rhizoid's descriptions are compared with ROOT's element by element, the bases' checksums included |
 | `root_cycles.root` | ROOT, `root_cycles.C` | two cycles of a tree, on the same baskets |
+| `root_shared_trees.root` | ROOT, `root_shared_trees.C` | trees on the same baskets: a `TNtuple` under two names, one whose branch names this file as that of its baskets, one also in a `TList` and in a tree's user info |
+| `root_shared_baskets*.root` | ROOT, `root_shared_baskets.C` | a tree under three keys, one in a directory, on the same baskets; a tree with its baskets in another file |
 | `root_custom_streamers.root`, `root_empty.root` | ROOT, `root_custom_streamers.C`, `root_empty.C` | classes whose hand-written streamers the file does not describe |
 | `root_in_memory.root` | ROOT, `root_in_memory.C` | a tree filled in memory, then saved: every basket in the tree object |
 | `root_switched_off.root` | ROOT, `root_switched_off.C` | a tree copied with branches switched off |

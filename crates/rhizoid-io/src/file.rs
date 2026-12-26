@@ -1,6 +1,7 @@
 //! Reading: [`File`], [`Directory`], [`KeyInfo`].
 
 use core::fmt;
+use core::ops::Range;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -380,6 +381,98 @@ pub(crate) fn fetch(
         ))),
     }
     .context(Context::Offset(at))
+}
+
+/// A source with parts of it in memory, in file order.
+struct Held {
+    source: Arc<dyn ReadAt>,
+    parts: Vec<(Range<FileOffset>, bytes::Bytes)>,
+}
+
+impl ReadAt for Held {
+    fn len(&self) -> std::io::Result<u64> {
+        self.source.len()
+    }
+
+    fn read_at(&self, range: Range<FileOffset>) -> std::io::Result<bytes::Bytes> {
+        let i = self.parts.partition_point(|(r, _)| r.start <= range.start);
+        let held = i.checked_sub(1).and_then(|i| self.parts.get(i));
+        if let Some((at, bytes)) = held
+            && let Ok(from) = usize::try_from(range.start.get() - at.start.get())
+            && let Ok(n) = usize::try_from(range.end.get().saturating_sub(range.start.get()))
+            && from.checked_add(n).is_some_and(|to| to <= bytes.len())
+        {
+            return Ok(bytes.slice(from..from + n));
+        }
+        self.source.read_at(range)
+    }
+
+    fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> std::io::Result<Vec<bytes::Bytes>> {
+        self.source.read_ranges(ranges)
+    }
+}
+
+/// What reading objects of a file may still take, all together: bytes read
+/// of the file, and bytes those decompress to. Records do not overlap, so
+/// each read once they are no more than the file has; in a crafted file, any
+/// number of keys can be on the same bytes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Allowance {
+    stored: u64,
+    decoded: u64,
+}
+
+impl Allowance {
+    /// What the objects of `file` take, each read once, with room for the
+    /// few records that `RNTuple`s share (page lists). They are decompressed
+    /// one at a time: how much in all bounds the time, not the memory.
+    pub(crate) fn of_file(file: &File) -> Self {
+        Self {
+            stored: file.len().saturating_mul(2),
+            decoded: file.read_budget(),
+        }
+    }
+
+    /// The same, of its directories alone: no writer compresses them, and a
+    /// key takes several times its bytes in memory.
+    pub(crate) fn of_directories(len: u64) -> Self {
+        let stored = len.saturating_mul(2);
+        Self {
+            stored,
+            decoded: stored,
+        }
+    }
+
+    /// No bound but those of each read.
+    pub(crate) fn unbounded() -> Self {
+        Self {
+            stored: u64::MAX,
+            decoded: u64::MAX,
+        }
+    }
+
+    /// Takes what a read of `stored` bytes that decompress to `decoded` does.
+    ///
+    /// # Errors
+    ///
+    /// `LimitExceeded` if that is more than what is left.
+    pub(crate) fn take(&mut self, stored: u64, decoded: u64) -> Result<()> {
+        let left = |have: u64, n: u64| {
+            have.checked_sub(n).ok_or_else(|| {
+                Error::limit_exceeded(
+                    "what the file's keys refer to is too much to read: more than twice the \
+                     bytes of the file, so they overlap, or more than an update decompresses",
+                )
+            })
+        };
+        (self.stored, self.decoded) = (left(self.stored, stored)?, left(self.decoded, decoded)?);
+        Ok(())
+    }
+
+    /// The most bytes one more object may decompress to.
+    pub(crate) fn decoded(&self) -> u64 {
+        self.decoded
+    }
 }
 
 /// The most directories a file remembers the keys of.
@@ -1108,6 +1201,116 @@ impl File {
             .context(Context::Key(path.to_owned()))
     }
 
+    /// The record and the keys of the directory under `key` (`path` is its
+    /// path, for errors), whose key list decompresses to `limit` bytes at
+    /// most.
+    pub(crate) fn directory_at(
+        &self,
+        key: &KeyHeader,
+        path: &str,
+        limit: u64,
+    ) -> Result<(DirectoryRecord, Vec<KeyHeader>)> {
+        let data = self.read_object(key, path)?;
+        let record = DirectoryRecord::decode(
+            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
+        )
+        .context(Context::Key(path.to_owned()))?;
+        // ROOT writes no key list for an empty directory.
+        if record.seek_keys.get() == 0 {
+            return Ok((record, Vec::new()));
+        }
+        let keys = read_keys(
+            &*self.source,
+            &record,
+            self.inner.len,
+            self.inner.header.end,
+            limit.min(self.max_object_bytes()),
+        )
+        .context(Context::Key(path.to_owned()))?;
+        Ok((record, keys))
+    }
+
+    /// The same file, with the records at `places` read at once, in as few
+    /// requests as the source makes of them, and served from memory. Those
+    /// past the end of the file are left to the read that asks for them.
+    pub(crate) fn holding(&self, places: &[(FileOffset, u32)]) -> Result<Self> {
+        let mut ranges: Vec<_> = places
+            .iter()
+            .filter_map(|&(at, n)| Some(at..at.checked_add(u64::from(n))?))
+            .filter(|r| r.end.get() <= self.inner.len && r.start < r.end)
+            .collect();
+        ranges.sort_unstable_by_key(|r| (r.start, r.end));
+        ranges.dedup();
+        let parts = self.source.read_ranges(&ranges)?;
+        Ok(self.with_source(Arc::new(Held {
+            source: Arc::clone(&self.source),
+            parts: ranges.into_iter().zip(parts).collect(),
+        })))
+    }
+
+    /// What the key `key` holds, `full` its path; see [`Directory::value`].
+    pub(crate) fn object_at(
+        &self,
+        key: &KeyHeader,
+        full: String,
+        decoders: bool,
+    ) -> Result<(Value, Option<Kept>)> {
+        let data = self.read_object(key, &full)?;
+        let set = self.streamer_set()?;
+        let registered = self.decoders();
+        let mut decoder = Decoder::new(&set, streamer::builtin(), self.on_mismatch())
+            .deep(self.deep())
+            .decoders(&registered)
+            .using_decoders(decoders)
+            .within(self.read_budget())
+            .pid_offset(key.pid_offset);
+        let mut r = RBuffer::new(&data, u32::from(key.key_len));
+        if !key.is_compressed()
+            && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
+        {
+            r = r.at(at);
+        }
+        let mut value = match decoder.key(&mut r, &key.class_name) {
+            Ok(value) => value,
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let error = e.with_context(Context::Key(full));
+                let mut diagnostics = decoder.into_diagnostics();
+                diagnostics.push(Diagnostic::new(
+                    DiagnosticKind::Irregular,
+                    format!(
+                        "kept an object of class {} undecoded: {error}",
+                        key.class_name
+                    ),
+                    Some(key.seek_key),
+                ));
+                let value = Value::Opaque {
+                    class: key.class_name.clone(),
+                    bytes: data,
+                };
+                return Ok((value, Some(Kept { error, diagnostics })));
+            }
+            Err(e) => return Err(e).context(Context::Key(full)),
+        };
+        self.add_diagnostics(decoder.into_diagnostics());
+        if let Value::Object(object) = &mut value {
+            object.set_source(set);
+        }
+        Ok((value, None))
+    }
+
+    /// The tree under `key`. Found by its key, not by a path, one is read
+    /// whatever its name is, and whichever of the cycles of a directory it
+    /// is in.
+    pub(crate) fn tree_at(&self, key: &KeyHeader) -> Result<Tree> {
+        match self.object_at(key, key.name.clone(), true)? {
+            (Value::Object(object), _) => Tree::from_dyn(self.clone(), key.name.clone(), &object),
+            _ => Err(Error::unsupported(format!(
+                "`{}` is a {} that is not decoded",
+                key.name, key.class_name
+            ))),
+        }
+    }
+
     /// Walks every record in the file and checks it: key headers, gap
     /// markers, and decompression of every record's data. A file that
     /// opening had to recover, as it was not closed or is truncated, is not
@@ -1377,7 +1580,7 @@ fn recover(
 
 /// Why the object of a key was kept as its bytes, and what to report when
 /// it is taken so.
-struct Kept {
+pub(crate) struct Kept {
     error: Error,
     diagnostics: Vec<Diagnostic>,
 }
@@ -1424,13 +1627,9 @@ impl Directory {
         };
         let key = parent.key(name, None).filter(KeyInfo::is_directory);
         let key = key.ok_or_else(|| Error::not_found(format!("no directory `{path}`")))?;
-        let key = key.0.clone();
-        let data = parent.file.read_object(&key, path)?;
-        let record = DirectoryRecord::decode(
-            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
-        )?;
-        let keys = self.subdir(path)?.keys.to_vec();
-        Ok((record, keys))
+        parent
+            .file
+            .directory_at(key.0, path, parent.file.max_object_bytes())
     }
 
     /// The keys of this directory, every cycle, in the order of the key list (a name's
@@ -1478,7 +1677,9 @@ impl Directory {
             let keys = if let Some(keys) = cached {
                 keys
             } else {
-                let keys = Arc::new(KeyList::new(dir.read_subdir_keys(&key, &full)?));
+                let limit = dir.file.max_object_bytes();
+                let (_, keys) = dir.file.directory_at(&key, &full, limit)?;
+                let keys = Arc::new(KeyList::new(keys));
                 let mut dirs = dir
                     .file
                     .inner
@@ -1537,27 +1738,6 @@ impl Directory {
         Walk {
             pending: vec![Ok((self.clone(), Vec::new()))],
         }
-    }
-
-    /// Reads the keys of the subdirectory under `key` (`full` is its path).
-    fn read_subdir_keys(&self, key: &KeyHeader, full: &str) -> Result<Vec<KeyHeader>> {
-        let data = self.file.read_object(key, full)?;
-        let record = DirectoryRecord::decode(
-            &mut RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key),
-        )
-        .context(Context::Key(full.to_owned()))?;
-        // ROOT writes no key list for an empty directory.
-        if record.seek_keys.get() == 0 {
-            return Ok(Vec::new());
-        }
-        read_keys(
-            &*self.file.source,
-            &record,
-            self.file.inner.len,
-            self.file.inner.header.end,
-            self.file.max_object_bytes(),
-        )
-        .context(Context::Key(full.to_owned()))
     }
 
     /// Reads an object by path relative to this directory, into its typed
@@ -1654,48 +1834,7 @@ impl Directory {
                 "`{full}` is a directory: `file.root().subdir(…)` opens it"
             )));
         }
-        let file = &self.file;
-        let data = file.read_object(key, &full)?;
-        let set = file.streamer_set()?;
-        let registered = file.decoders();
-        let mut decoder = Decoder::new(&set, streamer::builtin(), file.on_mismatch())
-            .deep(file.deep())
-            .decoders(&registered)
-            .using_decoders(decoders)
-            .within(file.read_budget())
-            .pid_offset(key.pid_offset);
-        let mut r = RBuffer::new(&data, u32::from(key.key_len));
-        if !key.is_compressed()
-            && let Some(at) = key.seek_key.checked_add(u64::from(key.key_len))
-        {
-            r = r.at(at);
-        }
-        let mut value = match decoder.key(&mut r, &key.class_name) {
-            Ok(value) => value,
-            Err(e) if e.kind() == ErrorKind::Unsupported => {
-                let error = e.with_context(Context::Key(full));
-                let mut diagnostics = decoder.into_diagnostics();
-                diagnostics.push(Diagnostic::new(
-                    DiagnosticKind::Irregular,
-                    format!(
-                        "kept an object of class {} undecoded: {error}",
-                        key.class_name
-                    ),
-                    Some(key.seek_key),
-                ));
-                let value = Value::Opaque {
-                    class: key.class_name.clone(),
-                    bytes: data,
-                };
-                return Ok((value, Some(Kept { error, diagnostics })));
-            }
-            Err(e) => return Err(e).context(Context::Key(full)),
-        };
-        file.add_diagnostics(decoder.into_diagnostics());
-        if let Value::Object(object) = &mut value {
-            object.set_source(set);
-        }
-        Ok((value, None))
+        self.file.object_at(key, full, decoders)
     }
 
     /// Opens an `RNTuple` by path relative to this directory; see
@@ -1935,6 +2074,40 @@ fn open_any(options: ReadOptions, location: &str) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_allowance_is_taken_once() {
+        let mut allowed = Allowance::of_directories(50);
+        assert!(allowed.take(60, 70).is_ok());
+        assert_eq!(allowed.decoded(), 30);
+        // Neither part of one that is refused is taken.
+        assert!(allowed.take(41, 0).is_err() && allowed.take(0, 31).is_err());
+        assert!(allowed.take(40, 30).is_ok() && allowed.take(0, 1).is_err());
+    }
+
+    /// What is held is not read again; what is not, or only in part, is.
+    #[test]
+    fn records_held_are_read_once() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root");
+        let bytes = std::fs::read(path).expect("read");
+        let source = crate::io::Counted::new(bytes.clone());
+        let stats = source.stats_handle();
+        let file = File::from_source(source, ReadOptions::new()).expect("open");
+        let at = |a: u64, n: u32| (FileOffset::new(a), n);
+        let before = stats().calls;
+        let past = at(bytes.len() as u64 - 1, 2);
+        let held = file.holding(&[at(200, 50), at(100, 20), at(100, 20), past]);
+        let held = held.expect("held");
+        assert_eq!(stats().calls, before + 1);
+        let read = |a: usize, b: usize| {
+            let range = FileOffset::new(a as u64)..FileOffset::new(b as u64);
+            let read = held.source().read_at(range).expect("read");
+            assert_eq!(read[..], bytes[a..b]);
+            stats().calls - before
+        };
+        assert_eq!([read(100, 120), read(105, 110), read(249, 250)], [1; 3]);
+        assert_eq!([read(119, 121), read(90, 101), read(0, 9)], [2, 3, 4]);
+    }
 
     /// `%XX` escapes are decoded; a `%` not followed by two hex digits, or
     /// escapes that are not UTF-8, are kept as they are.

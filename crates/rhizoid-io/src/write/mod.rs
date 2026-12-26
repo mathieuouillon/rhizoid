@@ -12,6 +12,7 @@ mod merge;
 mod replace;
 mod scope;
 mod update;
+mod used;
 
 use core::fmt;
 use std::borrow::Cow;
@@ -1003,7 +1004,7 @@ impl WritableFile {
         if let Some(i) = d
             .keys
             .iter()
-            .position(|k| k.seek_key == key.seek_key && k.name == key.name)
+            .position(|k| (k.seek_key, &k.name, k.cycle) == (key.seek_key, &key.name, key.cycle))
         {
             d.keys.remove(i);
             d.dirty = true;
@@ -1024,6 +1025,23 @@ impl WritableFile {
             u.continued.push((at, old.clone()));
         }
         self.drop_key(dir, old);
+    }
+
+    /// Whether directory `d` is under one of `keys` of directory `dir`, or
+    /// that one: by its key, not by its name, which another cycle has too.
+    fn is_under(&self, d: usize, dir: usize, keys: &[KeyHeader]) -> bool {
+        let mut at = &self.dirs[d];
+        while let Some(parent) = at.parent {
+            if parent == dir
+                && at.key.as_ref().is_some_and(|k| {
+                    (keys.iter()).any(|key| (key.seek_key, key.cycle) == (k.seek_key, k.cycle))
+                })
+            {
+                return true;
+            }
+            at = &self.dirs[parent];
+        }
+        false
     }
 
     /// Removes the keys of `name` in a directory (`"h"`: every cycle;
@@ -1066,30 +1084,23 @@ impl WritableFile {
             };
             return Err(Error::not_found(message));
         }
-        // What the removed keys refer to, less what the cycles that stay
-        // share with them (ROOT keeps a tree's last cycle as a backup, on
-        // the same baskets).
-        let mut freed = Vec::new();
-        for key in &doomed {
-            freed.extend(update::records_of(self, dir, key)?);
-        }
-        for key in &kept {
-            let shared = update::records_of(self, dir, key)?;
-            freed.retain(|r| !shared.contains(r));
-        }
+        // What the removed keys refer to. What a key that stays shares with
+        // them is taken out when the update is committed.
+        let refers = used::refers(self, dir, &doomed)?;
         for key in &doomed {
             self.drop_key(dir, key);
         }
         // What was loaded of a directory goes with it.
         if doomed.iter().any(KeyHeader::is_directory) {
             for d in 0..self.dirs.len() {
-                if self.dirs[d].parent.is_some() && under(self, d) {
+                if self.is_under(d, dir, &doomed) {
                     self.dirs[d].gone = true;
                 }
             }
         }
         if let Some(u) = self.update.as_mut() {
-            u.freed.extend(freed);
+            u.freed.extend(refers.keys);
+            u.unshared.extend(refers.data);
         }
         Ok(())
     }
@@ -1720,6 +1731,24 @@ impl WritableFile {
         let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
         self.dirs[dir].list(key);
         self.dirs[dir].dirty = true;
+        Ok(())
+    }
+
+    /// Writes an object of the caller's: [`put_dyn`](Self::put_dyn), but a
+    /// tree read from the file being updated, or a list with one, comes
+    /// without its baskets, and the update notes which it goes on using.
+    pub(crate) fn put_object(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.put_dyn(dir, name, object)?;
+        let at = self.find_key(dir, name).map(|k| k.seek_key);
+        if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
+            let baskets = match object.class() {
+                "ROOT::RNTuple" => None,
+                _ => used::baskets_in(object).ok(),
+            };
+            if baskets.as_ref().is_none_or(|b| !b.is_empty()) {
+                u.put_as_objects.push((at, baskets));
+            }
+        }
         Ok(())
     }
 

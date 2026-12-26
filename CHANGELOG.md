@@ -175,6 +175,29 @@ All notable changes, per release.
   still takes a new connection, on which a manager may choose another
   replica, but the other reads finish on the old one, which closes with the
   last of them. Requests answered beside one that failed are not sent again.
+- An update frees no byte that something left in the file uses. Later
+  updates wrote over these, and data was lost without an error, after
+  `remove` of:
+  - a tree whose baskets another is on too: under another key
+    (`t.Write(); t.Write("backup")` in ROOT, in one directory or two, or a
+    tree read with `get_dyn` and `put` under another name), in a list
+    written with one key, in another tree's user info, or with
+    `TBranch::SetFile` given the file it is in. Only cycles of one name
+    were compared.
+  - a tree with a branch whose baskets are in another file: the bytes of
+    this file at the places they have in that one.
+  - a directory whose record a key that stays is on too. Of two cycles of a
+    directory, what was in the newest was freed with either.
+
+  To know what is used, finishing an update reads every directory of the
+  file and, if a tree or an `RNTuple` was removed, every object left in it
+  (not the baskets, nor the pages). If an object cannot be read, no basket
+  and no page is freed; if a directory cannot, nothing is. The time it takes
+  no longer grows with the square of the number of baskets. Records are read
+  together, up to 8 MiB at a time: on a server, finishing takes two requests
+  or so for each level of directories, not two for each directory. A source
+  that fails meanwhile is an error, and the update is undone. How much a
+  crafted file can make an update read and decompress is bounded.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:

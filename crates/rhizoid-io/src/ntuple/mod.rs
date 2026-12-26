@@ -42,7 +42,7 @@ use crate::columnar::{Column, FieldType, Interpretation, Record, Strings, extend
 use crate::compress;
 use crate::core::error::{Context, Error, Result};
 use crate::core::names::instead;
-use crate::file::File;
+use crate::file::{Allowance, File};
 use crate::read::{
     EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, inside, sealed, touching,
 };
@@ -870,7 +870,9 @@ impl Metadata {
     /// Where the data of every blob of the `RNTuple` starts: its header and
     /// footer, its page lists and its pages, and the keys after the first
     /// of a blob in several.
-    pub(crate) fn blob_offsets(&self, file: &File) -> Result<Vec<u64>> {
+    ///
+    /// Those it reads for this are taken from `allowed`.
+    pub(crate) fn blob_offsets(&self, file: &File, allowed: &mut Allowance) -> Result<Vec<u64>> {
         let a = &self.anchor;
         let mut blobs = vec![
             (a.seek_header, a.nbytes_header),
@@ -890,10 +892,18 @@ impl Metadata {
                 }));
             }
         }
+        // ROOT writes pages of the same bytes once.
+        blobs.sort_unstable();
+        blobs.dedup();
         let mut out = Vec::with_capacity(blobs.len());
         for (offset, nbytes) in blobs {
             out.push(offset);
-            out.extend(chunk_offsets(file, offset, nbytes, a.max_key_size)?);
+            out.extend(chunk_offsets(
+                file,
+                (offset, nbytes),
+                a.max_key_size,
+                allowed,
+            )?);
         }
         // Its attribute sets: their anchors, and their own blobs. Of a list
         // that cannot be read, what is whose is not known.
@@ -903,9 +913,15 @@ impl Metadata {
         for set in &self.footer.attribute_sets {
             let (offset, nbytes) = (set.locator.offset, set.locator.nbytes);
             out.push(offset);
-            out.extend(chunk_offsets(file, offset, nbytes, a.max_key_size)?);
-            let raw = read_blob(file, offset, nbytes, a.max_key_size)?;
+            out.extend(chunk_offsets(
+                file,
+                (offset, nbytes),
+                a.max_key_size,
+                allowed,
+            )?);
             let len = u64::from(set.anchor_len);
+            allowed.take(nbytes, len)?;
+            let raw = read_blob(file, offset, nbytes, a.max_key_size)?;
             if len > file.max_object_bytes() {
                 return Err(Error::limit_exceeded(format!(
                     "an attribute anchor of {len} bytes"
@@ -916,12 +932,12 @@ impl Metadata {
             } else {
                 compress::decompress(&raw, to_usize(len)?)?
             };
-            let inner = metadata(file, &anchor)?;
+            let inner = metadata_within(file, &anchor, allowed)?;
             // An attribute set has none of its own.
             if !inner.footer.attribute_sets.is_empty() {
                 return Err(Error::malformed("an attribute set with attribute sets"));
             }
-            out.extend(inner.blob_offsets(file)?);
+            out.extend(inner.blob_offsets(file, allowed)?);
         }
         Ok(out)
     }
@@ -966,11 +982,17 @@ pub(crate) fn read_blob(file: &File, offset: u64, nbytes: u64, max_key: u64) -> 
 
 /// Where the keys of a blob of `nbytes` at `offset` after its first are,
 /// if it is in several.
-fn chunk_offsets(file: &File, offset: u64, nbytes: u64, max_key: u64) -> Result<Vec<u64>> {
+fn chunk_offsets(
+    file: &File,
+    (offset, nbytes): (u64, u64),
+    max_key: u64,
+    allowed: &mut Allowance,
+) -> Result<Vec<u64>> {
     let Some(n) = format::chunks(nbytes, max_key)? else {
         return Ok(Vec::new());
     };
     let tail = (n - 1) * 8;
+    allowed.take(tail, tail)?;
     let start = FileOffset::new(offset)
         .checked_add(max_key - tail)
         .ok_or_else(|| Error::malformed("an RNTuple blob position"))?;
@@ -988,8 +1010,18 @@ fn chunk_offsets(file: &File, offset: u64, nbytes: u64, max_key: u64) -> Result<
 
 /// Reads the metadata of the `RNTuple` whose anchor object is `anchor_bytes`.
 pub(crate) fn metadata(file: &File, anchor_bytes: &[u8]) -> Result<Metadata> {
+    metadata_within(file, anchor_bytes, &mut Allowance::unbounded())
+}
+
+/// [`metadata`], taking what it reads from `allowed`.
+pub(crate) fn metadata_within(
+    file: &File,
+    anchor_bytes: &[u8],
+    allowed: &mut Allowance,
+) -> Result<Metadata> {
     let anchor = format::Anchor::decode(anchor_bytes)?;
-    let read = |seek: u64, nbytes: u64, len: u64| -> Result<Vec<u8>> {
+    let mut read = |seek: u64, nbytes: u64, len: u64| -> Result<Vec<u8>> {
+        allowed.take(nbytes, len)?;
         if len > file.max_object_bytes() || nbytes > file.max_object_bytes() {
             return Err(Error::limit_exceeded(format!(
                 "RNTuple metadata of {len} bytes"
@@ -3253,7 +3285,9 @@ mod tests {
         ] {
             let mut meta = metadata(&file, &anchor).expect("metadata");
             meta.footer.attribute_sets[0].anchor_len = len(n);
-            let e = meta.blob_offsets(&file).expect_err("made up");
+            let e = meta
+                .blob_offsets(&file, &mut Allowance::unbounded())
+                .expect_err("made up");
             assert_eq!(e.to_string(), said, "{n}");
             let mut nt = file.rntuple("nt").expect("nt");
             let inner = Arc::get_mut(&mut nt.inner).expect("one");
@@ -3286,7 +3320,7 @@ mod tests {
         let anchor = file.root().read_raw("nt").expect("anchor");
         let mut offsets = metadata(&file, &anchor)
             .expect("metadata")
-            .blob_offsets(&file)
+            .blob_offsets(&file, &mut Allowance::unbounded())
             .expect("offsets");
         offsets.sort_unstable();
         let h = file.header();

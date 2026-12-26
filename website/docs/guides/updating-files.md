@@ -295,6 +295,7 @@ differs from a local file:
 | `abort` | gives the file its size back | truncates it on the server; if the connection is lost, it cannot, and says so: the file reads as it was, with bytes past its end |
 | Dropped without `finish` or `abort` (call `abort` instead) | not undone: it reads as it was, with bytes past its end (or the copy left, for `copy_on_write`) | not undone, nothing sent: the connection ends, the server closes the file, and it reads as it was, with bytes past its end |
 | A 60-byte write happens whole | disks do | the server's storage must: a plain XRootD server on a disk does; storage that spreads a file over servers may not |
+| What `finish` reads to know what is still used ([Removing](#removing)) | a read for each batch | a round trip for each: two or so for each level of directories, however many there are, and after a removal, one for each 8 MiB of the objects left |
 | `copy_on_write` | yes | no (`Unsupported`): the server has no copy to make |
 
 A write that fails is not sent again on another connection. The error of a
@@ -343,10 +344,27 @@ assert!(file.contains("runs") && !file.contains("runs/r1"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Like the rest of an update, nothing is removed until it is committed. A cycle of a
-tree that shares its baskets with one that stays (ROOT keeps the last as a backup)
-frees only what is its own, also if the one that stays was extended, or given branches,
-by the same update. A directory this update has written to cannot be removed by it. One
+Like the rest of an update, nothing is removed until it is committed. A tree that shares
+its baskets with one that stays frees only what is its own: a cycle ROOT kept as a
+backup, or a copy under another name or in another directory
+(`t.Write(); t.Write("backup")`), also if the one that stays was extended, or given
+branches, by the same update. So does a tree that is also in a list, or in another
+tree's user info.
+
+To know what is shared, finishing an update that removed a tree or an `RNTuple` reads
+and decompresses every object left in the file, but not the baskets, nor the pages: in a
+file of many gigabytes of histograms, this takes a while. Any other update reads the
+directories only. When it cannot tell, the bytes
+stay in the file, unused ([`compact`](#compacting) gets them back):
+
+- no basket and no page is freed if an object cannot be read, or may hold a tree and is
+  of a class that is not decoded;
+- nothing is freed if a directory cannot be read;
+- a branch that keeps its baskets in another file gives only their places there, and that
+  file may be this one: while the tree stays, what is at these places here is not freed.
+  When it is removed, its baskets are left alone, in whichever file they are.
+
+A directory this update has written to cannot be removed by it. One
 that it removed is made again by a path into it; a `DirWriter` of it from before is
 refused.
 

@@ -348,9 +348,15 @@ fn files_of_other_writers_compact(part: usize) {
         // A few bytes of bookkeeping may differ; the data does not grow, but
         // for the baskets a branch kept in another file, which come in.
         let mut old_len = std::fs::metadata(&from).expect("metadata").len();
-        if name == "root_unread_elsewhere.root" {
-            let other = data("root_unread_elsewhere_baskets.root");
-            old_len += std::fs::metadata(other).expect("metadata").len();
+        let other = match name.as_str() {
+            "root_unread_elsewhere.root" => Some("root_unread_elsewhere_baskets.root"),
+            "root_shared_baskets.root" => Some("root_shared_baskets_x.root"),
+            // One of its trees says that its baskets are in another, itself.
+            "root_shared_trees.root" => Some("root_shared_trees.root"),
+            _ => None,
+        };
+        if let Some(other) = other {
+            old_len += std::fs::metadata(data(other)).expect("metadata").len();
         }
         assert!(len < old_len + 2048, "{name}: {len} bytes from {old_len}");
         // Every class description is kept.

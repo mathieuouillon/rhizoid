@@ -268,8 +268,13 @@ impl Mover {
             _ => {
                 let key = moved;
                 let (_, moved) = self.record(out, at, key.seek_key.get(), Some(cycle))?;
-                moved
-                    .ok_or_else(|| Error::malformed("two keys of a directory name the same record"))
+                let moved = moved.ok_or_else(|| {
+                    Error::malformed("two keys of a directory name the same record")
+                })?;
+                if let Some(u) = out.update.as_mut() {
+                    u.copied.push((moved.seek_key, self.file.clone(), key));
+                }
+                Ok(moved)
             }
         }
     }
