@@ -64,10 +64,10 @@ let file = File::open_url("https://example.org/events.root", options)?;
   `501`, `416` or `400` (raw.githubusercontent.com answers `501`).
 - At most 8 MiB are asked for at a time, whether in one request or in several single
   ranges. A longer read is made of several requests, one after another, and one that
-  fails is made again alone. The timeout, 30 s by default, is for a request's whole
-  answer: a link must carry 280 kB/s for each read made at a time, so 2.2 MB/s for
-  `par_batches` on 8 threads. On a slower one, give more time
-  (`HttpPoolOptions::timeout`).
+  fails is made again alone.
+- The timeout (`HttpPoolOptions::timeout`), 30 s by default, is for silence: a request
+  fails when nothing of its answer comes for that long. A slow link that keeps
+  delivering is waited for, however long the whole answer takes.
 - Every answer is checked against the request: status, `Content-Range`, total
   length, body length. A short or mislabelled body is never decoded.
 - Server errors, rate limits and broken connections are retried with exponential

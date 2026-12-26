@@ -73,10 +73,9 @@ All notable changes, per release.
   is decoded. An `RNTuple`'s cluster read in part takes one more request
   for each level of collections. Files on a local disk are read as before.
 - The HTTP sources ask for at most 8 MiB at a time, in one request or in
-  several single ranges, so that a long read is not cut by the timeout of
-  one request (30 s by default) on a link of 280 kB/s or more. `Coalesce`
-  merges up to that size, and object stores make a request for each 8 MiB
-  of a range.
+  several single ranges, so that a long read that fails is made again in
+  part. `Coalesce` merges up to that size, and object stores make a request
+  for each 8 MiB of a range.
 - `ReadStats::requests` counts such a batch as the one request it is, sync
   and async: it counted one for each branch.
 - `read_columns` of a chain opens each file once, not once for each column.
@@ -112,6 +111,10 @@ All notable changes, per release.
   there is none, with the one seen at open, and the HTTP ones the length of
   the file in an answer of several ranges as in one of a single range. An
   `ETag` that differs with the same date is that of a mirror, and is read.
+- **A slow link no longer fails an HTTP read that goes on.** The timeout
+  (`HttpPoolOptions::timeout`, and that of `AsyncHttpSource::client_builder`),
+  30 s by default, was for a whole answer, and is for silence now. An
+  answer longer than what was asked for is no longer kept whole in memory.
 - Three faults of remote reads. An answer of several ranges over HTTP whose
   `Content-Range` holds a number too large is an error, where it panicked.
   `HttpSource` and `AsyncHttpSource` open a file whose server refuses `HEAD`

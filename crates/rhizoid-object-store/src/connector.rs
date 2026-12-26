@@ -229,6 +229,10 @@ fn duration(options: &ClientOptions, key: Key) -> object_store::Result<Option<Du
     )
 }
 
+/// A year of silence. Not `Duration::MAX`, which added to the present
+/// overflows, a panic in tokio.
+const NO_TIMEOUT: Duration = Duration::from_hours(365 * 24);
+
 /// The reqwest client for `options`, made as `object_store`'s
 /// `ClientOptions::client` makes its own, from rhizoid-io's builder.
 fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
@@ -277,14 +281,14 @@ fn client(options: &ClientOptions) -> object_store::Result<reqwest::Client> {
         builder = builder.proxy(proxy);
     }
 
-    // rhizoid-io's builder has a 30 s timeout: removed when the options
-    // have none (`with_timeout_disabled`), as far as tokio's timers go.
-    builder = builder.timeout(duration(options, Key::Timeout)?.unwrap_or(Duration::MAX));
+    // The timeouts of the options only. rhizoid-io's builder has one of 30 s
+    // of silence, which cannot be unset: made as good as none.
+    if let Some(t) = duration(options, Key::Timeout)? {
+        builder = builder.timeout(t);
+    }
+    builder = builder.read_timeout(duration(options, Key::ReadTimeout)?.unwrap_or(NO_TIMEOUT));
     if let Some(t) = duration(options, Key::ConnectTimeout)? {
         builder = builder.connect_timeout(t);
-    }
-    if let Some(t) = duration(options, Key::ReadTimeout)? {
-        builder = builder.read_timeout(t);
     }
     if let Some(t) = duration(options, Key::PoolIdleTimeout)? {
         builder = builder.pool_idle_timeout(t);
@@ -666,6 +670,10 @@ mod tests {
             .with_timeout_disabled();
         assert_eq!(options.get_config_value(&Key::Timeout), None);
         let client = client(&options).expect("client");
+        // reqwest shows the timeouts that are set.
+        let shown = format!("{client:?}");
+        assert!(shown.contains(" read_timeout: 31536000s"), "{shown}");
+        assert!(!shown.contains("TotalTimeout"), "{shown}");
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .expect("a free port")

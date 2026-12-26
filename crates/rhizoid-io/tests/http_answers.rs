@@ -82,28 +82,33 @@ fn serve(asked: &Asked, data: &[u8], headers: &[(&str, &str)]) -> Vec<u8> {
 
 /// A server that has `respond` answer the request of each connection; its
 /// URL.
-fn server(respond: impl Fn(&Asked, &mut TcpStream) -> io::Result<()> + Send + 'static) -> String {
+fn server(
+    respond: impl Fn(&Asked, &mut TcpStream) -> io::Result<()> + Send + Sync + 'static,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}/f", listener.local_addr().expect("addr"));
+    let respond = std::sync::Arc::new(respond);
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let Ok(clone) = stream.try_clone() else {
-                continue;
-            };
-            let mut lines = BufReader::new(clone).lines().map_while(Result::ok);
-            let first = lines.next().unwrap_or_default();
-            let asked = Asked {
-                method: first.split(' ').next().unwrap_or_default().to_owned(),
-                headers: lines
-                    .take_while(|l| !l.is_empty())
-                    .filter_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        Some((k.to_ascii_lowercase(), v.trim().to_owned()))
-                    })
-                    .collect(),
-            };
-            // The client may hang up on an answer it does not want.
-            let _ = respond(&asked, &mut stream);
+            let respond = std::sync::Arc::clone(&respond);
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(stream.try_clone()?)
+                    .lines()
+                    .map_while(Result::ok);
+                let first = lines.next().unwrap_or_default();
+                let asked = Asked {
+                    method: first.split(' ').next().unwrap_or_default().to_owned(),
+                    headers: lines
+                        .take_while(|l| !l.is_empty())
+                        .filter_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            Some((k.to_ascii_lowercase(), v.trim().to_owned()))
+                        })
+                        .collect(),
+                };
+                // The client may hang up on an answer it does not want.
+                respond(&asked, &mut stream)
+            });
         }
     });
     url
@@ -138,8 +143,13 @@ fn options() -> HttpOptions {
         .retries(1)
 }
 
+/// The silence a source bears: long beside `GAP`, so that a machine that is
+/// slow does not make one.
+const TIMEOUT: Duration = Duration::from_secs(2);
+const GAP: Duration = Duration::from_millis(300);
+
 fn sync(url: &str) -> Opened {
-    let pool = HttpPool::new(HttpPoolOptions::new())?;
+    let pool = HttpPool::new(HttpPoolOptions::new().timeout(TIMEOUT))?;
     Ok(Box::new(HttpSource::new(url, pool, options())?))
 }
 
@@ -149,6 +159,7 @@ fn asynchronous(url: &str) -> Opened {
         .enable_all()
         .build()?;
     let client = rhizoid_io::io::AsyncHttpSource::client_builder()?
+        .read_timeout(TIMEOUT)
         .build()
         .map_err(io::Error::other)?;
     let source = rt.block_on(rhizoid_io::io::AsyncHttpSource::new(url, client, options()))?;
@@ -339,4 +350,129 @@ fn mirrors_in_turn_are_read_from_the_first() {
             // The next request is for the other mirror again.
         }
     }
+}
+
+/// An answer that comes slowly, over more time than the timeout, is read:
+/// the timeout is for silence, not for the whole answer.
+#[test]
+fn a_slow_answer_is_read() {
+    let url = server(|asked, out| {
+        let whole = serve(asked, &pattern(), &[]);
+        if asked.method == "HEAD" {
+            return out.write_all(&whole);
+        }
+        for part in whole.chunks(whole.len().div_ceil(10)) {
+            std::thread::sleep(GAP);
+            out.write_all(part)?;
+        }
+        Ok(())
+    });
+    // Each in its own time, all together.
+    let read = |name: &str, open: fn(&str) -> Opened, ranges: &[Range<FileOffset>], len| {
+        let source = open(&url).expect("open");
+        let start = std::time::Instant::now();
+        let got = source.read_ranges(ranges);
+        let got = got.map_err(|e| format!("{name}: {e}")).expect("read");
+        assert_eq!(got.concat().len(), len, "{name}");
+        assert!(start.elapsed() > TIMEOUT, "{name}: the answer is not slow");
+    };
+    let read = &read;
+    std::thread::scope(|s| {
+        for &(name, open) in SOURCES {
+            s.spawn(move || read(name, open, &[at(0, 1000)], 1000));
+            s.spawn(move || read(name, open, &[at(0, 500), at(600, 1000)], 900));
+        }
+    });
+}
+
+/// An answer that stops in the middle is an error after the timeout, asked
+/// for again as the options say.
+#[test]
+fn an_answer_that_stops_is_an_error() {
+    let url = server(|asked, out| {
+        let whole = serve(asked, &pattern(), &[]);
+        if asked.method == "HEAD" {
+            return out.write_all(&whole);
+        }
+        out.write_all(&whole[..whole.len() - 100])?;
+        // Kept open by its clone until the client hangs up.
+        let mut silent = out.try_clone()?;
+        std::thread::spawn(move || io::copy(&mut silent, &mut io::sink()));
+        Ok(())
+    });
+    // Each in its own time, all together.
+    let read = |name: &str, open: fn(&str) -> Opened| {
+        let source = open(&url).expect("open");
+        let start = std::time::Instant::now();
+        let e = source.read_ranges(&[at(0, 1000)]).expect_err("silence");
+        assert!(e.to_string().contains("(after 1 retries)"), "{name}: {e}");
+        let took = start.elapsed();
+        assert!(took >= TIMEOUT * 2, "{name}: {took:?}");
+        assert!(took < TIMEOUT * 10, "{name}: {took:?}");
+    };
+    let read = &read;
+    std::thread::scope(|s| {
+        for &(name, open) in SOURCES {
+            s.spawn(move || read(name, open));
+        }
+    });
+}
+
+/// Of an answer longer than was asked for, one byte more is enough to tell.
+#[test]
+fn a_longer_answer_is_an_error() {
+    let url = server(|asked, out| {
+        let mut whole = serve(asked, &pattern(), &[]);
+        if asked.method != "HEAD" {
+            // Its length is not said, and three bytes follow.
+            let said = b"Content-Length";
+            let at = whole.windows(said.len()).position(|w| w == said);
+            whole[at.expect("a length")] = b'X';
+            whole.extend_from_slice(b"abc");
+        }
+        out.write_all(&whole)
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        let e = source.read_ranges(&[at(5, 15)]).expect_err("longer");
+        let said = "more than 10 bytes received for 5..15 (after 1 retries)";
+        assert!(e.to_string().starts_with(said), "{name}: {e}");
+    }
+}
+
+/// An answer of more bytes than were asked for is not kept whole: one range
+/// is an error, several are asked for one by one.
+#[test]
+fn an_answer_without_an_end_is_not_kept() {
+    let url = server(|asked, out| {
+        if asked.method == "HEAD" || (asked.ranges().len() == 1 && asked.ranges()[0].0 != 0) {
+            return out.write_all(&serve(asked, &pattern(), &[]));
+        }
+        out.write_all(b"HTTP/1.1 206 Partial Content\r\nConnection: close\r\n")?;
+        out.write_all(b"Content-Range: bytes 0-9/1000\r\n\r\n")?;
+        // Until the client hangs up.
+        loop {
+            out.write_all(&[0; 4096])?;
+        }
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        let e = source.read_ranges(&[at(0, 10)]).expect_err("endless");
+        let said = "more than 10 bytes received for 0..10 (after 1 retries)";
+        assert!(e.to_string().starts_with(said), "{name}: {e}");
+        let got = source.read_ranges(&[at(1, 10), at(20, 30)]).expect("read");
+        assert_eq!(got[1][..], pattern()[20..30], "{name}");
+    }
+}
+
+/// The async client's own timeout is one of silence.
+#[cfg(feature = "async")]
+#[test]
+fn the_async_timeout_is_of_silence() {
+    let client = rhizoid_io::io::AsyncHttpSource::client_builder()
+        .and_then(|b| b.build().map_err(io::Error::other))
+        .expect("client");
+    let shown = format!("{client:?}");
+    assert!(shown.contains(" read_timeout: 30s"), "{shown}");
+    assert!(!shown.contains("TotalTimeout"), "{shown}");
 }

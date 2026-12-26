@@ -11,15 +11,14 @@ use reqwest::header::{
     CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MATCH, IF_UNMODIFIED_SINCE,
     LAST_MODIFIED, RETRY_AFTER,
 };
-use rhizoid_source::requests::Version;
+use rhizoid_source::requests::{MAX_REQUEST, Version};
 
 /// How an HTTP source retries and splits its requests.
 ///
 /// A read of more than 8 MiB is made of several requests, one after another,
-/// whatever the options: a request has a timeout, for its whole answer
-/// (`HttpPoolOptions::timeout`, 30 s). So a
-/// link must carry 280 kB/s for each read made at a time: 2.2 MB/s for
-/// `par_batches` on 8 threads. On a slower one, give more time.
+/// whatever the options, so that what is retried is little. A request fails
+/// when nothing comes for a time (`HttpPoolOptions::timeout`, 30 s), however
+/// long the whole answer takes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HttpOptions {
     pub(super) retries: u32,
@@ -287,6 +286,35 @@ pub(super) fn validator(headers: &HeaderMap) -> Option<(HeaderName, String)> {
         (_, Some(date)) => Some((IF_UNMODIFIED_SINCE, date)),
         _ => None,
     }
+}
+
+/// The most bytes to take of the answer to a request for `ranges`: theirs,
+/// the headers of their parts, and room for what a server sends between
+/// them when it answers with one part that spans them all.
+pub(super) fn most_of_several(ranges: &[Range<u64>]) -> u64 {
+    const HEADERS: u64 = 1024;
+    ranges.iter().fold(MAX_REQUEST, |sum, r| {
+        sum.saturating_add(r.end.saturating_sub(r.start))
+            .saturating_add(HEADERS)
+    })
+}
+
+/// The body of the answer for the range `r`, checked for its length;
+/// `None` is one that was longer.
+pub(super) fn whole(body: Option<Bytes>, r: &Range<u64>) -> Result<Bytes, Failure> {
+    let wanted = r.end - r.start;
+    let got = match body {
+        Some(body) if u64::try_from(body.len()).ok() == Some(wanted) => return Ok(body),
+        Some(body) => body.len().to_string(),
+        None => format!("more than {wanted}"),
+    };
+    Err(Failure::Retry(
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("{got} bytes received for {r:?}"),
+        ),
+        None,
+    ))
 }
 
 /// The version of the file that an answer says it is of.

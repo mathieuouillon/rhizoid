@@ -8,8 +8,8 @@ use std::ops::Range;
 use bytes::Bytes;
 
 /// The most bytes one request asks for, and that a source over HTTP asks for
-/// at a time: a request has a timeout, its answer included, and requests made
-/// together share the link.
+/// at a time: what is retried when one fails, and what an object store's
+/// timeout, which is for a whole answer, must be enough for.
 pub const MAX_REQUEST: u64 = 8 << 20;
 
 /// Ranges of a file, cut in pieces of at most [`MAX_REQUEST`] bytes.

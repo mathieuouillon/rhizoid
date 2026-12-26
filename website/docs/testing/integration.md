@@ -257,8 +257,9 @@ directory handle of one file refused by another.
   the end of the file, empty ranges not requested, one range never sent as a multi-range
   request, one part answering several ranges, a connection hung up on retried.
 - `http_answers.rs`: servers that are wrong, odd or slow, sync and async: a
-  `Content-Range` with a number too large, `HEAD` refused in five ways, an answer of another version or
-  size, mirrors with an `ETag` each.
+  `Content-Range` with a number too large, `HEAD` refused in five ways, an answer of
+  another version or size, mirrors with an `ETag` each, an answer slower than the timeout,
+  one that stops, one longer than asked or without an end.
 - `asynchronous.rs`: everything the sync API reads, the async API reads the same; a column
   is one request; futures are `Send`; damage fails the same way.
 - `async_handles.rs`: what async handles say of themselves: the title and description,
