@@ -118,9 +118,9 @@ All notable changes, per release.
 
 - An update of a file with free space that has no marker (some of ATLAS's
   files, and those of uproot) dropped that space, and all the free space
-  after it, from the file's list: `File::check` then refused the file, and
-  the space was never used again. The list is now believed where there is
-  neither a record nor a marker, up to the first record found there.
+  after it, from the file's list, and `File::check` could then refuse the
+  file. It stays in the list now, for ROOT to use; rhizoid still writes
+  nothing there, as it cannot check that it is free.
 - Writing a file with the default options works on `wasm32-unknown-unknown`
   (the browser, Node), where it panicked with "time not implemented on this
   platform". With the `async` feature, the date and the random UUIDs come

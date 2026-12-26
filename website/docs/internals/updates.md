@@ -99,13 +99,12 @@ Lost, it leaks that list's bytes.
 New records go past the old end, or into space the old file lists as free: an object, a
 key list or the class descriptions takes the first free segment that holds it, and what
 is left of the segment is marked as a gap again. Only segments that the records bear
-out are used: the free list names them and a walk of the file finds a gap there. Some
-space has no marker (uproot's, and some in ATLAS's files): the list is believed of it
-where the walk finds neither a record nor a marker, up to the first bytes that are a key
-that says it is where it is, as every record's does. The walk reads that space to look
-for one, so a damaged list that names a record in use frees no byte of it. The old
+out are used: the free list names them and a walk of the file finds a gap there. The old
 file refers to none of that space, so the first rule holds, and a file updated many
-times stays near the size of what it holds. Baskets, `RNTuple` pages and the free list
+times stays near the size of what it holds. The walk stops at free space without a marker,
+which uproot leaves, and some of ATLAS's files have. Whether the space listed past there is
+free cannot be told from its bytes, which may be those of an old record: it stays in the
+list, and the update neither writes to it nor marks it. Baskets, `RNTuple` pages and the free list
 itself always go to the end.
 
 ## An update that fails

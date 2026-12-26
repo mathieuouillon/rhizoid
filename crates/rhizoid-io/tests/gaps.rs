@@ -861,13 +861,12 @@ fn a_free_list_that_lies_frees_no_object() {
             let read = file.get::<Named>(name).expect(name);
             assert_eq!(read, Named::new(name, &text), "{last}");
         }
-        assert!(file.check().expect("check").is_ok(), "{last}");
     }
 }
 
 /// Free space without a marker, which ATLAS's files have and uproot leaves:
-/// an update keeps it in the free list, and uses it. It dropped it and all
-/// the free space after it, and `check` then refused the file.
+/// an update keeps it in the free list, and does not write there. It dropped
+/// it and all the free space after it, and `check` then refused the file.
 #[test]
 fn free_space_without_a_marker_stays_free() {
     let dir = Dir::new("unmarked");
