@@ -61,14 +61,15 @@ impl Interpretation {
 }
 
 impl fmt::Display for Interpretation {
-    /// As a Rust type: `f32`, `[f32; 3]`, `Jagged<f32>`, `String`.
+    /// As a Rust type: `f32`, `[f32; 3]`, `Vec<f32>`, `String`; and
+    /// `Vec<f32> (×3)` for lists of `[f32; 3]`, which read flat.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Primitive(s) => f.write_str(scalar_name(*s)),
             Self::FixedArray { scalar, len } => write!(f, "[{}; {len}]", scalar_name(*scalar)),
-            Self::Jagged { scalar, inner: 1 } => write!(f, "Jagged<{}>", scalar_name(*scalar)),
+            Self::Jagged { scalar, inner: 1 } => write!(f, "Vec<{}>", scalar_name(*scalar)),
             Self::Jagged { scalar, inner } => {
-                write!(f, "Jagged<{}> (×{inner})", scalar_name(*scalar))
+                write!(f, "Vec<{}> (×{inner})", scalar_name(*scalar))
             }
             Self::Strings => f.write_str("String"),
             Self::Objects { class } => write!(f, "Value ({class})"),

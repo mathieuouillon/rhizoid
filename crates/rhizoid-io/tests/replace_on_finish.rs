@@ -121,6 +121,15 @@ struct X {
     x: i32,
 }
 
+/// What an error says of a new file that is whole and not in place.
+fn kept(new: &Path) -> String {
+    format!(
+        "the new file is whole, and is kept as `{}`: move it, as the next one written for this \
+         path takes its place",
+        new.display()
+    )
+}
+
 /// A `finish` that fails before the rename removes the new file, and says
 /// that the old one is as it was.
 #[cfg(feature = "derive")]
@@ -151,23 +160,31 @@ fn a_finish_that_fails_leaves_the_file_as_it_was() {
     assert_eq!(std::fs::read(&path).expect("read"), good);
 }
 
-/// A rename that fails names both files, and leaves no new file.
+/// A rename that fails names both files, and leaves the new one, whole.
 #[test]
 fn a_rename_that_fails_says_so() {
     let dir = Dir::new("rename");
     let (path, new) = dir.paths("f.root");
     let f = FileWriter::create(&path, options()).expect("create");
+    f.put("hours", &Named::new("hours", "t")).expect("put");
     // Made meanwhile, where the file was to go.
     std::fs::create_dir(&path).expect("directory");
     let e = f.finish().expect_err("a directory in the way");
     let message = e.to_string();
     let start = format!("cannot rename the new file `{}`: ", new.display());
-    let end = format!("; `{}` is as it was", path.display());
+    let end = format!("; `{}` is as it was; {}", path.display(), kept(&new));
     assert!(
         message.starts_with(&start) && message.ends_with(&end),
         "{message}"
     );
-    assert!(!new.exists() && path.is_dir());
+    assert!(path.is_dir());
+    assert_eq!(keys(&new), ["hours"]);
+    // Nothing keeps it locked: it can be moved.
+    std::fs::remove_dir(&path).expect("remove");
+    std::fs::rename(&new, &path).expect("move");
+    FileWriter::update(&path, UpdateOptions::new())
+        .and_then(FileWriter::abort)
+        .expect("unlocked");
 }
 
 /// A directory that cannot be synced after the rename is an error, which says
@@ -292,11 +309,12 @@ fn a_file_made_meanwhile_is_not_taken_from_its_writer() {
         e.to_string(),
         format!(
             "`{}` is being written by another writer (it is locked); it was not there when this \
-             writer started, and the new file is removed",
-            path.display()
+             writer started; {}",
+            path.display(),
+            kept(&new)
         )
     );
-    assert!(!new.exists());
+    assert_eq!(keys(&new), ["new"]);
     other.finish().expect("finish");
     assert_eq!(keys(&path), ["other"]);
 

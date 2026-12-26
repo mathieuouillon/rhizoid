@@ -13,7 +13,7 @@ use super::WritableFile;
 use super::update::{Records, UpdateState, segment};
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment};
-use crate::core::error::{Error, Result};
+use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result, ResultExt};
 use crate::core::key::KeyHeader;
 use crate::file::{Allowance, File};
 use crate::streamer::{DynObject, Value};
@@ -150,7 +150,8 @@ fn read_directories(
         for key in batch {
             let data = reader.read_object(key, &key.name)?;
             let mut data = RBuffer::new(&data, u32::from(key.key_len)).at(key.seek_key);
-            listed.push((key, DirectoryRecord::decode(&mut data)?));
+            let record = DirectoryRecord::decode(&mut data);
+            listed.push((key, record.context(Context::Key(key.name.clone()))?));
         }
         let list = |(_, d): &(&KeyHeader, DirectoryRecord)| (d.seek_keys, d.nbytes_keys);
         for batch in batches(&listed, list) {
@@ -278,13 +279,14 @@ impl Candidates {
 /// removed, but for what something left in the file uses, or may.
 ///
 /// `places` are the records the new header names. Every directory is read
-/// for it; every object too, if baskets or pages may be freed.
+/// for it; every object too, if baskets or pages may be freed. With it, what
+/// is kept because something could not be read, and why.
 pub(super) fn garbage(
     file: &WritableFile,
     places: &[(FileOffset, u32)],
-) -> Result<Vec<FreeSegment>> {
+) -> Result<(Vec<FreeSegment>, Option<Diagnostic>)> {
     let Some(u) = file.update.as_ref() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let mut found = Candidates::new(&u.freed, &u.unshared);
     for &place in places {
@@ -301,31 +303,56 @@ pub(super) fn garbage(
         first: u.old_end,
         last: FileOffset::new(u64::MAX),
     });
-    // A directory that cannot be read may hold any of them.
-    let Some(all_read) = if_read(mark_used(file, u, &mut found))? else {
-        return Ok(Vec::new());
+    let data = found.all.iter().any(|c| c.data);
+    let mut unread = match if_read(mark_used(file, u, &mut found))? {
+        Ok(unread) => unread,
+        // A directory that cannot be read may hold any of them.
+        Err(e) => {
+            let kept: Vec<Candidate> = found.unused().collect();
+            return Ok((Vec::new(), said_kept(&kept, &e)));
+        }
     };
     // Of what was not read, one thing is known: it uses baskets and blobs.
     // What is freed then is a record that is none, by its own key, not only
     // by what a key list says is there.
     let mut unused: Vec<Candidate> = found.unused().collect();
-    if !all_read {
-        unused.retain(|c| !c.data);
-        let Some(keys) = if_read(are_keys(u, &unused))? else {
-            return Ok(Vec::new());
-        };
-        let mut keys = keys.into_iter();
-        unused.retain(|_| keys.next().unwrap_or(false));
+    let mut kept = Vec::new();
+    if !data || unread.is_some() {
+        kept.extend(unused.extract_if(.., |c| c.data));
+        match if_read(are_keys(u, &unused))? {
+            Ok(keys) => {
+                let mut keys = keys.into_iter();
+                kept.extend(unused.extract_if(.., |_| !keys.next().unwrap_or(false)));
+            }
+            Err(e) => {
+                kept.append(&mut unused);
+                unread.get_or_insert(e);
+            }
+        }
     }
-    Ok(unused.into_iter().map(|c| c.place).collect())
+    let why = unread.unwrap_or_else(|| Error::malformed("a record is not what its key says"));
+    let kept = said_kept(&kept, &why);
+    Ok((unused.into_iter().map(|c| c.place).collect(), kept))
 }
 
-/// What was read, or nothing if the bytes are damaged. A source that fails
-/// is an error: it says nothing of the bytes.
-fn if_read<T>(read: Result<T>) -> Result<Option<T>> {
+/// What is said of the records `kept` though nothing is known to use them,
+/// if there are any: something was not read, for the reason `why`.
+fn said_kept(kept: &[Candidate], why: &Error) -> Option<Diagnostic> {
+    let len = |c: &Candidate| c.place.last.get() - c.place.first.get() + 1;
+    let bytes: u64 = kept.iter().map(len).sum();
+    let message = format!(
+        "up to {bytes} bytes this update no longer needs are kept, as what could not be read may \
+         use them: {why}"
+    );
+    (bytes > 0).then(|| Diagnostic::new(DiagnosticKind::SpaceKept, message, None))
+}
+
+/// What was read, or why the bytes are damaged. A source that fails is an
+/// error: it says nothing of the bytes.
+fn if_read<T>(read: Result<T>) -> Result<Result<T>> {
     match read {
         Err(e) if e.source_failed() => Err(e),
-        read => Ok(read.ok()),
+        read => Ok(read),
     }
 }
 
@@ -333,8 +360,8 @@ fn if_read<T>(read: Result<T>) -> Result<Option<T>> {
 /// that is not of a basket, a blob or an anchor.
 fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
     let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
-    // As much of each as the longest of keys takes, but for one whose title
-    // is a text: that is left unused.
+    // As much of each as most keys take: more is read of one whose title is
+    // a text.
     let head = |c: &Candidate| {
         let len = c.place.last.get() - c.place.first.get();
         (c.place.first, u32::try_from(len.min(4095)).unwrap_or(0) + 1)
@@ -344,7 +371,13 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
         let reader = holding(&u.reader, batch, head)?;
         for c in batch {
             let (at, n) = head(c);
-            let bytes = reader.stored_record(at, n)?;
+            let mut bytes = reader.stored_record(at, n)?;
+            let key_len = key_len(&bytes);
+            if key_len > n {
+                let len = c.place.last.get().saturating_sub(at.get());
+                let len = u32::try_from(len).unwrap_or(u32::MAX).saturating_add(1);
+                bytes = reader.stored_record(at, key_len.min(len))?;
+            }
             let key = KeyHeader::decode(&mut RBuffer::new(&bytes, 0).at(at));
             let is_key = key.is_ok_and(|key| {
                 !matches!(
@@ -359,6 +392,13 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
     Ok(out)
 }
 
+/// The length a key says it has, after `Nbytes`, the version, `ObjLen` and
+/// the date; 0 if it is not there.
+fn key_len(key: &[u8]) -> u32 {
+    let len = key.get(14..16).and_then(|b| <[u8; 2]>::try_from(b).ok());
+    len.map_or(0, |b| u32::from(u16::from_be_bytes(b)))
+}
+
 /// What a key says of its record, but for names: keys on one record are read
 /// once if they say the same.
 type Said = (u32, u16, u32, String);
@@ -368,15 +408,19 @@ fn said(key: &KeyHeader) -> Said {
 }
 
 /// Marks what the keys left in the file refer to: keys, key lists and, if
-/// some may be freed, baskets and blobs. Whether everything that may use a
-/// basket or a blob was read.
+/// some may be freed, baskets and blobs. Why something that may use a basket
+/// or a blob was not read, if so.
 ///
 /// # Errors
 ///
 /// Those of reading a directory that stays, and of the source.
-fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Result<bool> {
+fn mark_used(
+    file: &WritableFile,
+    u: &UpdateState,
+    found: &mut Candidates,
+) -> Result<Option<Error>> {
     let data = found.all.iter().any(|c| c.data);
-    let mut all_read = data;
+    let mut unread = None;
     let continued: HashMap<FileOffset, &KeyHeader> =
         u.continued.iter().map(|(at, old)| (*at, old)).collect();
     let put: HashMap<FileOffset, _> = (u.put_as_objects.iter())
@@ -409,7 +453,7 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
         }
         let Some(key) = left.pop() else { break };
         found.mark_record((key.seek_key, key.nbytes));
-        if !key.is_directory() && !all_read {
+        if !key.is_directory() && (!data || unread.is_some()) {
             continue;
         }
         if let Some(before) = read.get(&key.seek_key) {
@@ -426,13 +470,15 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
         if let Some(baskets) = put.get(&key.seek_key) {
             match baskets {
                 Some(baskets) => baskets.iter().for_each(|&b| found.mark_record(b)),
-                None => all_read = false,
+                None => unread = Some(hidden(&key.class_name)),
             }
             continue;
         }
         if let Some((from, key)) = copied.get(&key.seek_key) {
-            let bytes = from.read_object(key, &key.name);
-            all_read = if_read(bytes)?.is_some_and(|bytes| !names_a_branch(&bytes));
+            unread = match if_read(from.read_object(key, &key.name))? {
+                Ok(bytes) => names_a_branch(&bytes).then(|| hidden(&key.class_name)),
+                Err(e) => Some(e),
+            };
             continue;
         }
         // The rest of what this session wrote has its data past the old
@@ -444,7 +490,10 @@ fn mark_used(file: &WritableFile, u: &UpdateState, found: &mut Candidates) -> Re
             objects.push(key);
         }
     }
-    Ok(all_read && if_read(mark_objects(u, &objects, found))?.is_some())
+    if data && unread.is_none() {
+        unread = if_read(mark_objects(u, &objects, found))?.err();
+    }
+    Ok(unread)
 }
 
 /// Marks the baskets and blobs that `objects` of the old file refer to.

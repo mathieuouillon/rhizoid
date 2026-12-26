@@ -3,11 +3,10 @@
 //!
 //! Reading untyped gives a [`Column`]. Reading typed picks the Rust type at
 //! compile time ([`ColumnType`]: a [`NativeType`] such as `f32`, a fixed
-//! array `[T; N]`, [`Jagged<T>`], or `String`) and checks once, when the
+//! array `[T; N]`, `Vec<T>`, or `String`) and checks once, when the
 //! branch is opened, that it matches what the branch holds.
 
 use core::fmt;
-use core::marker::PhantomData;
 
 use crate::core::error::{Error, Result};
 use crate::element::Element;
@@ -648,7 +647,7 @@ impl Column {
         match self {
             Self::Values(a) => scalar_name(a.scalar()).to_owned(),
             Self::Fixed { len, values } => format!("[{}; {len}]", scalar_name(values.scalar())),
-            Self::Jagged { values, .. } => format!("Jagged<{}>", scalar_name(values.scalar())),
+            Self::Jagged { values, .. } => format!("Vec<{}>", scalar_name(values.scalar())),
             Self::Strings(_) => "String".to_owned(),
             other => other.kind_name().to_owned(),
         }
@@ -740,7 +739,7 @@ mod sealed {
 /// A primitive type a column can hold. Sealed.
 #[diagnostic::on_unimplemented(
     message = "a column cannot be read as `{Self}`",
-    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)"
+    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Vec<T>` for lists of numbers; lists of anything else read as `Value`, or in rows (`rows_of`)"
 )]
 pub trait NativeType: sealed::Sealed + Copy + 'static {
     /// The on-disk type it reads.
@@ -798,19 +797,20 @@ impl NativeType for bool {
     }
 }
 
-/// Selects variable-length entries of `T`: `tree.column::<Jagged<f32>>(…)`.
-#[derive(Debug)]
-pub struct Jagged<T>(PhantomData<T>);
-
 /// What a branch can be read as. Sealed; implemented for every
-/// [`NativeType`], `[T; N]`, [`Jagged<T>`], `String`, and
+/// [`NativeType`], `[T; N]`, `Vec<T>`, `String`, and
 /// [`Value`](crate::Value) for branches of objects.
+///
+/// It is what one entry holds, and a read returns the [`Output`](Self::Output)
+/// of many: a `Vec<f32>` for `f32`. Lists come back flat, as a [`JaggedVec`],
+/// one slice for each entry: `tree.column::<Vec<f32>>(…)` reads a
+/// `JaggedVec<f32>`.
 ///
 /// A number reads as any type that holds all its values, too: an `i32` as an
 /// `i64` or an `f64`, and not as an `f32`.
 #[diagnostic::on_unimplemented(
     message = "a column cannot be read as `{Self}`",
-    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Jagged<T>` for lists of numbers (rows use `Vec<T>`)"
+    note = "it can as a number, `bool`, `String`, `[T; N]`, `Value`, and `Vec<T>` for lists of numbers; lists of anything else read as `Value`, or in rows (`rows_of`)"
 )]
 pub trait ColumnType: sealed::Sealed {
     /// What a read returns.
@@ -827,11 +827,14 @@ pub trait ColumnType: sealed::Sealed {
 }
 
 /// Several types read at once: a tuple of up to 16 [`ColumnType`]s, as
-/// `tree.read_columns::<(f32, Jagged<f32>)>(["MET_pt", "Muon_pt"], ..)`
+/// `tree.read_columns::<(f32, Vec<f32>)>(["MET_pt", "Muon_pt"], ..)`
 /// takes. Sealed.
+///
+/// It gives a column for each type. [`Tree::rows_of`](crate::Tree::rows_of)
+/// takes the same tuple, and gives a row for each entry.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a tuple of column types",
-    note = "one column is `(T,)`; each is a number, `bool`, `String`, `[T; N]`, `Value`, or `Jagged<T>` for lists of numbers"
+    note = "one column is `(T,)`; each is a number, `bool`, `String`, `[T; N]`, `Value`, or `Vec<T>` for lists of numbers"
 )]
 pub trait ColumnTypes: sealed::Sealed {
     /// As many names: `[&str; N]` for a tuple of `N`.
@@ -941,20 +944,20 @@ impl<T: NativeType, const N: usize> ColumnType for [T; N] {
     }
 }
 
-impl<T: NativeType> sealed::Sealed for Jagged<T> {}
-impl<T: NativeType> ColumnType for Jagged<T> {
+impl<T: NativeType> sealed::Sealed for Vec<T> {}
+impl<T: NativeType> ColumnType for Vec<T> {
     type Output = JaggedVec<T>;
     fn accepts(i: &Interpretation) -> bool {
         matches!(i, Interpretation::Jagged { scalar, .. } if widens(*scalar, T::SCALAR))
     }
     fn describe() -> String {
-        format!("Jagged<{}>", scalar_name(T::SCALAR))
+        format!("Vec<{}>", scalar_name(T::SCALAR))
     }
     fn from_column(c: Column) -> Result<JaggedVec<T>> {
         match c {
             Column::Jagged { offsets, values } => {
                 let found = scalar_name(values.scalar());
-                let v = values_as::<T>(values, &format!("Jagged<{found}>"), &Self::describe())?;
+                let v = values_as::<T>(values, &format!("Vec<{found}>"), &Self::describe())?;
                 JaggedVec::from_parts(offsets, v)
             }
             c => Err(mismatch(&c.describe(), &Self::describe())),
@@ -1115,14 +1118,14 @@ mod tests {
                     scalar: Scalar::F64,
                     inner: 1,
                 },
-                "Jagged<f64>",
+                "Vec<f64>",
             ),
             (
                 Interpretation::Jagged {
                     scalar: Scalar::U8,
                     inner: 4,
                 },
-                "Jagged<u8> (×4)",
+                "Vec<u8> (×4)",
             ),
             (Interpretation::Strings, "String"),
             (
@@ -1165,7 +1168,7 @@ mod tests {
             scalar: Scalar::F32,
             len: 3
         }));
-        assert!(Jagged::<i32>::accepts(&Interpretation::Jagged {
+        assert!(Vec::<i32>::accepts(&Interpretation::Jagged {
             scalar: Scalar::I32,
             inner: 1
         }));

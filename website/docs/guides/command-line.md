@@ -67,13 +67,13 @@ itself, in a damaged or hostile file, is reported and not followed.
 ```text
 $ rhizoid tree uproot_trees.root:events
 events "test events": 1001 entries, 3 clusters
-branch   read as      entries  baskets  bytes  on disk  title
-b        bool            1001        3   1211      262  b/O
-i32      i32             1001        3   4220     3261  i32/I
-f32      f32             1001        3   4220     1891  f32/F
-xyz      [f32; 3]        1001        3  12228     6194  xyz[3]/F
-njet_pt  i32             1001        3   4232      340  njet_pt/I
-jet_pt   Jagged<f32>     1001        3  10253     4181  jet_pt[njet_pt]/F
+branch   read as   entries  baskets  bytes  on disk  title
+b        bool         1001        3   1211      262  b/O
+i32      i32          1001        3   4220     3261  i32/I
+f32      f32          1001        3   4220     1891  f32/F
+xyz      [f32; 3]     1001        3  12228     6194  xyz[3]/F
+njet_pt  i32          1001        3   4232      340  njet_pt/I
+jet_pt   Vec<f32>     1001        3  10253     4181  jet_pt[njet_pt]/F
 
 $ rhizoid scan uproot_trees.root:events -b f32,jet_pt -n 3
    entry  f32  jet_pt
@@ -97,8 +97,8 @@ $ rhizoid rntuple uproot_rntuple.root:events
 events "": 500 entries, 2 clusters, format 1.0.0.1, written by Uproot 5.7.8
 field      type                       read as
 flag       bool                       bool
-ids        std::vector<std::int64_t>  Jagged<i64>
-ids._0     std::int64_t               Jagged<i64>
+ids        std::vector<std::int64_t>  Vec<i64>
+ids._0     std::int64_t               Vec<i64>
 label      std::string                String
 x          double                     f64
 ```

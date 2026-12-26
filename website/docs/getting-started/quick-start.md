@@ -61,7 +61,8 @@ use rhizoid_io::{FileWriter, WriteOptions};
 let options = WriteOptions::new().replace_on_finish(true);
 let f = FileWriter::create("events.root", options)?;   // the old file is untouched
 f.put("note", &Named::new("note", "second run"))?;     // if this fails, it still is
-# assert!(File::open("events.root", ReadOptions::new())?.contains("old"));
+# // On Windows, the lock keeps readers out until `finish`.
+# assert!(cfg!(windows) || File::open("events.root", ReadOptions::new())?.contains("old"));
 f.finish()?;                                           // replaced here
 # assert!(!File::open("events.root", ReadOptions::new())?.contains("old"));
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -97,7 +98,6 @@ ROOT reads it too: `root -l events.root`, then `Events->Scan()`.
 # tree.finish()?;
 # f.finish()?;
 use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
-use rhizoid_io::columnar::Jagged;
 
 let file = File::open("events.root", ReadOptions::new())?;
 let tree = file.tree("Events")?;
@@ -108,7 +108,7 @@ let met: Vec<f32> = tree.column::<f32>("met")?.read(..)?;
 assert_eq!(met, [12.5, 8.0, 31.0]);
 
 // A variable-length branch: one slice per entry.
-let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(..)?;
+let muons = tree.column::<Vec<f32>>("Muon_pt")?.read(..)?;
 let counts: Vec<usize> = muons.iter().map(<[f32]>::len).collect();
 assert_eq!(counts, [2, 0, 1]);
 

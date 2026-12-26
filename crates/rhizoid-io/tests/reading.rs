@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Batch;
+use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
-use rhizoid_io::columnar::{Column, Jagged};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
@@ -158,7 +158,7 @@ fn several_columns_are_read_at_once() {
     let f = files("columns");
     let tree = f.file.tree("t").expect("tree");
     let (run, pt, name) = tree
-        .read_columns::<(i64, Jagged<f32>, String)>(["run", "Muon_pt", "name"], 1..3)
+        .read_columns::<(i64, Vec<f32>, String)>(["run", "Muon_pt", "name"], 1..3)
         .expect("read");
     assert_eq!((run, name), (vec![1, 2], vec!["n1".into(), "n2".into()]));
     assert_eq!(pt.values(), [1.5; 3]);
@@ -200,11 +200,11 @@ fn batches_give_their_columns_away() {
         ),
         (
             message(batch.get::<i32>("Muon_pt")).1,
-            "holds Jagged<f32>, not i32 (in column `Muon_pt`)",
+            "holds Vec<f32>, not i32 (in column `Muon_pt`)",
         ),
         (
-            message(batch.get::<Jagged<i32>>("Muon_pt")).1,
-            "holds Jagged<f32>, not Jagged<i32>",
+            message(batch.get::<Vec<i32>>("Muon_pt")).1,
+            "holds Vec<f32>, not Vec<i32>",
         ),
         (
             message(batch.get::<[f32; 2]>("name")).1,
@@ -294,7 +294,7 @@ fn trees_and_rntuples_print_what_they_hold() {
     assert_eq!(
         tree.to_string(),
         "t: 4 entries\n  run       i32\n  met       f32\n  nMuon     i32\n  \
-         Muon_pt   Jagged<f32>\n  Muon_eta  Jagged<f32>\n  name      String"
+         Muon_pt   Vec<f32>\n  Muon_eta  Vec<f32>\n  name      String"
     );
     let met = tree.find_branch("met").expect("met");
     assert_eq!(met.to_string(), "met: f32");
@@ -345,7 +345,7 @@ fn paths_reach_inside_collections() {
     let nt = f.file.rntuple("nested").expect("rntuple");
     assert!(nt.clusters().len() > 2, "{}", nt.clusters().len());
     let hits = |i: usize| &f.rows[i].hits;
-    let ids = nt.column::<Jagged<i32>>("hits._0.id").expect("ids");
+    let ids = nt.column::<Vec<i32>>("hits._0.id").expect("ids");
     let ids = ids.read(..).expect("read");
     for i in 0..20 {
         let wanted: Vec<i32> = hits(i).iter().map(|h| h.id).collect();

@@ -19,8 +19,21 @@ Then: RHIZOID_CORPUS=DIR RHIZOID_ORACLE_PYTHON=python cargo test --test corpus
 import os
 import shutil
 import sys
+import time
 
 import skhep_testdata
+
+
+def fetch(name, into):
+    """The path of the file, asked for again when GitHub refuses it (503)."""
+    for wait in (5, 20, 60):
+        try:
+            return skhep_testdata.data_path(name, cache_dir=into)
+        except Exception as e:  # noqa: BLE001
+            print("again in", wait, "s:", name, e)
+            time.sleep(wait)
+    return skhep_testdata.data_path(name, cache_dir=into)
+
 
 out = sys.argv[1]
 cap = 56 * 1024 * 1024
@@ -108,7 +121,7 @@ for name in names:
         print("cap reached, skipping", name)
         continue
     try:
-        path = skhep_testdata.data_path(name, cache_dir=out)
+        path = fetch(name, out)
     except Exception as e:  # noqa: BLE001
         print("failed", name, e)
         continue
@@ -145,7 +158,7 @@ for name in [
     "uproot-issue-607.root",
 ]:
     try:
-        path = skhep_testdata.data_path(name, cache_dir=streamers)
+        path = fetch(name, streamers)
     except Exception as e:  # noqa: BLE001
         print("failed", name, e)
         continue
@@ -155,7 +168,7 @@ geometries = os.path.join(out, "geometries")
 os.makedirs(geometries, exist_ok=True)
 for name in ["uproot-issue475.root", "uproot-issue475b.root", "uproot-issue510b.root"]:
     try:
-        path = skhep_testdata.data_path(name, cache_dir=geometries)
+        path = fetch(name, geometries)
     except Exception as e:  # noqa: BLE001
         print("failed", name, e)
         continue

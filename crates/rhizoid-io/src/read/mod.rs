@@ -1399,11 +1399,10 @@ impl Tree {
     /// ([`File::open`](crate::File::open)), read a branch at a time.
     ///
     /// ```
-    /// use rhizoid_io::columnar::Jagged;
     /// use rhizoid_io::{File, ReadOptions};
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
     /// # let tree = File::open(path, ReadOptions::new())?.tree("events")?;
-    /// let (x, pt) = tree.read_columns::<(f32, Jagged<f32>)>(["f32", "jet_pt"], 0..10)?;
+    /// let (x, pt) = tree.read_columns::<(f32, Vec<f32>)>(["f32", "jet_pt"], 0..10)?;
     /// assert_eq!((x.len(), pt.len()), (10, 10));
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```

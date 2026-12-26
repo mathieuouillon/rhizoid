@@ -19,7 +19,6 @@ use std::hint::black_box;
 use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
@@ -130,7 +129,7 @@ fn read(c: &mut Criterion) {
             g.bench_function(BenchmarkId::new("jagged_f32", name), |b| {
                 b.iter(|| {
                     black_box(
-                        nt.column::<Jagged<f32>>("pt")
+                        nt.column::<Vec<f32>>("pt")
                             .expect("pt")
                             .read(..)
                             .expect("read"),
@@ -148,7 +147,7 @@ fn read(c: &mut Criterion) {
             g.bench_function(BenchmarkId::new("jagged_f32", name), |b| {
                 b.iter(|| {
                     black_box(
-                        t.column::<Jagged<f32>>("pt")
+                        t.column::<Vec<f32>>("pt")
                             .expect("pt")
                             .read(..)
                             .expect("read"),

@@ -174,7 +174,7 @@ fn objects_and_collections_of_objects_round_trip() {
         .expect("read");
     assert_eq!(pt, written.iter().map(|e| e.track.pt).collect::<Vec<_>>());
     let ids = nt
-        .column::<rhizoid_io::columnar::Jagged<i32>>("track.fIds")
+        .column::<Vec<i32>>("track.fIds")
         .expect("fIds")
         .read(100..110)
         .expect("read");
@@ -189,7 +189,7 @@ fn objects_and_collections_of_objects_round_trip() {
         .expect("read");
     assert_eq!(unique[5], 5 + 99);
     let hit_ids = nt
-        .column::<rhizoid_io::columnar::Jagged<i32>>("hits._0.fId")
+        .column::<Vec<i32>>("hits._0.fId")
         .expect("hits' ids")
         .read(..)
         .expect("read");

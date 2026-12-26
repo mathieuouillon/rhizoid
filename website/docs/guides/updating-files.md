@@ -364,6 +364,9 @@ stay in the file, unused ([`compact`](#compacting) gets them back):
   file may be this one: while the tree stays, what is at these places here is not freed.
   When it is removed, its baskets are left alone, in whichever file they are.
 
+In the first two cases, `finish_reported`, in place of `finish`, says how many bytes were
+kept at most, and what could not be read.
+
 A directory this update has written to cannot be removed by it. One
 that it removed is made again by a path into it; a `DirWriter` of it from before is
 refused.
