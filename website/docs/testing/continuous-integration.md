@@ -15,7 +15,7 @@ sidebar_position: 9
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`), and the class checksums against those ROOT stored (`checksum`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
 | `root` | ROOT 6.42, both directions, the tests four at a time, the longest first (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
 | `msrv` | Rust 1.92 compiles it, and the unit tests pass |
-| `wasm` | clippy, build and tests under Node, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
+| `wasm` | clippy, build and tests under Node, with and without features, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
 | `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
 | `supply-chain` | licences and advisories of every dependency (`cargo-deny`); no C cryptography in any crate with every feature: the job fails if aws-lc-sys, aws-lc-fips-sys, ring or openssl-sys is a dependency, or if rustls-graviola or rsa is not (the check would then look among the wrong crates) |
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |

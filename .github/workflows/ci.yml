@@ -325,7 +325,8 @@ jobs:
 
   # The core, async reading and the browser's `fetch` source build for
   # WASM, and the fixtures decode there exactly as natively (sync, async,
-  # and over HTTP through `fetch` from tools/range-server.mjs), under Node.
+  # and over HTTP through `fetch` from tools/range-server.mjs), under Node,
+  # where files are written too, with JavaScript's clock and without it.
   # The same server gives the native `remote` example a file to list.
   wasm:
     runs-on: ubuntu-latest
@@ -354,6 +355,7 @@ jobs:
         run: |
           node tools/range-server.mjs crates/rhizoid-io/tests/data 8787 &
           cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm
+          cargo test -p rhizoid-io --target wasm32-unknown-unknown --test wasm
       # The `remote` example, built natively with every remote feature,
       # lists a fixture served by the same server: a file's keys and size.
       - name: Run the remote example

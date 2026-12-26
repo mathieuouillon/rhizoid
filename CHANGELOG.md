@@ -46,6 +46,13 @@ All notable changes, per release.
 
 ### Fixed
 
+- Writing a file with the default options works on `wasm32-unknown-unknown`
+  (the browser, Node), where it panicked with "time not implemented on this
+  platform". With the `async` feature, the date and the random UUIDs come
+  from JavaScript (`js-sys`, which that feature's dependencies already
+  use). Without it, there is no clock, and the fixed date and zero UUIDs of
+  `WriteOptions::reproducible` are always written, as its documentation and
+  the WASM guide say. The WASM tests now write files too.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:
