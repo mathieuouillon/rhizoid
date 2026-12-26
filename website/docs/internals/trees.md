@@ -139,7 +139,9 @@ a crash leaves a file without the tree rather than with half of one.
 
 Extending a tree in an update reads the old tree object, checks that the branches are
 the same, and writes it again with tables that hold the old baskets and the new: the
-counts and tables change, the index is dropped, and every other member stays. Extending,
+counts and tables change, the index is dropped, and every other member stays. The table
+of references gets a row for each new entry, of no object: ROOT finds a row by its entry,
+and `merge` refuses a table shorter than its tree. Extending,
 merging and splitting read a stored tree with one module (`tree/stored.rs`), so what one
 checks (baskets that hold all the entries, clusters that end with them) the others do.
 

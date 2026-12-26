@@ -782,7 +782,7 @@ fn differences(a: &DynObject, b: &DynObject, at: &str, out: &mut Vec<String>) {
 /// A tree that is extended keeps what describes it: only what counts its
 /// entries, or lists their baskets, changes. Its index, which would say
 /// that the new entries are not there, is left out, and its table of
-/// references is that of the entries it had.
+/// references has a row for each new entry.
 #[test]
 fn extended_trees_keep_what_describes_them() {
     let path = copy_of("root_described_tree.root", "described.root");
@@ -809,6 +809,7 @@ fn extended_trees_keep_what_describes_them() {
     changed.sort_unstable();
     let mut expected: Vec<String> = [
         "fAutoFlush",
+        "fBranchRef",
         "fClusterRangeEnd",
         "fClusterSize",
         "fEntries",
@@ -841,6 +842,7 @@ fn extended_trees_keep_what_describes_them() {
     }
     expected.sort_unstable();
     assert_eq!(changed, expected);
+    support::accounting::check_byte_totals(&path, "events");
 
     let file = File::open(&path, ReadOptions::new()).expect("open");
     let t = file.tree("events").expect("events");
@@ -905,6 +907,210 @@ fn trees_that_cannot_be_written_again_are_refused_at_once() {
     let file = File::open(&path, ReadOptions::new()).expect("open");
     assert_eq!(file.tree("mapped").expect("tree").len(), 1);
     assert!(file.keys().any(|k| k.name() == "n"));
+}
+
+/// The number of rows of a tree's table of references.
+fn table_rows(path: &Path) -> Option<i64> {
+    let file = File::open(path, ReadOptions::new()).expect("open");
+    let tree = file.get_dyn("events").expect("events");
+    member(member(&tree, "fBranchRef").as_object()?, "fEntries").as_i64()
+}
+
+/// The table of references of a tree that is extended keeps its rows, and
+/// has one for each new entry, of as many processes as it names and no
+/// object: a file extended is merged with another, and extended again.
+#[test]
+fn extended_trees_have_a_row_of_references_for_each_entry() {
+    let path = copy_of("root_described_tree.root", "table_rows.root");
+    // Its table names two processes.
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let mut tree = file.get_dyn("events").expect("events");
+    let mut bref = member(&tree, "fBranchRef")
+        .as_object()
+        .expect("a table")
+        .clone();
+    let mut table = member(&bref, "fRefTable")
+        .as_object()
+        .expect("its list")
+        .clone();
+    let guids = ["a", "b"].map(|g| Value::from(g.to_owned()));
+    table.set("fProcessGUIDs", Value::List(guids.to_vec()));
+    bref.set("fRefTable", table);
+    tree.set("fBranchRef", bref);
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    f.put("events", &tree).expect("put");
+    f.finish().expect("commit");
+    assert_eq!(table_rows(&path), Some(3));
+
+    let plain = TreeOptions::new().compression(rhizoid_io::Compression::NONE);
+    extend_described(&path, plain);
+    assert_eq!(table_rows(&path), Some(5));
+    support::accounting::check_byte_totals(&path, "events");
+    let bytes = std::fs::read(&path).expect("read");
+    let rows: Vec<u8> = [-2_i32, 0, 0, -2, 0, 0]
+        .iter()
+        .flat_map(|i| i.to_be_bytes())
+        .collect();
+    let found = bytes.windows(rows.len()).filter(|w| *w == rows).count();
+    assert_eq!(found, 1, "the rows of the two new entries");
+    // Baskets on disk are listed as they are.
+    extend_described(&path, TreeOptions::new());
+    assert_eq!(table_rows(&path), Some(7));
+    support::accounting::check_byte_totals(&path, "events");
+
+    let to = out("table_rows_merged.root");
+    rhizoid_io::merge([&path, &path], &to, rhizoid_io::MergeOptions::new()).expect("merge");
+    assert_eq!(table_rows(&to), Some(14));
+    support::accounting::check_byte_totals(&to, "events");
+    let file = File::open(&to, ReadOptions::new()).expect("open");
+    assert!(file.check().expect("check").is_ok());
+    let tree = file.tree("events").expect("events");
+    for entry in 0..14 {
+        tree.references(entry).expect("a row");
+    }
+}
+
+/// Many entries take rows in several baskets, none of them large.
+#[test]
+fn rows_of_references_are_cut_into_baskets() {
+    let path = copy_of("root_described_tree.root", "table_baskets.root");
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let options = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    let mut t = f.tree::<Described>("events", options).expect("extend");
+    for run in 0..5000 {
+        t.fill(Described {
+            run,
+            x: Vec::new(),
+            label: String::new(),
+        })
+        .expect("fill");
+    }
+    t.finish().expect("finish");
+    f.finish().expect("commit");
+    support::accounting::check_byte_totals(&path, "events");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let tree = file.get_dyn("events").expect("events");
+    let table = member(&tree, "fBranchRef");
+    let starts = member(table.as_object().expect("a table"), "fBasketEntry");
+    let starts = starts.as_array().expect("starts");
+    let starts: Vec<i64> = (0..4)
+        .map(|i| starts.get(i).and_then(|v| v.as_i64()).expect("a start"))
+        .collect();
+    // ROOT's basket, then 32000 bytes of rows of 4 bytes and an offset.
+    assert_eq!(starts, [0, 3, 4003, 5003]);
+    let tree = file.tree("events").expect("events");
+    for entry in [0, 3, 4002, 4003, 5002] {
+        tree.references(entry).expect("a row");
+    }
+}
+
+/// A table with fewer rows than its tree has entries, as after a merge with
+/// a tree without one, stays as it is: a row would not be at its entry.
+#[test]
+fn a_short_table_of_references_takes_no_rows() {
+    let path = copy_of("root_described_tree.root", "with_table.root");
+    let without = copy_of("root_described_tree.root", "without_table.root");
+    let file = File::open(&without, ReadOptions::new()).expect("open");
+    let mut tree = file.get_dyn("events").expect("events");
+    tree.set("fBranchRef", Value::Null);
+    let f = FileWriter::update(&without, UpdateOptions::new()).expect("update");
+    f.put("events", &tree).expect("put");
+    f.finish().expect("commit");
+    let to = out("short_table.root");
+    rhizoid_io::merge([&path, &without], &to, rhizoid_io::MergeOptions::new()).expect("merge");
+    assert_eq!(table_rows(&to), Some(3));
+    extend_described(&to, TreeOptions::new());
+    assert_eq!(table_rows(&to), Some(3));
+    support::accounting::check_byte_totals(&to, "events");
+}
+
+/// ROOT finds the rows of a table of references at their entries once its
+/// tree is extended, adds its own after them, and finds those too. The
+/// table is filled by hand: each of ROOT's entries puts the object 7 in the
+/// branch `x`.
+#[test]
+fn root_finds_the_rows_of_references_of_an_extended_tree() {
+    let Some(root_exe) = std::env::var("RHIZOID_ROOT").ok() else {
+        return;
+    };
+    let path = out("root_rows.root");
+    let script = out("root_rows.C");
+    std::fs::write(
+        &script,
+        r#"void root_rows(const char *p, int step) {
+  TFile f(p, step ? "UPDATE" : "RECREATE");
+  auto t = step ? f.Get<TTree>("t") : new TTree("t", "");
+  int x = 5;
+  if (step) t->SetBranchAddress("x", &x);
+  else { t->Branch("x", &x, "x/I"); t->BranchRef(); }
+  auto b = t->GetBranchRef();
+  // The process whose object it is, which the tree's title names.
+  auto pid = TProcessID::GetSessionProcessID();
+  if (!step) t->SetTitle(pid->GetTitle());
+  else {
+    pid = new TProcessID;
+    pid->SetTitle(t->GetTitle());
+    pid->SetUniqueID(5);
+  }
+  if (step == 1) {
+    printf("ROWS");
+    for (Long64_t e = 0; e < t->GetEntries(); ++e) {
+      b->GetEntry(e);
+      auto parent = (TBranch *)b->GetRefTable()->GetParent(7, pid);
+      printf(" %s", parent ? parent->GetName() : "-");
+    }
+    printf("\n");
+    return;
+  }
+  for (int i = 0; i < 3; ++i) {
+    t->GetBranch("x")->Fill();
+    b->GetRefTable()->Clear();
+    b->SetParent(t->GetBranch("x"), -1);
+    b->GetRefTable()->Add(7, pid);
+    b->Fill();
+  }
+  t->SetEntries(-1);
+  t->Write("", TObject::kOverwrite);
+}
+"#,
+    )
+    .expect("macro");
+    let run = |step: u8| {
+        let out = std::process::Command::new(&root_exe)
+            .args(["-b", "-q", "-l"])
+            .arg(format!(
+                "{}(\"{}\",{step})",
+                script.display(),
+                path.display()
+            ))
+            .output()
+            .expect("run root");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(!stderr.contains("Error"), "{stderr}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run(0);
+    assert!(run(1).contains("ROWS x x x\n"));
+    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let options = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+    let mut t = f.tree::<X>("t", options).expect("extend");
+    t.extend(&[X { x: 1 }, X { x: 2 }]).expect("extend");
+    t.finish().expect("finish");
+    f.finish().expect("commit");
+    let rows = run(1);
+    assert!(rows.contains("ROWS x x x - -\n"), "{rows}");
+    run(2);
+    let rows = run(1);
+    assert!(rows.contains("ROWS x x x - - x x x\n"), "{rows}");
+    let to = out("root_rows_merged.root");
+    rhizoid_io::merge([&path, &path], &to, rhizoid_io::MergeOptions::new()).expect("merge");
+    std::fs::rename(&to, &path).expect("rename");
+    let rows = run(1);
+    assert!(
+        rows.contains("ROWS x x x - - x x x x x x - - x x x\n"),
+        "{rows}"
+    );
 }
 
 /// A tree of one cluster cut into baskets is one cluster still once

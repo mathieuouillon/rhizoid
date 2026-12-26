@@ -181,9 +181,8 @@ pub enum IfExists {
     /// and its weight, aliases, friends, user information and settings. Its
     /// index (`TTree::BuildIndex`) is dropped, as it does not have the new
     /// entries: build it again with ROOT. Its table of references
-    /// (`TTree::BranchRef`) is kept, for the entries it was made for; it
-    /// has no row for the new ones, so if ROOT then fills the tree further,
-    /// the rows it adds are not at their entries.
+    /// (`TTree::BranchRef`) is kept, and says of the new entries that their
+    /// references name no branch.
     ///
     /// [`TreeOptions::title`]: crate::TreeOptions::title
     Extend,

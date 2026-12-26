@@ -11,6 +11,7 @@ use core::fmt;
 use std::borrow::{Borrow, Cow};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::ref_table::NewRows;
 use super::split::{Node, name_checksum};
 use super::stored::{
     StoredBasket, basket_tables, check_all_whole, cluster_ranges, int, io_features, items,
@@ -911,6 +912,8 @@ pub(crate) struct TreeState {
     /// That tree: at finish, what the new entries or branches change is
     /// changed in it, and the rest is written as it was.
     old: Option<Box<DynObject>>,
+    /// Its table of references, if the new entries get rows in it.
+    table: Option<NewRows>,
 }
 
 impl TreeState {
@@ -997,6 +1000,7 @@ impl TreeState {
             extends: None,
             first_new: 0,
             old: None,
+            table: None,
         })
     }
 
@@ -1115,6 +1119,7 @@ impl TreeState {
         self.first_new = entries;
         self.flushed_bytes = int(&old, "fFlushedBytes");
         self.extends = Some(key);
+        self.table = NewRows::of(&old);
         self.old = Some(Box::new(old));
         Ok(self)
     }
@@ -1160,10 +1165,8 @@ impl TreeState {
 
     /// The tree `old` with the entries `new` has after its own: its
     /// branches list the baskets of both. What says nothing of the entries
-    /// stays (weight, aliases, friends, user information, ...). The table of
-    /// references stays that of the first entries: as in a merged tree, those
-    /// after it have no row. An index would say that the new entries are
-    /// not there: it is left out.
+    /// stays (weight, aliases, friends, user information, ...). An index
+    /// would say that the new entries are not there: it is left out.
     fn with_entries(&self, mut old: DynObject, new: &DynObject) -> DynObject {
         if !self.options.title.is_empty() {
             old.set("fTitle", self.options.title.as_str());
@@ -1448,10 +1451,17 @@ impl TreeState {
             return Ok(()); // nothing added: the tree stays as it is
         }
         let mut tree = self.object(file.compression_setting_value())?;
-        if let Some(old) = self.old.take() {
+        if let Some(mut old) = self.old.take() {
             tree = if adds {
                 self.with_branches(*old, &tree)?
             } else {
+                if let Some(table) = self.table.take() {
+                    let own = self.options.compression;
+                    let compression = own.unwrap_or(file.compression_setting_value());
+                    let (at, end) = ((self.dir, &*self.name), int(&tree, "fEntries"));
+                    let added = table.add(file, at, &mut old, end, compression);
+                    file.of_key(self.dir, &self.name, added)?;
+                }
                 self.with_entries(*old, &tree)
             };
         }

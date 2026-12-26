@@ -109,10 +109,9 @@ friends, user information and settings. One that holds an object rhizoid reads b
 not write (a `TMap`, a `TClonesArray` or a `TRefArray` in its user information) cannot be
 extended, which is said before any row is taken (`Unsupported`). Its index (`TTree::BuildIndex`) is dropped:
 it does not have the new entries, and ROOT, which keeps it, does not find them by it.
-Build it again with ROOT. Its table of references (`TTree::BranchRef`) stays as it was:
-the references of the entries it was made for are followed as before, and the new
-entries have no row in it. Should ROOT fill the tree further, it adds its rows right
-after the old ones, not at their entries, and may not find what these reference.
+Build it again with ROOT. Its table of references (`TTree::BranchRef`) keeps its rows,
+and has one for each new entry, whose references it says name no branch. A table that has
+fewer rows than the tree has entries (merged with a tree without one) stays as it is.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

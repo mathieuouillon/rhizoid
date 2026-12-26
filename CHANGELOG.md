@@ -358,7 +358,8 @@ All notable changes, per release.
   as its colours. They were lost without a word: the title was empty and the
   weight 1. `TreeOptions::title` gives it another title. Its index
   (`TTree::BuildIndex`) is still dropped, which the documentation now says:
-  it does not have the new entries.
+  it does not have the new entries. The table of references has a row for each
+  new entry, which names no branch.
   A tree that holds an object rhizoid does not write (a `TMap`, a
   `TClonesArray` or a `TRefArray` in its user information) cannot be
   extended: it is refused at once, before any row is taken, as it now is too
