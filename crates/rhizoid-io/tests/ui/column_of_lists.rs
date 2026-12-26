@@ -7,4 +7,5 @@ fn main() {
     let _ = tree.column::<Vec<Vec<f32>>>("hits");
     let _ = tree.column::<Option<f32>>("pt");
     let _ = tree.read_columns::<(Vec<[f32; 3]>,)>(["xyz"], ..);
+    let _ = tree.read_columns::<Vec<f32>>(["pt"], ..);
 }

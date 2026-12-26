@@ -89,3 +89,13 @@ help: the trait `ColumnType` is conditionally implemented for `std::vec::Vec<T>`
   |         |
   |         unsatisfied requirement introduced here: `[f32; 3]: NativeType`
   = note: required for `(std::vec::Vec<[f32; 3]>,)` to implement `ColumnTypes`
+
+error[E0277]: `std::vec::Vec<f32>` is not a tuple of column types
+  --> tests/ui/column_of_lists.rs:10:18
+   |
+10 |     let _ = tree.read_columns::<Vec<f32>>(["pt"], ..);
+   |                  ^^^^^^^^^^^^ the trait `ColumnTypes` is not implemented for `std::vec::Vec<f32>`
+   |
+   = note: one column is `(T,)`; each is a number, `bool`, `String`, `[T; N]`, `Value`, or `Vec<T>` for lists of numbers
+   = help: the following other types implement trait `ColumnTypes`:
+             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 16

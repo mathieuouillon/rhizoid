@@ -50,8 +50,9 @@ All notable changes, per release.
 - **A column of lists is a `Vec<T>`**, as in a row:
   `tree.column::<Vec<f32>>("Muon_pt")` in place of `Jagged<f32>`, which is
   gone. It still gives a `JaggedVec<f32>`. Listings, errors and the command
-  say `Vec<f32>` too. A column written with offsets that do not fit its
-  values is refused saying so, where the error named its type.
+  say `Vec<f32>` too. A column written with offsets, lengths or tags
+  that do not fit its values is refused saying which, where the error named
+  its type.
 - **Zstandard is read by structured-zstd**, which already wrote it, in place
   of ruzstd: about 1550 MB/s against 345 MB/s on the baskets of a CMS file
   (one thread of a Ryzen 7 9700X). The price is that a file's bytes reach

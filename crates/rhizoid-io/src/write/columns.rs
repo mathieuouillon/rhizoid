@@ -336,8 +336,8 @@ impl<'a> ColumnWriter<'a> {
     /// ([`TreeOptions::counters`]); `LimitExceeded` for more values in an
     /// entry than their counter's integer can say; `TypeMismatch` for a
     /// column of another type or shape than the writer was made with, or
-    /// whose offsets do not fit its values (in all of these, nothing of the
-    /// batch is written); I/O errors writing a cluster.
+    /// whose offsets, lengths or tags do not fit its values (in all of
+    /// these, nothing of the batch is written); I/O errors writing a cluster.
     pub fn write_columns(&mut self, columns: &[&Column]) -> Result<()> {
         let written = self.append(columns);
         // An error says the key it is of.
@@ -367,12 +367,8 @@ impl<'a> ColumnWriter<'a> {
                 )));
             }
             // Before its type, which is read from sound offsets.
-            if !column.is_sound() {
-                return Err(Error::type_mismatch(
-                    "the offsets or lengths in the column do not fit its values: \
-                     offsets start at 0, never go back, and end with the values",
-                )
-                .with_context(Context::Column(name.clone())));
+            if let Some(fault) = column.fault() {
+                return Err(Error::type_mismatch(fault).with_context(Context::Column(name.clone())));
             }
             if !holds(ty, column) {
                 return Err(Error::type_mismatch(format!(
