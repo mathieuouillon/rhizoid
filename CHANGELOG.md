@@ -47,6 +47,17 @@ All notable changes, per release.
 
 ### Changed
 
+- **Small batches of a tree read each basket once.** A reader of a tree
+  (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
+  the basket of each branch that a batch ends inside of for the next one,
+  as that of an `RNTuple` keeps its pages. It unpacked it again, and
+  fetched it again, for each batch that held part of it. 200 branches of
+  32,000 events of a CMS file, in batches of 1,000, take 1.2 s instead of
+  3.4 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
+  The cost is the memory of one unpacked basket for each branch read, of no more than
+  `ReadLimits::max_object_bytes` together, until the reader is dropped.
+  `par_batches` and `par_rows` keep none. The async streams of an `RNTuple`,
+  and the readers of a chain of them, now keep their pages too.
 - **Zstandard is read by structured-zstd**, which already wrote it, in place
   of ruzstd: about 1550 MB/s against 345 MB/s on the baskets of a CMS file
   (one thread of a Ryzen 7 9700X). The price is that a file's bytes reach

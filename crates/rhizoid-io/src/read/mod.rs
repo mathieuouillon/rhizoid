@@ -661,6 +661,18 @@ pub trait SyncReadable: Readable {
     #[doc(hidden)]
     #[must_use]
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self;
+    /// The same handle, for a reader: from each batch to the next, it keeps
+    /// what they share, decoded.
+    #[doc(hidden)]
+    #[must_use]
+    fn keeping(&self) -> Self;
+    /// The handle a batch is planned and read with, of one that is
+    /// [`keeping`](Self::keeping).
+    #[doc(hidden)]
+    #[must_use]
+    fn next_batch(&self) -> Self {
+        self.clone()
+    }
     /// The runs of entries of a column that a selection holds.
     #[doc(hidden)]
     fn runs_of(&self, _name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
@@ -766,6 +778,12 @@ impl SyncReadable for Tree {
     }
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Tree::with_source(self, source)
+    }
+    fn keeping(&self) -> Self {
+        Tree::keeping(self)
+    }
+    fn next_batch(&self) -> Self {
+        Tree::next_batch(self)
     }
     fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         // As `read_column` reads it.
@@ -1112,6 +1130,12 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// is read a column at a time. An `RNTuple`'s cluster read in part takes
     /// one more request for each level of collections or strings.
     ///
+    /// The basket (or page) of each column that a batch ends inside of is
+    /// kept, unpacked, for the next batch, until the reader is dropped: at
+    /// most one for each branch or `RNTuple` column read; the baskets, of no
+    /// more than [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes)
+    /// together.
+    ///
     /// # Errors
     ///
     /// The error of the first step that failed: `NotFound` or
@@ -1121,7 +1145,7 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     pub fn build(self) -> Result<Reader<H>> {
         let (handle, columns, plan) = self.checked()?.into_plan();
         Ok(Reader {
-            handle,
+            handle: handle.keeping(),
             names: columns.iter().map(|c| c.name.clone()).collect(),
             columns,
             plan: plan.into_iter(),
@@ -1157,6 +1181,10 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// The batches, read in parallel on the current rayon pool, in
     /// order. Each is fetched as [`build`](Self::build) says: about as many
     /// are in memory at once as there are threads.
+    ///
+    /// Of a tree, no basket is kept for the next batch, which another thread
+    /// may read: one that several batches hold parts of is unpacked for each.
+    /// Batches of a cluster, the default, or of several baskets read best.
     ///
     /// # Errors
     ///
@@ -1263,7 +1291,7 @@ fn fetch_batch<H: SyncReadable>(
     columns: &[Request],
     runs: Vec<Range<u64>>,
 ) -> Result<Batch> {
-    prefetch::at_once(handle, columns, &runs.clone(), |handle| {
+    prefetch::at_once(&handle.next_batch(), columns, &runs.clone(), |handle| {
         read_batch(handle, columns, runs)
     })
 }

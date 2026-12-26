@@ -452,9 +452,49 @@ fn rows_of_objects_are_one_request_a_batch() {
         let batch = block_on(batches.next_cluster()).expect("fetch");
         let batch = batch.expect("a batch").decode().expect("decoded");
         assert_eq!(format!("{batch:?}"), format!("{:?}", wanted.expect("read")));
-        assert_eq!(stats().calls - before, 1, "batch {i}");
+        // The first ends inside baskets that hold every entry, and are kept.
+        let wanted = u64::from(i == 0);
+        assert_eq!(stats().calls - before, wanted, "batch {i}");
     }
     assert!(block_on(batches.next_cluster()).expect("fetch").is_none());
+}
+
+/// Batches of an `RNTuple` that end inside pages fetch each page once.
+#[test]
+fn pages_cut_by_batches_are_fetched_once() {
+    #[derive(Root)]
+    struct Point {
+        x: f32,
+        y: f64,
+    }
+    let path = std::env::temp_dir().join(format!("rhizoid-async-cut-{}.root", std::process::id()));
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let mut n = f
+        .rntuple::<Point>("n", rhizoid_io::ntuple::RNTupleOptions::new())
+        .expect("rntuple");
+    n.extend((0..1000_u16).map(|i| Point {
+        x: i.into(),
+        y: i.into(),
+    }))
+    .expect("write");
+    n.finish().expect("write");
+    f.finish().expect("write");
+    let source = Counted::new(std::fs::read(&path).expect("read"));
+    std::fs::remove_file(&path).ok();
+    let stats = source.stats_handle();
+    let file = block_on(File::open_async(source, ReadOptions::new())).expect("open");
+    let ntuple = block_on(file.rntuple("n")).expect("rntuple");
+    let bytes = |size: BatchSize| {
+        let before = stats().bytes;
+        let mut stream = ntuple.reader().batch_size(size).build().expect("reader");
+        let mut x = Vec::new();
+        while let Some(batch) = next(&mut stream) {
+            x.extend(batch.expect("read").get::<f32>("x").expect("x"));
+        }
+        assert!(x.into_iter().eq((0..1000_u16).map(f32::from)));
+        stats().bytes - before
+    };
+    assert_eq!(bytes(BatchSize::entries(64)), bytes(BatchSize::Cluster));
 }
 
 /// Streams give the sync reader's batches, and so do the cluster readers.

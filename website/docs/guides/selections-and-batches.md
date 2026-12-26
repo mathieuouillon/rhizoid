@@ -171,10 +171,12 @@ them, and the next begins where it ended:
 | | What is cut | Cost |
 |---|---|---|
 | `RNTuple` | a page | none: the reader keeps the page, decoded, for the next batch. At most one for each column |
-| tree | a basket | it is fetched and decompressed again for each batch that holds part of it |
+| tree | a basket | none: the reader keeps the basket, decompressed, for the next batch. At most one for each branch, and no more together than an object may take (`ReadLimits::max_object_bytes`): past that, a basket is read again for each batch that holds part of it |
 
-So small batches of an `RNTuple` are nearly free, and those of a tree should hold a few
-baskets: `rhizoid tree FILE:tree` shows how many entries one has.
+So small batches are nearly free, and a reader takes the memory of a basket or a page
+for each column until it is dropped. `par_batches` and `par_rows` of a tree keep none, as
+its batches may be read in any order: there, a batch should hold a few baskets
+(`rhizoid tree FILE:tree` shows how many entries one has), or a cluster, the default.
 
 ## In parallel
 

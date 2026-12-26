@@ -1,7 +1,8 @@
 //! Benchmarks of the operations users wait on: opening a file, reading a
 //! column (flat and jagged, from a tree and an `RNTuple`, zlib and LZ4, and
 //! as values, as objects read), reading every branch of a wide tree (LZMA
-//! and Zstandard), and writing trees and `RNTuple`s.
+//! and Zstandard), reading trees in batches much smaller than their baskets,
+//! and writing trees and `RNTuple`s.
 //!
 //! ```text
 //! cargo bench -p rhizoid-io --bench io
@@ -21,6 +22,7 @@ use std::path::PathBuf;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rhizoid_io::columnar::Jagged;
 use rhizoid_io::ntuple::RNTupleOptions;
+use rhizoid_io::read::BatchSize;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{Compression, File, FileWriter, ReadOptions, Root, Value, WriteOptions};
 
@@ -29,6 +31,8 @@ const ENTRIES: u64 = 1_000_000;
 /// Entries in the generated files of a wide tree, and in each cluster.
 const WIDE_ENTRIES: u64 = 16_000;
 const WIDE_CLUSTER: u64 = 4_000;
+/// Entries read in small batches.
+const BATCHED: u64 = 100_000;
 /// Rows written per write benchmark.
 const WRITTEN: u64 = 100_000;
 
@@ -227,6 +231,36 @@ fn read_wide(c: &mut Criterion) {
     g.finish();
 }
 
+/// Batches of a few of the entries of a basket: of thousands of narrow
+/// events, and of a cluster of wide ones.
+fn read_batches(c: &mut Criterion) {
+    let [(_, zlib), ..] = files();
+    let [_, (_, wide)] = wide_files();
+    let mut g = c.benchmark_group("read");
+    g.sample_size(10);
+    for (name, path, tree, entries, sizes) in [
+        ("tree_zlib", zlib, "events", BATCHED, [100, 1_000]),
+        ("wide_zstd", wide, "Events", WIDE_CLUSTER, [100, 1_000]),
+    ] {
+        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let tree = file.tree(tree).expect("tree");
+        g.throughput(Throughput::Elements(entries));
+        for size in sizes {
+            let id = BenchmarkId::new(format!("batches_of_{size}"), name);
+            g.bench_function(id, |b| {
+                b.iter(|| {
+                    let reader = tree.reader().limit(entries);
+                    let reader = reader.batch_size(BatchSize::entries(size));
+                    for batch in reader.build().expect("reader") {
+                        black_box(batch.expect("read"));
+                    }
+                });
+            });
+        }
+    }
+    g.finish();
+}
+
 fn write(c: &mut Criterion) {
     let rows: Vec<Event> = (0..WRITTEN).map(event).collect();
     let mut g = c.benchmark_group("write");
@@ -262,5 +296,5 @@ fn write(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, open, read, read_wide, write);
+criterion_group!(benches, open, read, read_wide, read_batches, write);
 criterion_main!(benches);

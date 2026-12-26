@@ -745,6 +745,9 @@ impl SyncReadable for RNTuple {
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         RNTuple::with_source(self, source)
     }
+    fn keeping(&self) -> Self {
+        RNTuple::keeping(self)
+    }
     fn plan(&self, name: &str, _: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         self.target(name)
             .map(|t| RNTuple::plan(self, &t, runs))
@@ -1126,10 +1129,16 @@ impl RNTuple {
     /// A reader of every readable top-level field over every entry, one
     /// batch per cluster; narrow it with the builder's methods.
     pub fn reader(&self) -> ReaderBuilder<Self> {
-        ReaderBuilder::new(Self {
+        ReaderBuilder::new(self.keeping())
+    }
+
+    /// The same `RNTuple`, for a reader: it keeps the pages its batches end
+    /// in.
+    pub(crate) fn keeping(&self) -> Self {
+        Self {
             kept: Some(Arc::default()),
             ..self.clone()
-        })
+        }
     }
 
     /// Where a page's bytes are: its locator, and the checksum after it;
