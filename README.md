@@ -38,9 +38,9 @@ on every push and every night, against what ROOT and uproot read and write.
 - **Measured.** Opens a file in 7 µs and reads a million floats in 1.3 ms,
   where uproot took 6.0 ms and ROOT's `TTreeReader` 46.5 ms (one thread, an
   AMD Ryzen 5 2600, 29 November 2026; [numbers](#performance)).
-- **Any input.** No `unsafe` code; lengths are checked before allocating;
-  the decoders of files and of XRootD's answers are fuzzed every night, and an
-  input that makes one panic is a bug, kept as a test once fixed.
+- **Any input.** No `unsafe` code of its own; lengths are checked before
+  allocating; the decoders of files and of XRootD's answers are fuzzed every
+  night, and an input that makes one panic is a bug, kept as a test once fixed.
 - **Portable.** Linux, macOS, Windows and WebAssembly, tested on every push.
 
 ## What it does
@@ -56,7 +56,7 @@ on every push and every night, against what ROOT and uproot read and write.
 | **Remote and async** | HTTP(S) and WebDAV, XRootD (`root://`, `roots://`, with tokens or GSI) and dCache (`dcap://`, `gsidcap://`) in pure Rust, and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
 | **Compression** | Every codec ROOT writes, read and written in pure Rust: zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm. |
 | **Updates** | Adds objects, subdirectories, trees and their new entries to a file all or nothing: a crash leaves the old file or the new one. |
-| **Untrusted files** | No `unsafe` code; lengths are checked before allocating; the decoders of files are fuzzed every night; a codec's panic is an error. |
+| **Untrusted files** | No `unsafe` code of its own (two codecs, zlib-rs and structured-zstd, [have some](website/docs/internals/safety.md)); lengths are checked before allocating; the decoders of files are fuzzed every night; a codec's panic is an error. |
 
 ## Install
 
@@ -336,7 +336,7 @@ Counts of December 2026:
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, the whole test corpus, 20 fuzz
+every night adds the other ROOT versions, the whole test corpus, 21 fuzz
 targets, a crash harness for updates and benchmarks.
 
 ## Contributing

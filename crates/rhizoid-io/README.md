@@ -109,7 +109,8 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 
 ## Untrusted input
 
-Decoding uses no `unsafe`, returns an error rather than panicking, and
+Decoding uses no `unsafe` of rhizoid's own (the codecs zlib-rs and
+structured-zstd have some), returns an error rather than panicking, and
 checks lengths read from a file against [`ReadLimits`] before allocating.
 A codec's panic is caught and returned as an error, unless the program is
 built with `panic = "abort"`. The decoders are fuzzed nightly.
