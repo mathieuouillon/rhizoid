@@ -348,7 +348,9 @@ hit3 fCharge:short=-1 fId:int=393 fPt:double=13.25 fLayer:int=3
             .expect("put");
         }
         f.finish().expect("update");
-        File::open(&path, ReadOptions::new()).expect("open")
+        // In memory: Windows does not let a file be read while it is updated.
+        let bytes = std::fs::read(&path).expect("read");
+        File::from_source(bytes, ReadOptions::new()).expect("open")
     };
     let back = update(&third, "");
     let mut ours = String::new();
