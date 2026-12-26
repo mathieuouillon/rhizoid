@@ -110,6 +110,12 @@ let file = File::open_url(
   together.
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
+- A read that fails for a reason that may pass (a lost connection, a timeout, an I/O
+  error or an overload of the server) is tried again up to `retries` times, with
+  exponential backoff. Each time takes a new connection from the URL given, so that a
+  manager may choose another replica. The other reads finish on the old connection, which
+  closes with the last of them: there are at most as many connections as reads in flight,
+  and one more.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
 - Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
   `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error: no
@@ -442,6 +448,10 @@ file.finish()?;      // sent here
 | Logins | `unix`, a bearer token over TLS, or an X.509 proxy (`xrootd-gsi`) | what the pool's client carries ([a client of yours](#a-source-of-your-own)) |
 
 The name given to `FileWriter::create_in` is the one the file records as its own.
+`WriteOptions::replace_on_finish` is refused there (`Unsupported`). `HttpSink` and the
+object stores' sink need no such option: the server's file is as it was until `finish`
+sends the new one. With `XrootdSink`, to keep the server's file until the new one is
+complete, write the new one to a local disk, and send it once it is finished.
 A file on an XRootD server is updated with `FileWriter::update_xrootd`. Object
 stores have [their own sink](object-stores.md).
 

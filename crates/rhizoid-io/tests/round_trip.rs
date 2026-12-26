@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Named;
 use rhizoid_io::{
-    DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Strictness, UpdateOptions,
-    WriteOptions,
+    DiagnosticKind, ErrorKind, File, FileOffset, FileWriter, ReadOptions, Strictness,
+    UpdateOptions, WriteOptions,
 };
 
 struct TempDir(PathBuf);
@@ -92,6 +92,113 @@ fn unclosed_file_is_recovered_by_default() {
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].kind(), DiagnosticKind::Recovered);
     assert_eq!(file.keys().count(), 0);
+}
+
+/// A file that was not closed is not sound, though no record in it is
+/// damaged: its check says why, in the words of the diagnostic.
+#[test]
+fn a_recovered_file_fails_its_check() {
+    let dir = TempDir::new("check-unclosed");
+    let path = dir.path("u.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("n", &Named::new("n", "kept")).expect("put");
+    drop(f);
+    let (file, keys) = recovered(&path);
+    assert_eq!(keys, ["n"]);
+    let report = file.check().expect("check");
+    assert_eq!(report.errors, []);
+    assert_eq!(report.stopped, None);
+    assert_eq!(report.recovered.as_ref(), file.diagnostics().first());
+    assert!(!report.is_ok(), "{report:?}");
+}
+
+/// The bytes of a closed file with one key, and where its free list is.
+fn closed(tag: &str) -> (Vec<u8>, usize) {
+    let dir = TempDir::new(tag);
+    let path = dir.path("c.root");
+    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    f.put("n", &Named::new("n", "kept")).expect("put");
+    f.finish().expect("finish");
+    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let free = usize::try_from(file.header().seek_free().get()).expect("small");
+    (std::fs::read(&path).expect("read"), free)
+}
+
+/// Writes `value` at `at`, as a file's header and keys hold a small place.
+fn put_u32(bytes: &mut [u8], at: usize, value: usize) {
+    let value = u32::try_from(value).expect("small");
+    bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+const NOT_CLOSED: &str = "the file was not closed, and what was written after its last save is \
+                          lost: it has no list of free space for its end, ";
+
+/// A file whose header names no free list was saved (ROOT's
+/// `AutoSave("SaveSelf")`) and not closed: it opens without recovery, and
+/// is not sound.
+#[test]
+fn a_file_saved_but_not_closed_fails_its_check() {
+    let (mut bytes, free) = closed("check-saved");
+    let end = bytes.len();
+    assert!(free > 0);
+    put_u32(&mut bytes, 16, 0); // fSeekFree
+    put_u32(&mut bytes, 20, 0); // fNbytesFree
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    assert_eq!(file.diagnostics(), []);
+    let report = file.check().expect("check");
+    let said = format!("{NOT_CLOSED}{end:#x}");
+    assert_eq!(report.errors, [(FileOffset::new(0), said)]);
+    assert_eq!(report.recovered, None);
+    assert!(!report.is_ok(), "{report:?}");
+}
+
+/// The same of a file that was closed, then updated and saved: its free
+/// list is the old one, which calls the new records free space. They are
+/// checked all the same.
+#[test]
+fn a_file_updated_and_saved_but_not_closed_fails_its_check() {
+    let (mut bytes, free) = closed("check-updated");
+    let sound = File::from_source(bytes.clone(), ReadOptions::new()).expect("open");
+    let before = sound.check().expect("check");
+    assert!(before.is_ok(), "{before:?}");
+    // One more record, a copy of the last, and the end after it.
+    let old_end = bytes.len();
+    bytes.extend_from_within(free..);
+    put_u32(&mut bytes, old_end + 18, old_end); // its fSeekKey
+    let end = bytes.len();
+    put_u32(&mut bytes, 12, end); // fEND
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    assert_eq!(file.diagnostics(), []);
+    let report = file.check().expect("check");
+    let at = FileOffset::new(u64::try_from(free).expect("small"));
+    assert_eq!(report.errors, [(at, format!("{NOT_CLOSED}{end:#x}"))]);
+    assert_eq!((report.records, report.gaps), (before.records + 1, 0));
+}
+
+/// ROOT 6.18 closed files whose free list says the free space starts 10
+/// bytes before their end (`uproot-issue261.root`): they are sound.
+#[test]
+fn a_free_list_that_ends_the_file_is_current() {
+    let (mut bytes, _) = closed("check-ten-bytes");
+    let end = bytes.len();
+    // The last 8 bytes are the first and last places of its one segment.
+    let first = u32::from_be_bytes(bytes[end - 8..end - 4].try_into().expect("four"));
+    assert_eq!(usize::try_from(first).expect("small"), end);
+    put_u32(&mut bytes, end - 8, end - 10);
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
+}
+
+/// Bytes after the end the header gives, which a stopped update leaves, are
+/// not the file's: it is as it was last saved, whole.
+#[test]
+fn bytes_after_the_end_do_not_fail_a_check() {
+    let (mut bytes, _) = closed("check-after-end");
+    bytes.extend_from_slice(&[7; 50]);
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let report = file.check().expect("check");
+    assert!(report.is_ok(), "{report:?}");
 }
 
 /// Makes the file at `path` as an unclosed file that ROOT wrote: its header

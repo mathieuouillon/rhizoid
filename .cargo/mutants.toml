@@ -117,7 +117,7 @@ exclude_re = [
     "replace > with >= in <impl ReadAt for std::fs::File>::read_at",
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: replace << with >>$",
     # A free segment that ends at fEND is not inside a gap either.
-    "replace < with <= in open_sink",
+    "replace < with <= in free_inside",
     # Cutting a file to the length it already has changes nothing.
     "replace > with >= in commit_steps",
     # Loops for ever: a timeout, where a test would catch a wrong result.
@@ -299,6 +299,7 @@ exclude_re = [
     "known\\.rs:\\d+:23: replace > with >= in table",
     # Built only for wasm32, not the system the mutants run on.
     "stack\\.rs:\\d+:\\d+: replace deeper -> Result<R> with Ok\\(Default::default\\(\\)\\)",
+    "time\\.rs:\\d+:\\d+: replace (.* in )?wasm::system_time",
     # A test helper that goes some way down the stack: what the test checks
     # holds at any depth it stops at.
     "streamer/stack\\.rs:\\d+:(39: replace > with (<|>=)|47: replace \\+ with -|55: replace / with %) in tests::plain_down$",
@@ -394,8 +395,6 @@ exclude_re = [
     # Baskets written here and ROOT's have large keys; the check differs only
     # for a file past 2 GiB, which no test can write.
     "(delete !|replace && with \\|\\|) in WritableFile::place_basket",
-    # Built for other systems than the one the mutants run on (not Unix).
-    "replace lock -> Result<LockGuard> with Ok\\(Default::default\\(\\)\\)",
     # A blob starts inside a record. An offset at the end of one record is the
     # start of the next, which is the one found.
     "update\\.rs:\\d+:27: replace < with <= in payload",
@@ -499,7 +498,7 @@ exclude_re = [
     # run on. Only they have a loop; the whole functions are anchored on
     # their lines, as the Unix versions have the same name and column.
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: (delete !|replace match guard e\\.kind\\(\\) == io::ErrorKind::Interrupted with (true|false)|replace (\\+=|==) with (-=|\\*=|!=)) in (read_exact_at|write_all_at)$",
-    "rhizoid-source/src/lib\\.rs:(239|261|565|582):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "rhizoid-source/src/lib\\.rs:(241|263|567|584):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # When the buffer is already exactly as long as the write's end, the
     # resize is to the length it already has, so nothing changes.
     "replace < with <= in <impl WriteAt for Vec<u8>>::write_all_at",

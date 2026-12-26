@@ -30,10 +30,10 @@ pub(crate) mod write;
 
 pub use write::{FloatPrecision, RNTupleOptions, RNTupleWriter};
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ops::Range;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rhizoid_source::FileOffset;
@@ -43,7 +43,9 @@ use crate::compress;
 use crate::core::error::{Context, Error, Result};
 use crate::core::names::instead;
 use crate::file::File;
-use crate::read::{EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, sealed};
+use crate::read::{
+    EntrySelection, Readable, ReaderBuilder, SyncReadable, Wanted, inside, sealed, touching,
+};
 use crate::streamer::{self, Scalar, Scalars, Value};
 use crate::tree::{PRINTED_DEPTH, union, write_table};
 use rhizoid_source::ReadAt;
@@ -660,8 +662,7 @@ fn entries_of(c: &Cluster) -> Range<u64> {
 
 /// Whether `r` has anything of `ranges`, which are sorted.
 fn meets(ranges: &[Range<u64>], r: &Range<u64>) -> bool {
-    let next = ranges.get(ranges.partition_point(|other| other.end <= r.start));
-    next.is_some_and(|next| next.start < r.end)
+    touching(ranges, r).next().is_some()
 }
 
 impl sealed::Sealed for RNTuple {}
@@ -1175,10 +1176,7 @@ impl RNTuple {
             return Need::Clusters;
         }
         needs.reached |= level + 1 == needs.levels;
-        let reading = Reading {
-            ntuple: self,
-            left: Cell::new(self.file.read_budget()),
-        };
+        let reading = Reading::new(self, self.file.read_budget());
         let mut items = of(&reading, ranges).unwrap_or_default();
         // No items are read too: of the page they would be in.
         items.retain(|r| r.start <= r.end);
@@ -1568,10 +1566,7 @@ impl RNTuple {
     ) -> Result<Column> {
         let runs = selection.resolve(self.inner.entries)?;
         self.interpretation_at(target)?;
-        let reading = Reading {
-            ntuple: self,
-            left: Cell::new(self.file.read_budget()),
-        };
+        let reading = Reading::new(self, self.file.read_budget());
         let wanted = runs.iter().fold(0_usize, |n, r| {
             n.saturating_add(usize::try_from(r.end - r.start).unwrap_or(usize::MAX))
         });
@@ -1619,12 +1614,40 @@ impl RNTuple {
 struct Reading<'a> {
     ntuple: &'a RNTuple,
     left: Cell<u64>,
+    /// The sub-fields of records whose columns are counted.
+    named: RefCell<HashSet<u32>>,
+    /// The page of each column that the last run of entries ended in, for
+    /// the next run (`kept` is of a reader only, and its threads share it).
+    last: RefCell<HashMap<u32, LastPage>>,
+}
+
+/// Which page of an `RNTuple`: its cluster, its column and its first element.
+type PageAt = (usize, u32, u64);
+
+/// A page decoded and counted, for the runs of entries that follow.
+struct LastPage {
+    at: PageAt,
+    data: Arc<Decoded>,
+    /// How many more elements runs may take before they are counted.
+    left: u64,
 }
 
 impl core::ops::Deref for Reading<'_> {
     type Target = RNTuple;
     fn deref(&self) -> &RNTuple {
         self.ntuple
+    }
+}
+
+impl<'a> Reading<'a> {
+    /// A read that may decode to `left` bytes.
+    fn new(ntuple: &'a RNTuple, left: u64) -> Self {
+        Self {
+            ntuple,
+            left: Cell::new(left),
+            named: RefCell::default(),
+            last: RefCell::default(),
+        }
     }
 }
 
@@ -1641,10 +1664,60 @@ impl Reading<'_> {
         Ok(())
     }
 
+    /// Counts what `ranges` (sorted) take of a page of `elements`, and gives how many
+    /// more of them the next runs may take before they are counted. The page
+    /// counts whole when it is decoded, not again for each run: runs have no
+    /// element in common, so all of them together take no more than it has.
+    /// Those of a damaged file, whose offsets go back to elements already
+    /// taken, do, and that counts.
+    fn spend_page(
+        &self,
+        at: PageAt,
+        elements: u64,
+        ranges: &[Range<u64>],
+        width: usize,
+    ) -> Result<u64> {
+        let (_, column, start) = at;
+        let last = self.last.borrow().get(&column).map(|p| (p.at, p.left));
+        let left = match last {
+            Some((last, left)) if last == at => left,
+            _ => {
+                self.spend(elements, width)?;
+                elements
+            }
+        };
+        let page = start..start.saturating_add(elements);
+        let taken = inside(ranges, &page).fold(0_u64, |taken, r| {
+            taken.saturating_add(r.end.saturating_sub(r.start))
+        });
+        self.spend(taken.saturating_sub(left), width)?;
+        Ok(left.saturating_sub(taken))
+    }
+
     /// A page that was kept, decoded.
-    fn kept_page(&self, column: u32, page: &format::Page) -> Option<Arc<Decoded>> {
+    fn kept_page(&self, at: PageAt, page: &format::Page) -> Option<Arc<Decoded>> {
+        let (_, column, _) = at;
+        if let Some(last) = self.last.borrow().get(&column)
+            && last.at == at
+        {
+            return Some(Arc::clone(&last.data));
+        }
         let kept = self.kept.as_ref()?;
         decoded(&kept.before, column, page).or_else(|| decoded(&kept.last(), column, page))
+    }
+
+    /// Keeps the last page read of a column if there is `more` in it to read.
+    /// One read to its end is not: read again, it is counted again.
+    fn keep(&self, page: format::Page, last: LastPage, more: bool) {
+        let (_, column, _) = last.at;
+        if !more {
+            self.last.borrow_mut().remove(&column);
+            return;
+        }
+        if let Some(kept) = &self.kept {
+            kept.last().insert(column, (page, Arc::clone(&last.data)));
+        }
+        self.last.borrow_mut().insert(column, last);
     }
 
     /// Fetches and decodes the pages of a column that hold `range`.
@@ -1653,11 +1726,17 @@ impl Reading<'_> {
     }
 
     /// The same of several ranges, sorted: each page once.
-    fn segments_of(&self, alts: &[u32], ranges: &[Range<u64>]) -> Result<Vec<Segment>> {
-        let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+    fn segments_of(&self, alts: &[u32], wanted: &[Range<u64>]) -> Result<Vec<Segment>> {
+        let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else {
             return Ok(Vec::new());
         };
         let range = first.start..last.end;
+        // Offsets are read from the one before the first, which may be the
+        // last of the run before.
+        let after_first: Vec<_> = wanted
+            .iter()
+            .map(|r| r.start.saturating_add(1)..r.end)
+            .collect();
         let m = &self.inner.model;
         let mut plan = Vec::new();
         for (c, cl) in m.clusters.iter().enumerate() {
@@ -1670,20 +1749,20 @@ impl Reading<'_> {
             };
             for page in &cp.pages {
                 let end = start + page.elements;
-                if meets(ranges, &(start..end)) && page.elements > 0 {
-                    plan.push((c, col, start, *page));
+                if meets(wanted, &(start..end)) && page.elements > 0 {
+                    plan.push(((c, col, start), *page));
                 }
                 start = end;
             }
         }
         let plan: Vec<_> = plan
             .into_iter()
-            .map(|(c, col, start, page)| (c, col, start, page, self.kept_page(col, &page)))
+            .map(|(at, page)| (at, page, self.kept_page(at, &page)))
             .collect();
         let ranges: Vec<Range<FileOffset>> = plan
             .iter()
             .filter(|(.., kept)| kept.is_none())
-            .map(|(_, _, _, p, _)| self.page_range(p))
+            .map(|(_, p, _)| self.page_range(p))
             .collect();
         let fetched = if ranges.is_empty() {
             Vec::new()
@@ -1696,19 +1775,23 @@ impl Reading<'_> {
         // limits is found before one that is damaged; of damaged pages,
         // the first is.
         let mut jobs = Vec::with_capacity(plan.len());
-        for (c, col, start, page, kept) in plan {
+        for (at, page, kept) in plan {
             let rec = m
-                .column(col)
+                .column(at.1)
                 .ok_or_else(|| Error::malformed("page of an unknown column"))?;
             // Bits and packed numbers take more once decoded.
             let width = pages::scalar_of(rec.kind).map_or(16, Scalar::size);
+            let own = if pages::is_index(rec.kind) {
+                &after_first
+            } else {
+                wanted
+            };
             let spend = || {
                 self.elements(page.elements, width)?;
-                self.spend(page.elements, width)
+                self.spend_page(at, page.elements, own, width)
             };
-            let work = if let Some(data) = kept {
-                spend()?;
-                PageWork::Kept(data)
+            let (left, work) = if let Some(data) = kept {
+                (spend()?, PageWork::Kept(data))
             } else {
                 let Some(bytes) = fetched.next() else { break };
                 // A page in several keys: its first was fetched; all of it.
@@ -1733,31 +1816,37 @@ impl Reading<'_> {
                 if expected > self.file.max_object_bytes() {
                     return Err(Error::limit_exceeded(format!("a page of {expected} bytes")));
                 }
-                spend()?;
-                PageWork::Decode {
+                let work = PageWork::Decode {
                     bytes,
                     rec: rec.clone(),
                     expected,
-                }
+                };
+                (spend()?, work)
             };
-            jobs.push((c, col, start, page, rec.kind, work));
+            jobs.push((at, page, rec.kind, left, work));
         }
-        let decoded = crate::par_map(&jobs, |(.., page, _, work)| decode_page(page, work));
+        let decoded = crate::par_map(&jobs, |(_, page, .., work)| decode_page(page, work));
         let mut out = Vec::with_capacity(jobs.len());
         let mut last = None;
-        for ((c, col, start, page, kind, _), data) in jobs.into_iter().zip(decoded) {
+        for ((at, page, kind, left, _), data) in jobs.into_iter().zip(decoded) {
             let data = data?;
+            let (cluster, _, start) = at;
             // The next batch needs the rest of it, or the last of its offsets.
             let more = start + page.elements > range.end || pages::is_index(kind);
-            last = more.then(|| (col, page, Arc::clone(&data)));
+            let kept = LastPage {
+                at,
+                data: Arc::clone(&data),
+                left,
+            };
+            last = Some((page, kept, more));
             out.push(Segment {
-                cluster: c,
+                cluster,
                 start,
                 data,
             });
         }
-        if let (Some(kept), Some((col, page, data))) = (&self.kept, last) {
-            kept.last().insert(col, (page, data));
+        if let Some((page, last, more)) = last {
+            self.keep(page, last, more);
         }
         Ok(out)
     }
@@ -2166,7 +2255,10 @@ impl Reading<'_> {
                 .fields
                 .get(usize::try_from(child).unwrap_or(usize::MAX))
                 .ok_or_else(|| Error::malformed("unknown field"))?;
-            self.spend(1, size_of::<(String, Column)>() + field.name.len())?;
+            // Once: the columns of all the runs of entries become one.
+            if self.named.borrow_mut().insert(child) {
+                self.spend(1, size_of::<(String, Column)>() + field.name.len())?;
+            }
             fields.push((field.name.clone(), self.column(child, range.clone())?));
         }
         if children.is_empty() {
@@ -2860,10 +2952,7 @@ mod tests {
                 continue;
             }
             let within = |left: u64| {
-                let reading = Reading {
-                    ntuple: &nt,
-                    left: Cell::new(left),
-                };
+                let reading = Reading::new(&nt, left);
                 let out = reading.column(field.id, 0..nt.len());
                 out.map(|_| left - reading.left.get())
             };
@@ -2875,6 +2964,39 @@ mod tests {
             read += 1;
         }
         assert!(read > 10, "{read} fields");
+    }
+
+    /// Entries read one by one, in the runs of one read, count for no more
+    /// than all of them together: the offset where a list of one ends and
+    /// that of the next starts is read for both, and counted once.
+    #[test]
+    fn entries_apart_count_as_together() {
+        let mut nested = 0;
+        for name in ["root_ntuple_types", "root_ntuple_soa", "root_ntuple_std"] {
+            let path = format!("{}/tests/data/{name}.root", env!("CARGO_MANIFEST_DIR"));
+            let file = File::open(path, ReadOptions::new()).expect("open");
+            let root = file.root();
+            let mut keys = root.keys().map(|k| k.name().to_owned());
+            let nt = keys.find_map(|k| file.rntuple(&k).ok());
+            let nt = nt.expect("an RNTuple");
+            for field in nt.fields() {
+                if field.field_type().is_err() {
+                    continue;
+                }
+                let takes = |runs: Vec<Range<u64>>| {
+                    let reading = Reading::new(&nt, u64::MAX);
+                    for run in runs {
+                        reading.column(field.id, run).expect("read");
+                    }
+                    u64::MAX - reading.left.get()
+                };
+                let whole = takes(core::iter::once(0..nt.len()).collect());
+                let apart = takes((0..nt.len()).map(|i| i..i + 1).collect());
+                assert!(apart <= whole, "{name} {}: {apart}, {whole}", field.name());
+                nested += usize::from(field.type_name().starts_with("std::vector<std::vector"));
+            }
+        }
+        assert!(nested > 0, "no list of lists");
     }
 
     /// What a read counts, to the byte: columns and their names, strings,
@@ -2952,10 +3074,7 @@ mod tests {
             }),
         };
         let counted = |name: &str, range: Range<u64>| {
-            let reading = Reading {
-                ntuple: &ntuple,
-                left: Cell::new(u64::MAX),
-            };
+            let reading = Reading::new(&ntuple, u64::MAX);
             let id = ntuple.find_field(name).expect(name).id;
             reading.column(id, range).expect(name);
             usize::try_from(u64::MAX - reading.left.get()).expect("small")
@@ -2964,6 +3083,16 @@ mod tests {
         // Three of ten elements: their number counts, not where they are.
         let record = (member + 1) + (member + 3) + 3 * (4 + 4);
         assert_eq!(counted("record", 2..5), record);
+        // In two runs too: the sub-fields' columns count once a read.
+        let reading = Reading::new(&ntuple, u64::MAX);
+        let id = ntuple.find_field("record").expect("record").id;
+        for run in [2..3, 4..6] {
+            reading.column(id, run).expect("record");
+        }
+        assert_eq!(
+            u64::MAX - reading.left.get(),
+            u64::try_from(record).expect("small")
+        );
         assert_eq!(counted("empty", 2..5), 3 * size_of::<Value>());
         assert_eq!(counted("text", 2..5), 3 * size_of::<String>());
         let pick = size_of::<Option<(usize, u64)>>();
@@ -3108,7 +3237,9 @@ mod tests {
             {
                 keys.push(k.seek_key.get() + u64::from(k.key_len));
             }
-        });
+            Ok(())
+        })
+        .expect("walk");
         std::fs::remove_dir_all(&dir).ok();
         // A page of 4104 bytes is in five keys of 1024.
         assert!(keys.len() > 5, "{keys:?}");
@@ -3356,6 +3487,59 @@ mod tests {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root")
     }
 
+    /// A page counts whole once, however many runs of entries it is read
+    /// for; past as many elements as it has, those of runs that take them
+    /// again count, as those of a page decoded again do.
+    #[test]
+    fn pages_count_once_for_all_the_runs() {
+        let ntuple = ntuple_of(model(Vec::new(), Vec::new()), 0);
+        let reading = Reading::new(&ntuple, 1000);
+        let page = format::Page {
+            elements: 10,
+            checksum: false,
+            locator: format::Locator::new(0, 0),
+        };
+        // Takes `range` of the page of ten 8-byte elements at `at`, kept
+        // when there is `more`: what is left of the budget.
+        let take = |at: PageAt, range: Range<u64>, more: bool| {
+            let left = reading
+                .spend_page(at, 10, core::slice::from_ref(&range), 8)
+                .expect("within");
+            let data = Arc::new(Decoded::Values(Scalars::U64(Vec::new())));
+            reading.keep(page, LastPage { at, data, left }, more);
+            reading.left.get()
+        };
+        let at = (0, 0, 20);
+        assert_eq!(take(at, 0..24, true), 920);
+        assert_eq!(take(at, 25..27, true), 920);
+        assert_eq!(take(at, 26..30, true), 920);
+        // Ten are taken: a damaged file's offsets go back to five of them.
+        assert_eq!(take(at, 25..40, true), 880);
+        // Another cluster's, another column's; that of the first is kept.
+        assert_eq!(take((1, 0, 20), 20..21, true), 800);
+        assert_eq!(take((1, 1, 20), 20..21, true), 720);
+        assert_eq!(take((1, 0, 20), 21..22, true), 720);
+        // Read to its end: decoded again, it counts again.
+        assert_eq!(take((1, 0, 20), 22..30, false), 720);
+        assert_eq!(take((1, 0, 20), 22..30, true), 640);
+        assert_eq!(take((1, 0, 30), 30..31, true), 560);
+        // More than is left is refused.
+        reading.left.set(79);
+        let e = reading.spend_page(at, 10, core::slice::from_ref(&(20..21)), 8);
+        let e = e.expect_err("over");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded);
+    }
+
+    /// A cluster of no entry gives no batch, inside a run of entries too.
+    #[test]
+    fn clusters_of_no_entry_give_no_batch() {
+        let mut ntuple = ntuple_of(model(Vec::new(), Vec::new()), 10);
+        let inner = Arc::get_mut(&mut ntuple.inner).expect("the only one");
+        inner.clusters = vec![0..5, 5..5, 5..10];
+        let reader = ntuple.reader().build().expect("reader");
+        assert_eq!(reader.size_hint(), (2, Some(2)));
+    }
+
     /// A page is read for a range that has any of its elements, or an empty
     /// one inside it; not for ranges that only touch it.
     #[test]
@@ -3512,10 +3696,7 @@ mod tests {
         let columns = vec![column(0, 0x0F), column(1, 0x0C), column(2, 0x0C)];
         let pages = vec![no_pages(None), no_pages(None), no_pages(None)];
         let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(10, pages)]), 10);
-        let reading = || Reading {
-            ntuple: &ntuple,
-            left: Cell::new(u64::MAX),
-        };
+        let reading = || Reading::new(&ntuple, u64::MAX);
         let spent = |r: &Reading<'_>| usize::try_from(u64::MAX - r.left.get()).expect("small");
         let member = size_of::<(String, Column)>();
         for range in [0..3, 5..8] {
@@ -3551,10 +3732,7 @@ mod tests {
             no_pages(Some(u64::MAX - index)),
         ];
         let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(1, pages)]), 1);
-        let reading = Reading {
-            ntuple: &ntuple,
-            left: Cell::new(u64::MAX),
-        };
+        let reading = Reading::new(&ntuple, u64::MAX);
         let e = reading.column(0, 0..1).expect_err("past the last");
         assert_eq!(
             (e.kind(), e.to_string()),
@@ -3680,10 +3858,7 @@ mod tests {
             no_pages(Some(0)),
         ];
         let ntuple = ntuple_of(model_in(fields, columns, vec![cluster_of(1, pages)]), 1);
-        let reading = Reading {
-            ntuple: &ntuple,
-            left: Cell::new(u64::MAX),
-        };
+        let reading = Reading::new(&ntuple, u64::MAX);
         let read = reading.column(0, 0..1).expect("read");
         let Column::Union { tags, .. } = &read else {
             unreachable!("not a variant: {read:?}");

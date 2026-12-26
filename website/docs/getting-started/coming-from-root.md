@@ -39,6 +39,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
 | New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root", WriteOptions::new())` |
+| New file, the old one kept until it is complete | – | – | `FileWriter::create("a.root", WriteOptions::new().replace_on_finish(true))` |
 | Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root", UpdateOptions::new())` |
 | Object | `h.Write()` | `f["h"] = h` | `f.put("h", &h)?` |
 | Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |

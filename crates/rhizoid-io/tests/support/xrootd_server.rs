@@ -261,6 +261,19 @@ impl Write for Conn {
     }
 }
 
+/// Reads the server refuses beside others that wait: see
+/// [`Behaviour::refuse`].
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Refuse {
+    /// The offset of the `kXR_read`s refused.
+    pub(crate) at: u64,
+    /// How: an error of this code, or (`None`) a redirect to this server.
+    pub(crate) error: Option<i32>,
+    /// While more than 0, answers to the other `kXR_read`s are held (without TLS); each
+    /// refusal takes one, and the last sends what is held.
+    pub(crate) left: usize,
+}
+
 /// What the server does; change it while it runs.
 #[derive(Debug, Default)]
 pub(crate) struct Behaviour {
@@ -293,6 +306,9 @@ pub(crate) struct Behaviour {
     pub(crate) gsi_users: Mutex<Vec<String>>,
     /// Redirect every open to this port (with `?token=secret`).
     pub(crate) redirect_to: AtomicU16,
+    /// Redirect each open to the next of these ports, the last again and
+    /// again: a manager's choice of replicas.
+    pub(crate) replicas: Mutex<Vec<u16>>,
     /// Refuse opens without `token=secret` in the CGI.
     pub(crate) require_token: AtomicBool,
     /// Answer opens without the stat (the client then asks `kXR_stat`).
@@ -312,6 +328,12 @@ pub(crate) struct Behaviour {
     pub(crate) stall_next: AtomicUsize,
     /// Redirect the next N data requests to this same server.
     pub(crate) redirect_read_next: AtomicUsize,
+    /// Refuse the reads at one offset, the others in flight meanwhile.
+    pub(crate) refuse: Mutex<Option<Refuse>>,
+    /// Answers held for [`refuse`](Self::refuse), in all.
+    pub(crate) held_reads: AtomicU64,
+    /// Those answers, and where they go.
+    pub(crate) held_answers: Mutex<Vec<(TcpStream, Vec<u8>)>>,
     /// Add this to the size reported for opens.
     pub(crate) size_skew: AtomicU64,
     /// Return this many bytes too few for the next N `kXR_read`s.
@@ -515,6 +537,13 @@ fn error(sid: [u8; 2], code: i32, message: &str) -> Vec<u8> {
     frame(sid, ERROR, &body)
 }
 
+/// A redirect to this server, at `port`.
+fn redirect(sid: [u8; 2], port: u16) -> Vec<u8> {
+    let mut body = i32::from(port).to_be_bytes().to_vec();
+    body.extend_from_slice(b"127.0.0.1");
+    frame(sid, REDIRECT, &body)
+}
+
 fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes(b.try_into().expect("4 bytes"))
 }
@@ -600,6 +629,23 @@ fn serve(
             }
         }
         let is_data = matches!(request, 3013 | 3025);
+        if request == 3013
+            && let Some(refuse) = lock(&b.refuse).as_mut()
+            && be64(&params[4..12]) == refuse.at
+        {
+            stream.write_all(&match refuse.error {
+                Some(code) => error(sid, code, "refused"),
+                None => redirect(sid, port),
+            })?;
+            refuse.left = refuse.left.saturating_sub(1);
+            if refuse.left == 0 {
+                for (mut to, answer) in std::mem::take(&mut *lock(&b.held_answers)) {
+                    // The client may be gone.
+                    let _ = to.write_all(&answer);
+                }
+            }
+            continue;
+        }
         if is_data {
             if take(&b.drop_next) {
                 stream.shutdown()?;
@@ -628,9 +674,7 @@ fn serve(
                 continue;
             }
             if take(&b.redirect_read_next) {
-                let mut body = i32::from(port).to_be_bytes().to_vec();
-                body.extend_from_slice(b"127.0.0.1");
-                stream.write_all(&frame(sid, REDIRECT, &body))?;
+                stream.write_all(&redirect(sid, port))?;
                 continue;
             }
         }
@@ -808,7 +852,16 @@ fn serve(
                 } else {
                     assert_eq!(options & 0x0010, 0x0010, "kXR_open_read");
                 }
-                let to = b.redirect_to.load(Ordering::Relaxed);
+                let mut to = b.redirect_to.load(Ordering::Relaxed);
+                {
+                    let mut replicas = lock(&b.replicas);
+                    if let Some(&next) = replicas.first() {
+                        to = next;
+                        if replicas.len() > 1 {
+                            replicas.remove(0);
+                        }
+                    }
+                }
                 let there = lock(&b.written).contains_key(path) || files.contains_key(path);
                 if (new || update) && to == 0 {
                     if path.starts_with("/readonly/") {
@@ -1033,6 +1086,17 @@ fn serve(
             attn.extend_from_slice(&joined);
             stream.write_all(&frame([0, 0], ATTN, &attn))?;
             continue;
+        }
+        if request == 3013
+            && let Conn::Plain(to) = &stream
+        {
+            // Locked until it is held: the last refusal sends what is.
+            let refuse = lock(&b.refuse);
+            if refuse.is_some_and(|r| r.left > 0) {
+                lock(&b.held_answers).push((to.try_clone()?, out));
+                b.held_reads.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
         }
         stream.write_all(&out)?;
         if is_data && take(&b.hangup_after_next) {

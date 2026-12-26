@@ -6,6 +6,13 @@ All notable changes, per release.
 
 ### Added
 
+- **A failed rerun can keep the earlier output.** With
+  `WriteOptions::replace_on_finish(true)`, `FileWriter::create` writes
+  `.NAME.rhizoid-new` beside the file, and `finish` renames it over the
+  file, which is as it was until then, and after an error, an `abort`, a
+  drop or a panic. The default is unchanged: `create` empties the file at
+  once, which the quick start and the README now say.
+  `FileWriter::create_in` refuses the option (`Unsupported`).
 - **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
   struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
   their record type that is on disk, and sub-fields a schema extension adds
@@ -17,9 +24,47 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
+- **Project:** the benchmarks read a wide tree, every one of 169 branches
+  shaped like CMS's NanoAOD, with LZMA (`read/wide/lzma`) and Zstandard
+  (`read/wide/zstd`), in rhizoid, uproot and ROOT. The others read one
+  branch of zlib or LZ4, and did not show that ROOT reads such files
+  faster on one thread.
+- `with_entries` on histograms and profiles gives the number of fills as
+  they are built. Without it ROOT says a histogram built from cells has 0
+  entries, mean 0 and standard deviation 0, as it did of the README's; with
+  it, ROOT computes the mean and the standard deviation from the bins
+  (checked with ROOT 6.42 in 1D, 2D and 3D). The examples of the docs use it.
+  The docs of profiles now say to give their sums of squares (`with_sumw2`),
+  without which ROOT 6.42 crashes, and the recipe that merges histograms
+  refuses a pair of which only one has its sums, where its mean was wrong.
+- **Columns that share a counter.** `TreeOptions::counters([("Muon_*",
+  "nMuon")])` names the branch that counts columns of lists, in `put_tree`
+  and `tree_columns`, where each had one of its own (`n_Muon_pt`). The
+  counter may be a column too, whose values are checked, or is made from
+  the lists. `Tree::counters` gives those of a tree that is read, so a skim
+  keeps its layout: one of a NanoAOD file has its 1,504 branches, where it
+  had 1,967. The skim recipe shows it.
 
 ### Changed
 
+- **Zstandard is read by structured-zstd**, which already wrote it, in place
+  of ruzstd: about 1550 MB/s against 345 MB/s on the baskets of a CMS file
+  (one thread of a Ryzen 7 9700X). The price is that a file's bytes reach
+  a decoder with hundreds of `unsafe` blocks, where ruzstd has a few dozen;
+  the safety page says what stands against a mistake there, and a new fuzz target, `zstd_frames`,
+  compares the two decoders. A frame is now decoded straight into its
+  block's room, so the window it claims is never allocated: frames with a
+  window of more than 128 MiB, which were refused, read. A damaged frame
+  that holds another size than it declares, sets a reserved bit, or has
+  Huffman data that do not end where they should, is an error; ruzstd let
+  them pass. One with Huffman codes of 12 bits, which ruzstd refused, can
+  read.
+- `merge` and `compact` refuse (`InvalidInput`) to replace a link to a file
+  that is not there, which they replaced by the new file, and what is not a
+  regular file. They sync the directory once the new file is in place, as a
+  `copy_on_write` update does. Where files cannot be locked (some network
+  filesystems), they replace a file without a lock, as `create` does,
+  instead of failing.
 - Several columns read together from a remote file are fetched in one
   request, not one for each: a batch of `reader`, `rows`, `par_batches` or
   `par_rows`, of a tree, an `RNTuple` or a chain, and `read_columns`. 152
@@ -52,9 +97,83 @@ All notable changes, per release.
   excluded in `.cargo/mutants.toml` with its reason; the item leaves the
   roadmap. The tests need one more ROOT fixture, arrays counted by 64-bit
   leaves (`root_counter_64.root`).
+- **Project:** a pull request no longer waits for its mutants, which took
+  half an hour and up to 75 minutes: they are tested the night after the
+  merge, or by hand on the branch. The suite on macOS and Windows runs in
+  a job of its own (`test`), beside clippy and the builds with fewer
+  features, the longest tests first, and the longest test with ROOT is four
+  that run side by side.
 
 ### Fixed
 
+- Writing a file with the default options works on `wasm32-unknown-unknown`
+  (the browser, Node), where it panicked with "time not implemented on this
+  platform". With the `async` feature, the date and the random UUIDs come
+  from JavaScript (`js-sys`, which that feature's dependencies already
+  use). Without it, there is no clock, and the fixed date and zero UUIDs of
+  `WriteOptions::reproducible` are always written, as its documentation and
+  the WASM guide say. The WASM tests now write files too.
+- A URL given to a call that takes a local path is an error that says so, and
+  what to call instead, with the feature it needs: `File::open` names
+  `File::open_url`; `Chain::open` and `Chain::glob`, `from_fn`;
+  `FileWriter::create`, `HttpSink`, `XrootdSink` or `ObjectStoreSink`; `merge`,
+  `compact` and the command's `new`, a local copy. They said "No such file or
+  directory" alone. A local path with `://` in it still opens.
+- The first example of the README and of the website reads a tree of any
+  length: `read(0..1000)` is an error for one of fewer entries. The install
+  lines of `rhizoid-io`'s and `rhizoid-cli`'s READMEs, and of the API pages of
+  `rhizoid-io` and `rhizoid-source`, give the tag of a release: they named
+  versions on crates.io, where nothing is yet.
+- **A read that fails while a file is opened is returned as its error.**
+  A refused request (403, 412), a server that stays unavailable (503) or a
+  lost connection was taken for a file not closed: `File::open`,
+  `open_url` and `from_source` then gave a file with only the keys that
+  could be reached, and a diagnostic. Only bytes that are there and wrong,
+  or a file that is too short, are recovered from, and a read that fails
+  during the recovery is an error too. Strict reading, and updates, said of
+  an answer cut short (`UnexpectedEof`) that the file was damaged. The
+  async API was right.
+- A read that fails while a file is opened or checked says where in the file
+  it was, and what was read: "cannot read the key list: … (at offset
+  0x1f3a0)".
+- `File::check` returns the errors of the source, as its documentation
+  says: it reported them as damage of the file.
+- `File::references` returns the error of a source that refuses a read as
+  `Unsupported` (a server that ignores byte ranges): it passed over the
+  object, as one of a class it does not know.
+- `merge` returns a read that fails while it compares the attribute sets of
+  the files: if the same read then succeeded, sets that are not alike were
+  copied, not written again.
+- An update returns a read that fails while it looks for the file's gaps,
+  or for the records of an `RNTuple` it removes: it went on without them,
+  and did not use or free their space.
+- `File::check` and `rhizoid check` no longer say that a file is sound when
+  it was not closed, is truncated, or has a damaged key list, and opened only
+  by recovery: `CheckReport::is_ok` is false, the new field
+  `CheckReport::recovered` holds the diagnostic, and the command prints it as
+  an error and exits with 1. It printed a warning, then "OK", and exited
+  with 0. A file that ROOT saved with `AutoSave("SaveSelf")` and did not
+  close opens without recovery, and fails too, with an error in
+  `CheckReport::errors`: its list of free space is missing or older than
+  its header.
+- Two `merge`s or `compact`s at once to one path where there is no file:
+  the second, refused, removed the file the first was writing, or could
+  empty it just before its rename. They no longer write through a link at
+  the name of their new file, `.NAME.rhizoid-new`.
+- `merge` and `compact` to a path with no file no longer replace one that
+  another writer made there meanwhile and still writes: they fail (`Io`).
+- `FileWriter::create` could open a file just before another writer (a
+  `merge`, a `compact`, a `copy_on_write` update) renamed its own over it,
+  write into the one replaced, and report success for an output that was
+  nowhere. It now opens the path again.
+- An update of a file that cannot be locked says so, names the file, and
+  says what to do. It gave the system's error alone.
+- An XRootD read that fails no longer makes the reads beside it fail. Its
+  retry closed the connection they share, and each lost one of its own
+  retries: 4 of 20 reads failed beside a range that always does. The retry
+  still takes a new connection, on which a manager may choose another
+  replica, but the other reads finish on the old one, which closes with the
+  last of them. Requests answered beside one that failed are not sent again.
 - `Function1::new` refuses more formulas that ROOT 6.42 cannot use, and
   says why. ROOT crashes on these, or does not compile them, when it builds
   the function or reads the file:
@@ -192,6 +311,14 @@ All notable changes, per release.
   copy of the file. It failed with "Interrupted system call", and left the
   file as it was: `std::io::copy` does not call Linux's `copy_file_range`
   again, against its documentation.
+- Entries here and there (one in ten, or the entries that pass a cut) read
+  within the limits that reading all of them is within, from a tree and
+  from an `RNTuple`. Each basket or page counted against what one read may
+  decode to once for each run of entries taken from it, so one column of a
+  3.4-million-entry tree failed with `LimitExceeded` at one entry in 100;
+  it counts once now. `RNTuple::read` and `column` fetch and decode a page
+  once for all the runs in it, no longer once for each: one entry in ten
+  of 30,000 took 911 ms, and takes 1.4 ms (ATLAS file, 2026-12-25).
 - **Project:** the nightly fuzzes with AddressSanitizer's
   `detect_stack_use_after_return` off. With it, locals live on the heap,
   rhizoid cannot measure how deep a read is, and `sources_agree` saw lists

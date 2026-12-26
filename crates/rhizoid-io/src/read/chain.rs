@@ -18,6 +18,7 @@ use crate::element::{Row, TupleRow};
 use crate::file::{File, ReadOptions};
 use crate::ntuple::RNTuple;
 use crate::tree::Tree;
+use crate::url_hint::{PathUse, hint_url};
 
 /// What a chain is made of: a [`Tree`] or an [`RNTuple`]. Sealed.
 pub trait Part: SyncReadable + fmt::Debug + Send + Sync + 'static {
@@ -188,7 +189,10 @@ impl<H: Part> ChainOf<H> {
                 let path = paths
                     .get(i)
                     .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(&File::open(path, options.clone())?, &name)
+                H::open_in(
+                    &File::open_local(path, PathUse::Chain, options.clone())?,
+                    &name,
+                )
             }),
         )
     }
@@ -203,12 +207,13 @@ impl<H: Part> ChainOf<H> {
     /// listed; as [`open`](Self::open).
     pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
         let pattern = pattern.as_ref();
-        let paths = matching(pattern)?;
+        let hinted = |e| hint_url(pattern, PathUse::Chain, e);
+        let paths = matching(pattern).map_err(hinted)?;
         if paths.is_empty() {
-            return Err(Error::not_found(format!(
+            return Err(hinted(Error::not_found(format!(
                 "no file matches `{}`",
                 pattern.display()
-            )));
+            ))));
         }
         Self::open(paths, name, options)
     }

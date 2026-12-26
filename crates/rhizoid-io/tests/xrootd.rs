@@ -3,7 +3,8 @@
 //! server that speaks the XRootD protocol (`support/xrootd_server.rs`):
 //! vector reads, responses in parts, a manager's redirect with a token,
 //! `unix` and GSI authentication, waits and asynchronous answers, transient
-//! faults retried on a new connection, and what is refused (other
+//! faults retried on a new connection (another replica's, when a manager
+//! gives one) while the other reads go on, and what is refused (other
 //! authentication, TLS, missing files, directories, a file that changed).
 //!
 //! With `RHIZOID_XROOTD_NETWORK=1`, a CMS Open Data file is read from
@@ -30,7 +31,7 @@ use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::io::{FileOffset, ReadAt, XrootdOptions, XrootdSource};
 use rhizoid_io::{File, ReadOptions, WriteOptions};
-use support::xrootd_server::{Auth, Server};
+use support::xrootd_server::{Auth, Refuse, Server};
 
 const FIXTURES: [&str; 4] = [
     "uproot_trees.root",
@@ -1464,7 +1465,7 @@ fn waits_and_asynchronous_answers_are_honoured() {
 }
 
 #[test]
-fn transient_faults_are_retried_on_a_new_connection() {
+fn transient_faults_are_retried() {
     let server = server();
     let name = "uproot_hists.root";
     let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
@@ -1478,10 +1479,12 @@ fn transient_faults_are_retried_on_a_new_connection() {
     b.drop_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_ranges(&rs).expect("dropped, retried"), want);
     b.short_next.store(1, Ordering::Relaxed);
-    assert_eq!(src.read_at(rs[3].clone()).expect("short, retried"), want[3]);
+    let short = src.read_at(at(0..100)).expect("short, retried");
+    assert_eq!(short, std::fs::read(data(name)).expect("fixture")[..100]);
     b.redirect_read_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_ranges(&rs).expect("redirected"), want);
-    assert!(b.connections.load(Ordering::Relaxed) >= 4);
+    // Each took a new connection.
+    assert_eq!(b.connections.load(Ordering::Relaxed), 6);
     assert_eq!(fingerprint(&open(src)), local);
 
     // A stall: the request times out, and is retried.
@@ -1490,8 +1493,10 @@ fn transient_faults_are_retried_on_a_new_connection() {
         fast().timeout(Duration::from_millis(300)),
     )
     .expect("open");
+    let before = b.connections.load(Ordering::Relaxed);
     b.stall_next.store(1, Ordering::Relaxed);
     assert_eq!(src.read_ranges(&rs).expect("stalled, retried"), want);
+    assert_eq!(b.connections.load(Ordering::Relaxed), before + 1);
     // Every attempt stalls: an error naming the retries.
     b.stall_next.store(10, Ordering::Relaxed);
     let src = XrootdSource::new(
@@ -1510,6 +1515,197 @@ fn transient_faults_are_retried_on_a_new_connection() {
     b.drop_next.store(1, Ordering::Relaxed);
     let e = src.read_ranges(&rs).expect_err("changed");
     assert!(e.to_string().contains("changed"), "{e}");
+}
+
+/// What reads ranges of an open file, by either source.
+type Reader = Box<dyn Fn(&[Range<u64>]) -> std::io::Result<Vec<bytes::Bytes>> + Sync>;
+
+/// Opens a URL with the source under test.
+type Open = fn(&str, XrootdOptions) -> Reader;
+
+fn blocking(url: &str, options: XrootdOptions) -> Reader {
+    let src = XrootdSource::new(url, options).expect("open");
+    Box::new(move |rs| src.read_ranges(&rs.iter().cloned().map(at).collect::<Vec<_>>()))
+}
+
+/// The file the tests below read, a range the server refuses when asked
+/// to, and one it does not.
+const NAME: &str = "uproot_hists.root";
+const REFUSED: Range<u64> = 1000..1010;
+const HEALTHY: Range<u64> = 0..10;
+
+/// Waits until `n` of the server's connections are open.
+fn left_open(server: &Server, n: u64) -> bool {
+    let b = &server.behaviour;
+    (0..200).any(|_| {
+        let ended = b.disconnects.load(Ordering::Relaxed);
+        let open = b.connections.load(Ordering::Relaxed) - ended == n;
+        if !open {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        open
+    })
+}
+
+/// Eight threads read, their answers held by the server while it refuses
+/// other reads twelve times (each error, or `None`, a redirect): they all
+/// get their bytes, though losing their connection twice would fail them.
+/// Each refusal makes one new connection, and the old ones close.
+fn healthy_reads_go_on(open: Open) {
+    let server = server();
+    let b = &server.behaviour;
+    let bytes = std::fs::read(data(NAME)).expect("fixture");
+    // A refused read is refused twice.
+    let read = &open(&server.url(NAME), fast().retries(1).max_redirects(1));
+    for error in [Some(3004), Some(3007), Some(3012), Some(3024), None] {
+        let before = b.connections.load(Ordering::Relaxed);
+        let held = b.held_reads.load(Ordering::Relaxed);
+        *b.refuse.lock().expect("refuse") = Some(Refuse {
+            at: REFUSED.start,
+            error,
+            left: 12,
+        });
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let bytes = &bytes;
+                s.spawn(move || {
+                    for i in 0..5 {
+                        let at = t * 10 + i;
+                        let got = read(std::slice::from_ref(&(at..at + 10)))
+                            .expect("beside a refused read");
+                        let at = usize::try_from(at).expect("offset");
+                        assert_eq!(got[0], bytes[at..at + 10]);
+                    }
+                });
+            }
+            assert!(passes(&b.held_reads, held + 7), "eight reads in flight");
+            for _ in 0..6 {
+                let e = read(&[REFUSED]).expect_err("refused").to_string();
+                let why = error.map_or("more than 1 redirects".to_owned(), |code| {
+                    format!("XRootD error {code}: refused (after 1 retries)")
+                });
+                assert!(e.contains(&why), "{e}");
+            }
+        });
+        *b.refuse.lock().expect("refuse") = None;
+        read(&[HEALTHY]).expect("after");
+        let made = b.connections.load(Ordering::Relaxed) - before;
+        assert_eq!(made, 12, "{error:?}");
+        assert!(left_open(&server, 1), "{error:?}: old connections stay");
+    }
+}
+
+/// A manager gives a server that cannot read a range, then one that can:
+/// each retry goes back to the manager, and so does the next read after
+/// one that failed.
+fn a_bad_replica_is_left_for_another(open: Open) {
+    let bytes = std::fs::read(data(NAME)).expect("fixture");
+    let want = &bytes[1000..1010];
+    for code in [3004, 3007, 3012, 3024] {
+        let (manager, bad, good) = (Server::start(Vec::new()), server(), server());
+        *bad.behaviour.refuse.lock().expect("refuse") = Some(Refuse {
+            at: REFUSED.start,
+            error: Some(code),
+            left: 0,
+        });
+        let made = |s: &Server| s.behaviour.connections.load(Ordering::Relaxed);
+        let opened = |bads: usize, then: &Server, retries| {
+            let mut ports = vec![bad.port(); bads];
+            ports.push(then.port());
+            *manager.behaviour.replicas.lock().expect("replicas") = ports;
+            open(&manager.url(NAME), fast().retries(retries))
+        };
+        let read = opened(1, &good, 3);
+        assert_eq!(read(&[REFUSED]).expect("the second")[0], want);
+        assert_eq!((made(&manager), made(&bad), made(&good)), (2, 1, 1));
+        let read = opened(2, &good, 3);
+        assert_eq!(read(&[REFUSED]).expect("the third")[0], want);
+        assert_eq!((made(&manager), made(&bad), made(&good)), (5, 3, 2));
+        let read = opened(1, &good, 0);
+        read(&[REFUSED]).expect_err("no retry");
+        assert_eq!(read(&[REFUSED]).expect("a later read")[0], want);
+        assert!(left_open(&bad, 0), "bad ones stay open");
+
+        let before = made(&bad);
+        let read = opened(0, &bad, 3);
+        let e = read(&[REFUSED]).expect_err("bad only").to_string();
+        let why = format!("XRootD error {code}: refused (after 3 retries) for root://");
+        assert!(e.starts_with(&why), "{e}");
+        assert_eq!(made(&bad), before + 4);
+        // The source lives on, with none.
+        assert!(left_open(&bad, 0), "one that failed stays open");
+        drop(read);
+    }
+}
+
+/// Reads side by side on a server that opens files and answers no read
+/// make each its own tries, and no more: they wait for the same answers
+/// at the same time.
+fn a_silent_server_costs_each_read_its_tries(open: Open) {
+    let server = server();
+    let stall = &server.behaviour.stall_next;
+    stall.store(1000, Ordering::Relaxed);
+    let options = fast().timeout(Duration::from_millis(500)).retries(3);
+    let read = &open(&server.url(NAME), options);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(move || {
+                let e = read(&[HEALTHY]).expect_err("silent");
+                assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
+                assert!(e.to_string().contains("after 3 retries"), "{e}");
+            });
+        }
+    });
+    let sent = 1000 - stall.load(Ordering::Relaxed);
+    assert!(
+        (8..=32).contains(&sent),
+        "{sent} requests, 8 reads of 4 tries"
+    );
+}
+
+/// Of three requests sent together, the one refused is alone sent again;
+/// when none is answered, their timeouts are one.
+fn requests_sent_together(open: Open) {
+    let server = Server::start(vec![("big".to_owned(), vec![7; 8 << 20])]);
+    // Each takes a request.
+    let len = 5 << 19;
+    let rs = [0, len, 2 * len].map(|start| start..start + len);
+    let b = &server.behaviour;
+    let read = open(&server.url("big"), fast().retries(1));
+    b.overloaded_next.store(1, Ordering::Relaxed);
+    let got = read(&rs).expect("read");
+    assert!(got.iter().all(|g| g.len() == 5 << 19));
+    assert_eq!(b.reads.load(Ordering::Relaxed), 3, "answered once each");
+    assert_eq!(b.connections.load(Ordering::Relaxed), 2);
+
+    let options = fast().retries(0).timeout(Duration::from_secs(2));
+    let read = open(&server.url("big"), options);
+    b.stall_next.store(3, Ordering::Relaxed);
+    let start = std::time::Instant::now();
+    let e = read(&rs).expect_err("silent");
+    assert_eq!(e.kind(), ErrorKind::TimedOut, "{e}");
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}, not one timeout");
+}
+
+#[test]
+fn healthy_reads_go_on_beside_failing_ones() {
+    healthy_reads_go_on(blocking);
+}
+
+#[test]
+fn bad_replicas_are_left_for_others() {
+    a_bad_replica_is_left_for_another(blocking);
+}
+
+#[test]
+fn a_silent_server_is_bounded() {
+    a_silent_server_costs_each_read_its_tries(blocking);
+}
+
+#[test]
+fn requests_sent_together_fail_alone_or_time_out_once() {
+    requests_sent_together(blocking);
 }
 
 /// Waits until `counter` passes `above`, for at most two seconds.
@@ -1695,6 +1891,32 @@ mod asynchronous {
                     .expect("column")
             )
         );
+    }
+
+    /// As [`blocking`], with the async source.
+    fn awaiting(url: &str, options: XrootdOptions) -> Reader {
+        let src = block_on(AsyncXrootdSource::new(url, options)).expect("open");
+        Box::new(move |rs| block_on(src.read_ranges(rs.iter().cloned().map(at).collect())))
+    }
+
+    #[test]
+    fn async_healthy_reads_go_on_beside_failing_ones() {
+        healthy_reads_go_on(awaiting);
+    }
+
+    #[test]
+    fn async_bad_replicas_are_left_for_others() {
+        a_bad_replica_is_left_for_another(awaiting);
+    }
+
+    #[test]
+    fn async_a_silent_server_is_bounded() {
+        a_silent_server_costs_each_read_its_tries(awaiting);
+    }
+
+    #[test]
+    fn async_requests_sent_together_fail_alone_or_time_out_once() {
+        requests_sent_together(awaiting);
     }
 
     /// As `waits_and_redirects_are_bounded`, asynchronously; and reads
@@ -2753,7 +2975,9 @@ mod updating {
             let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("lost");
             let message = e.to_string();
             assert!(
-                message.starts_with(&format!("reading {url} to update it: ")),
+                message.starts_with(&format!(
+                    "cannot read the file header: reading {url} to update it: "
+                )),
                 "{e}"
             );
             if redirect {
