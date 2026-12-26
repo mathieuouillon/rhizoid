@@ -209,8 +209,9 @@ threads are used. Batches keep their order: `collect` gives them as `build`
 would.
 
 With the feature, every read also uses that pool. `reader().build()`, `rows` and
-`read_columns` read the columns of a batch in parallel, one on each thread; a column of
-many baskets that is a large part of the batch is read on its own, its baskets
+`read_columns` read the columns of a batch in parallel, one on each thread. Where that
+is quicker, as for one column much larger than the others or for a few more columns than
+threads, those of several baskets are read one after the other, the baskets of each
 decompressed in parallel, as `column` and `read` do, a few per thread at a time. The
 values are the same, and so is the error when several columns have one: that of the
 first of them.

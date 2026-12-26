@@ -1,13 +1,17 @@
 //! The columns of a batch read several at once, with the `rayon` feature.
 //!
-//! Work is shared between threads in one of two ways, never both: columns of
-//! several baskets (or pages) that are a large part of the batch are read one
-//! after the other, their baskets unpacked in parallel; the others are read
-//! in parallel, each on one thread. A thread that waited inside a column for
+//! Work is shared between threads in one of two ways, never both: some columns
+//! are read one after the other, their baskets (or pages) unpacked in
+//! parallel; the others are read in parallel, each on one thread. Which ones
+//! is what takes the least time: nine columns of eight baskets, on eight
+//! threads, would take two rounds in parallel, the second of one column; in
+//! turn, little more than one. A thread that waited inside a column for
 //! its baskets could be given another column to read meanwhile, on the same
 //! stack, and so on.
 
+use core::cmp::Reverse;
 use core::ops::Range;
+use std::collections::BinaryHeap;
 
 use rhizoid_source::FileOffset;
 
@@ -35,6 +39,8 @@ fn is_small(file_len: u64, read: u64, entries: u64) -> bool {
 struct Cost {
     bytes: u64,
     pieces: usize,
+    /// The bytes of the largest.
+    largest: u64,
 }
 
 /// What reading a column of these `plan`ned ranges takes. Those that a
@@ -46,24 +52,51 @@ fn cost_of(plan: Vec<Range<FileOffset>>, len: u64) -> Cost {
     Cost {
         bytes: plan.iter().map(size).fold(0, u64::saturating_add),
         pieces: plan.len(),
+        largest: plan.iter().map(size).max().unwrap_or(0),
     }
 }
 
-/// Which columns are read each on one thread, by what they cost: those that
-/// are not a large part of the whole, or that have so few pieces that all
-/// the columns take no longer together than one of them. `None` if that is
-/// of no use: all are then read in turn.
+/// How long columns of these `costs` take, in bytes unpacked one after the
+/// other: together, those of `ones`, each on the first thread that is free;
+/// and the others in turn, a piece on each thread at a time.
+fn time(costs: &[Cost], ones: &[bool], threads: usize) -> u64 {
+    let mut loads = BinaryHeap::from(vec![Reverse(0_u64); threads]);
+    let mut in_turn = 0_u64;
+    for (c, &one) in costs.iter().zip(ones) {
+        if !one {
+            let size = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+            let rounds = size(c.pieces.div_ceil(threads));
+            let bytes = c.bytes.saturating_mul(rounds) / size(c.pieces.max(1));
+            in_turn = in_turn.saturating_add(bytes.max(c.largest));
+        } else if let Some(mut first) = loads.peek_mut() {
+            first.0 = first.0.saturating_add(c.bytes);
+        }
+    }
+    let together = loads.into_iter().map(|Reverse(bytes)| bytes).max();
+    in_turn.saturating_add(together.unwrap_or(0))
+}
+
+/// Which columns are read each on one thread, by what they cost: all, or all
+/// but the largest that have several pieces, whichever is quickest. `None`
+/// if it is no quicker than all in turn.
 fn on_one_thread(costs: &[Cost], threads: usize) -> Option<Vec<bool>> {
     let total = costs.iter().fold(0_u64, |n, c| n.saturating_add(c.bytes));
     if threads < 2 || total < WORTH {
         return None;
     }
-    let share = total / u64::try_from(threads).unwrap_or(u64::MAX) / 2;
-    let all = |c: &Cost| u64::try_from(c.pieces).map_or(u64::MAX, |n| n.saturating_mul(c.bytes));
-    let one = |c: &Cost| c.bytes <= share || all(c) < total;
-    let ones: Vec<bool> = costs.iter().map(one).collect();
-    let several = costs.iter().filter(|c| c.bytes > 0 && one(c)).count() > 1;
-    several.then_some(ones)
+    let largest = costs.iter().map(|c| c.bytes).max()?;
+    let in_turn = time(costs, &vec![false; costs.len()], threads);
+    // A few tries, not the best of all: this is done for each batch.
+    [largest, largest / 2, largest / 4]
+        .into_iter()
+        .map(|most| {
+            let one = |c: &Cost| c.bytes <= most || c.pieces < 2;
+            let ones: Vec<bool> = costs.iter().map(one).collect();
+            (time(costs, &ones, threads), ones)
+        })
+        .filter(|(time, _)| *time < in_turn)
+        .min_by_key(|(time, _)| *time)
+        .map(|(_, ones)| ones)
 }
 
 /// Each of `columns` over `runs`, several at once: the same values, the same
@@ -209,13 +242,16 @@ mod tests {
         let range = |a, b| FileOffset::new(a)..FileOffset::new(b);
         let cost = |plan, len| {
             let cost = cost_of(plan, len);
-            (cost.bytes, cost.pieces)
+            (cost.bytes, cost.pieces, cost.largest)
         };
-        assert_eq!(cost(vec![range(10, 30), range(40, 45)], 45), (25, 2));
-        assert_eq!(cost(vec![range(10, 30), range(40, 46)], 45), (20, 1));
-        assert_eq!(cost(vec![range(30, 10)], 45), (0, 1));
+        assert_eq!(cost(vec![range(10, 30), range(40, 45)], 45), (25, 2, 20));
+        assert_eq!(cost(vec![range(10, 30), range(40, 46)], 45), (20, 1, 20));
+        assert_eq!(cost(vec![range(30, 10)], 45), (0, 1, 0));
         let all = range(0, u64::MAX);
-        assert_eq!(cost(vec![all.clone(), all], u64::MAX), (u64::MAX, 2));
+        assert_eq!(
+            cost(vec![all.clone(), all], u64::MAX),
+            (u64::MAX, 2, u64::MAX)
+        );
     }
 
     #[test]
@@ -519,6 +555,7 @@ mod tests {
         let cost = |&(kib, pieces): &(u64, usize)| Cost {
             bytes: kib << 10,
             pieces,
+            largest: 0,
         };
         on_one_thread(&costs.iter().map(cost).collect::<Vec<_>>(), threads)
     }
@@ -544,10 +581,55 @@ mod tests {
         // More columns than each has baskets: together.
         assert_eq!(ones(&[(100, 2); 2], 8), None);
         assert_eq!(ones(&[(100, 2); 3], 8), Some(vec![true; 3]));
-        // Many columns of many baskets, none a large part: together.
+        // As many as threads, or two for each: together.
+        assert_eq!(ones(&[(100, 2); 8], 8), Some(vec![true; 8]));
         assert_eq!(ones(&[(100, 50); 16], 8), Some(vec![true; 16]));
-        // A few of them: each alone.
-        assert_eq!(ones(&[(100, 50); 15], 8), None);
+        // A few more columns than threads: together, most threads would wait
+        // for the last ones.
+        for (columns, baskets, threads) in [
+            (9, 8, 8),
+            (9, 6, 8),
+            (12, 8, 8),
+            (5, 4, 4),
+            (17, 16, 16),
+            (20, 12, 16),
+            (17, 16, 8),
+        ] {
+            let costs = vec![(100, baskets); columns];
+            assert_eq!(ones(&costs, threads), None, "{columns} of {baskets}");
+        }
+        // Not if they have a basket or two each, or are many.
+        assert_eq!(ones(&[(100, 1); 9], 8), Some(vec![true; 9]));
+        assert_eq!(ones(&[(100, 2); 9], 8), Some(vec![true; 9]));
+        for columns in [26, 863, 1504] {
+            let costs = vec![(100, 3); columns];
+            assert_eq!(ones(&costs, 16), Some(vec![true; columns]));
+        }
+        // Large ones in turn, beside many small ones together.
+        let mut costs = vec![(100, 8); 9];
+        costs.extend([(1, 1); 100]);
+        let small = costs.iter().map(|&(kib, _)| kib == 1).collect();
+        assert_eq!(ones(&costs, 8), Some(small));
+        // The same if the smaller ones have several baskets: of two sizes, or
+        // of three.
+        let mut costs = vec![(40, 2); 9];
+        costs[0] = (100, 8);
+        let small = costs.iter().map(|&(kib, _)| kib == 40).collect();
+        assert_eq!(ones(&costs, 8), Some(small));
+        let mut costs = vec![(20, 2); 10];
+        costs[..2].copy_from_slice(&[(100, 8), (40, 8)]);
+        let small = costs.iter().map(|&(kib, _)| kib == 20).collect();
+        assert_eq!(ones(&costs, 8), Some(small));
+        // One large and one tiny: in turn.
+        assert_eq!(ones(&[(900, 15), (1, 1)], 16), None);
+        // Nine columns again, but nearly all of each is in one basket: in
+        // turn they take nine rounds.
+        let cost = Cost {
+            bytes: 100 << 10,
+            pieces: 5,
+            largest: 90 << 10,
+        };
+        assert_eq!(on_one_thread(&[cost; 9], 8), Some(vec![true; 9]));
         // Nothing to share: one thread, few bytes, or one column that has any.
         assert_eq!(ones(&[(100, 1); 3], 1), None);
         assert_eq!(ones(&[(100, 1); 3], 2), Some(vec![true; 3]));
