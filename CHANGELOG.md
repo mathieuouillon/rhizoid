@@ -44,6 +44,12 @@ All notable changes, per release.
   the lists. `Tree::counters` gives those of a tree that is read, so a skim
   keeps its layout: one of a NanoAOD file has its 1,504 branches, where it
   had 1,967. The skim recipe shows it.
+- With `replace_on_finish`, and in `merge` and `compact`, a new file that is
+  whole is no longer removed when only its rename fails: it stays beside the
+  old one, and the error says where.
+- `FileWriter::finish_reported`: as `finish`, and says when an update kept bytes
+  it no longer needs because something left in the file could not be read, how
+  many at most, and why (`DiagnosticKind::SpaceKept`).
 
 ### Changed
 
@@ -109,6 +115,10 @@ All notable changes, per release.
   a job of its own (`test`), beside clippy and the builds with fewer
   features, the longest tests first, and the longest test with ROOT is four
   that run side by side.
+- **Project:** the workflows of pull requests name their version of Rust
+  (1.101), and the nightly tries the newest: a release no longer fails every
+  pull request. The files of scikit-hep-testdata are asked for again when
+  GitHub answers with an error.
 
 ### Fixed
 
