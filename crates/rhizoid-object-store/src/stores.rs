@@ -966,6 +966,8 @@ mod tests {
     #[cfg(feature = "http")]
     #[test]
     fn an_answer_of_another_version_is_an_error() {
+        use std::sync::atomic::Ordering;
+
         use rhizoid_source::{FileOffset, ReadAt as _};
         let files = vec![("f".to_owned(), b"0123456789".to_vec())];
         let server = crate::test_server::Server::start(files);
@@ -977,13 +979,36 @@ mod tests {
         let part = FileOffset::new(2)..FileOffset::new(5);
         assert_eq!(source.read_at(part.clone()).expect("read")[..], b"234"[..]);
         tag("W/\"v2\"");
+        let requests = || server.behaviour.requests.load(Ordering::Relaxed);
+        let before = requests();
         let e = source.read_at(part).expect_err("replaced");
+        assert_eq!(requests() - before, 4);
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         assert_eq!(
             e.to_string(),
             "the object changed in the store while it was read: its ETag is W/\"v2\", it was \
              W/\"v1\""
         );
+    }
+
+    /// Mirrors that answer in turn, with an `ETag` of each and no date: the
+    /// one seen at open is asked again.
+    #[cfg(feature = "http")]
+    #[test]
+    fn mirrors_in_turn_are_read_from_the_first() {
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        // Weak, so that no condition is sent.
+        "W/\"a\"".clone_into(&mut server.behaviour.etag.lock().expect("lock"));
+        *server.behaviour.etag_in_turn.lock().expect("lock") = Some("W/\"b\"".to_owned());
+        let runtime = crate::Runtime::start().expect("runtime");
+        let (store, path) = store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+        let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+        for _ in 0..3 {
+            let read = source.read_at(FileOffset::new(2)..FileOffset::new(5));
+            assert_eq!(read.expect("read")[..], b"234"[..]);
+        }
     }
 
     /// Without an `ETag`, an answer of another date is of another version,

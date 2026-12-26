@@ -39,6 +39,8 @@ pub(crate) struct Behaviour {
     pub(crate) wrong_range_next: AtomicUsize,
     /// The current `ETag`; none when empty.
     pub(crate) etag: Mutex<String>,
+    /// The `ETag` of every second request, if not that one.
+    pub(crate) etag_in_turn: Mutex<Option<String>>,
     /// The `Last-Modified` date; none when empty.
     pub(crate) modified: Mutex<String>,
     /// The last `If-Unmodified-Since` of a `GET`.
@@ -159,12 +161,19 @@ fn serve(
             reader.read_exact(&mut sink)?;
             body = sink;
         }
-        b.requests.fetch_add(1, Ordering::Relaxed);
-        let etag = b
-            .etag
+        let second = b.requests.fetch_add(1, Ordering::Relaxed) % 2 == 1;
+        let in_turn = b
+            .etag_in_turn
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+            .clone()
+            .filter(|_| second);
+        let etag = in_turn.unwrap_or_else(|| {
+            b.etag
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
         let mut validators = String::new();
         if !etag.is_empty() {
             let _ = write!(validators, "ETag: {etag}\r\n");

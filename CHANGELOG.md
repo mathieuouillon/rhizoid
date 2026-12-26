@@ -110,7 +110,8 @@ All notable changes, per release.
   object-store sources compare the `ETag` of every answer, or its date where
   there is none, with the one seen at open, and the HTTP ones the length of
   the file in an answer of several ranges as in one of a single range. An
-  `ETag` that differs with the same date is that of a mirror, and is read. A
+  `ETag` that differs with the same date is that of a mirror, and is read;
+  an answer that differs is asked for again before it is an error. A
   date of less than a minute at open is not compared, as some servers give
   the present one in every answer.
 - **A slow link no longer fails an HTTP read that goes on.** The timeout

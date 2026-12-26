@@ -208,6 +208,10 @@ impl Runtime {
     }
 }
 
+/// How often a request answered with another version is made again: as often
+/// as an HTTP source's by default.
+const VERSION_RETRIES: u32 = 3;
+
 /// An object and its length as seen at open: what both sources read.
 #[derive(Debug)]
 struct Object {
@@ -276,7 +280,9 @@ impl Object {
         })
     }
 
-    /// One range, not empty, in one request.
+    /// One range, not empty, in one request. An answer of another version is
+    /// asked for again, as mirrors that answer in turn may give the first
+    /// one's next: at once, as no server is to recover.
     fn get(&self, r: Range<u64>) -> impl Future<Output = io::Result<Bytes>> + Send + use<> {
         let (store, path) = (Arc::clone(&self.store), self.path.clone());
         let opened = self.version.clone();
@@ -285,16 +291,23 @@ impl Object {
             ..self.pinned.clone()
         };
         async move {
-            let answer = store
-                .get_opts(&path, options)
-                .await
-                .map_err(|e| store_error(&e))?;
-            if let Some(how) = opened.differs(&version(&answer.meta)) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("the object changed in the store while it was read: {how}"),
-                ));
-            }
+            let mut retries = VERSION_RETRIES;
+            let answer = loop {
+                let answer = store
+                    .get_opts(&path, options.clone())
+                    .await
+                    .map_err(|e| store_error(&e))?;
+                let Some(how) = opened.differs(&version(&answer.meta)) else {
+                    break answer;
+                };
+                if retries == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("the object changed in the store while it was read: {how}"),
+                    ));
+                }
+                retries -= 1;
+            };
             let bytes = answer.bytes().await.map_err(|e| store_error(&e))?;
             if u64::try_from(bytes.len()).ok() != Some(r.end - r.start) {
                 return Err(io::Error::new(
