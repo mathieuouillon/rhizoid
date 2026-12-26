@@ -32,9 +32,11 @@ rhizoid, uproot and ROOT on the same files, on one machine, one after the other.
 | write 100 k events, tree, LZ4 | 6.7 ms | 6.3 ms | 41.4 ms | **0.9×** | 6.2× |
 
 29 November 2026, commit `9fc7a83`, between 1.4 and 1.5. rhizoid has become faster
-[since](#160-against-150), so these are its worst ratios, and not those of the latest commit. rhizoid built with Rust 1.100, ROOT 6.42.00, uproot 5.7.8 on
-Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under WSL 2, files in the page cache. A
-jagged array here is 0 to 8 floats; a million of them hold 4 million.
+[since](#160-against-150), so these are not the ratios of the latest commit. ROOT
+is the faster one on [wide files](#wide-files) with LZMA. rhizoid built with Rust 1.100, ROOT
+6.42.00, uproot 5.7.8 on Python 3.12.3. AMD Ryzen 5 2600 (6 cores), Ubuntu 24.04 under
+WSL 2, files in the page cache. A jagged array here is 0 to 8 floats; a million of them hold
+4 million.
 
 ### Read this before quoting it
 
@@ -48,6 +50,26 @@ jagged array here is 0 to 8 floats; a million of them hold 4 million.
 - **uproot writes LZ4 trees faster**, narrowly. It receives whole columns and writes them in one piece;
   rhizoid is filled row by row.
 - Under about 10 %, differences are noise.
+
+## Wide files
+
+Every branch of 16,000 events of 169 branches, shaped like CMS's NanoAOD
+([how](method.md#how-the-wide-files-are-made)), on one thread. Most of rhizoid's time goes
+to decompression, so these compare the codecs more than the libraries.
+
+| Operation | rhizoid | uproot | ROOT | uproot / rhizoid | ROOT / rhizoid |
+|---|---:|---:|---:|---:|---:|
+| read 169 branches, LZMA | 367 ms | 365 ms | 261 ms | 1.0× | **0.7×** |
+| read 169 branches, Zstandard | 29 ms | 55 ms | 50 ms | 1.9× | 1.7× |
+
+26 December 2026, after 2.0.0, with structured-zstd reading Zstandard, on a faster machine
+than the tables above and below: AMD Ryzen 7 9700X (8 cores), Fedora 45. ROOT 6.42.02,
+uproot 5.7.8. The third of three runs: rhizoid's Zstandard time was 25 ms in the first and
+28 to 29 ms in the others; the rest moved by 2 % or less.
+
+**ROOT reads LZMA faster**, and does on real files too: on 171 branches of 16,000 events of a
+NanoAOD file, one thread of an 8-core desktop, it took 359 ms and rhizoid 498 ms
+(25 December 2026).
 
 ## rhizoid alone
 
@@ -88,6 +110,12 @@ After 1.6.0, Zstandard is written by structured-zstd, in Rust. On the baskets an
 of the test corpus (210 MB uncompressed), its output is within 0.2 % of the size of the C
 library's at every level; rhizoid's own match finder, used before, made it 14 to 17 %
 larger.
+
+After 2.0.0, structured-zstd reads Zstandard too, in place of ruzstd. On 2757 baskets of
+a CMS file, compressed again with Zstandard (60 MB uncompressed), it decodes about
+1550 MB/s, against 345 MB/s for ruzstd and 1800 MB/s for the C library (1.6.0). That is
+the decoder alone, without reading the file: medians of 31 rounds in one program, one
+thread of an AMD Ryzen 7 9700X that was also running other work, 25 December 2026.
 
 ## Memory
 

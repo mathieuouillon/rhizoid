@@ -215,6 +215,10 @@ impl WriteOptions {
 
     /// Writes ROOT's `kReproducible` values (datime 1, zero UUIDs), so that
     /// outputs compare byte for byte. The default is `false`.
+    ///
+    /// On `wasm32-unknown-unknown` without the `async` feature, which has
+    /// neither a clock nor random numbers, these values are always written.
+    /// With it, JavaScript gives the time and the random numbers.
     #[must_use]
     pub fn reproducible(mut self, yes: bool) -> Self {
         self.reproducible = yes;

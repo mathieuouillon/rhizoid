@@ -38,9 +38,9 @@ on every push and every night, against what ROOT and uproot read and write.
 - **Measured.** Opens a file in 7 µs and reads a million floats in 1.3 ms,
   where uproot took 6.0 ms and ROOT's `TTreeReader` 46.5 ms (one thread, an
   AMD Ryzen 5 2600, 29 November 2026; [numbers](#performance)).
-- **Any input.** No `unsafe` code; lengths are checked before allocating;
-  the decoders of files and of XRootD's answers are fuzzed every night, and an
-  input that makes one panic is a bug, kept as a test once fixed.
+- **Any input.** No `unsafe` code of its own; lengths are checked before
+  allocating; the decoders of files and of XRootD's answers are fuzzed every
+  night, and an input that makes one panic is a bug, kept as a test once fixed.
 - **Portable.** Linux, macOS, Windows and WebAssembly, tested on every push.
 
 ## What it does
@@ -56,7 +56,7 @@ on every push and every night, against what ROOT and uproot read and write.
 | **Remote and async** | HTTP(S) and WebDAV, XRootD (`root://`, `roots://`, with tokens or GSI) and dCache (`dcap://`, `gsidcap://`) in pure Rust, and object stores (S3, GCS, Azure), synchronously or with `async`/`.await`; WASM and the browser through `fetch`. |
 | **Compression** | Every codec ROOT writes, read and written in pure Rust: zlib, LZMA, LZ4, Zstandard and ROOT's old algorithm. |
 | **Updates** | Adds objects, subdirectories, trees and their new entries to a file all or nothing: a crash leaves the old file or the new one. |
-| **Untrusted files** | No `unsafe` code; lengths are checked before allocating; the decoders of files are fuzzed every night; a codec's panic is an error. |
+| **Untrusted files** | No `unsafe` code of its own (two codecs, zlib-rs and structured-zstd, [have some](website/docs/internals/safety.md)); lengths are checked before allocating; the decoders of files are fuzzed every night; a codec's panic is an error. |
 
 ## Install
 
@@ -90,7 +90,7 @@ that says so, and the rest works
 | `xrootd-gsi` | XRootD logins by GSI, with an X.509 proxy or a certificate and key |
 | `dcap` | files over dCache's own protocol (`dcap://`), without authentication |
 | `dcap-gsi` | dcap with GSI authentication (`gsidcap://`), with an X.509 proxy |
-| `async` | `File::open_async` and streams of batches; builds for WASM |
+| `async` | `File::open_async` and streams of batches; builds for WASM, where it also gives written files their date and UUID |
 | `rayon` | batches read, and baskets and pages (de)compressed, in parallel |
 
 Minimum supported Rust version: 1.92.
@@ -154,7 +154,8 @@ use rhizoid_io::objects::{Axis, Hist1};
 
 fn main() -> rhizoid_io::Result<()> {
     let h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(4, 0.0, 200.0)?)
-        .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])?;
+        .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])? // under, 4 bins, over
+        .with_entries(19.0);
     let f = FileWriter::create("out.root", WriteOptions::new())?;
     f.put("h_pt", &h)?;
     f.finish()?;
@@ -250,8 +251,10 @@ tests:
 The same files, read and written one after the other on one machine, one
 thread each (an AMD Ryzen 5 2600, 29 November 2026). rhizoid opens a file in
 7 µs and reads a million floats in 1.3 ms; uproot writes LZ4 trees in 0.9 times rhizoid's time, as it receives whole
-columns where rhizoid is filled row by row. The
-[full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
+columns where rhizoid is filled row by row. To read many branches compressed
+with LZMA, as in CMS's NanoAOD,
+[ROOT is faster](https://mathieuouillon.github.io/rhizoid/benchmarks/results/#wide-files).
+The [full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
 give the times, the machine, and what to read before quoting them.
 
 ## Documentation
@@ -334,7 +337,7 @@ Counts of December 2026:
 - **Files written by uproot** are kept with their expected values.
 
 Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
-every night adds the other ROOT versions, the whole test corpus, 20 fuzz
+every night adds the other ROOT versions, the whole test corpus, 21 fuzz
 targets, a crash harness for updates and benchmarks.
 
 ## Contributing

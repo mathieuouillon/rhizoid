@@ -26,7 +26,8 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 
 // Under- and overflow, then 3 bins.
 let h = Hist1::<f64>::new("pt", "p_{T}", Axis::uniform(3, 0.0, 30.0)?)
-    .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?;
+    .with_values_flow(vec![0.0, 4.0, 9.0, 2.0, 0.0])?
+    .with_entries(15.0);
 let f = FileWriter::create(&path, WriteOptions::new())?;
 f.put("pt", &h)?;
 f.finish()?;
@@ -105,12 +106,14 @@ assert_eq!(file.rntuple("EventsNT")?.len(), 1);
 - `dcap-gsi`: dcap with GSI authentication (`gsidcap://`), with an X.509
   proxy, the door's certificate checked against the grid's authorities:
   TLS by rustls with graviola, as for `xrootd-tls`.
-- `async`: `File::open_async` and streams of batches; builds for WASM.
+- `async`: `File::open_async` and streams of batches; builds for WASM, where it
+  also gives written files their date and UUID.
 - `rayon`: batches read in parallel; baskets and pages decompressed when read, and compressed when written, in parallel.
 
 ## Untrusted input
 
-Decoding uses no `unsafe`, returns an error rather than panicking, and
+Decoding uses no `unsafe` of rhizoid's own (the codecs zlib-rs and
+structured-zstd have some), returns an error rather than panicking, and
 checks lengths read from a file against [`ReadLimits`] before allocating.
 A codec's panic is caught and returned as an error, unless the program is
 built with `panic = "abort"`. The decoders are fuzzed nightly.

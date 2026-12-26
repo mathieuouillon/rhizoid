@@ -76,9 +76,9 @@
 //! // Under- and overflow, then 10 bins.
 //! let mut cells = vec![0.0; 12];
 //! cells[3] = 1.0;
-//! let mut h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
-//!     .with_values_flow(cells)?;
-//! h.stats_mut().entries = 1.0;
+//! let h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
+//!     .with_values_flow(cells)?
+//!     .with_entries(1.0);
 //! let f = FileWriter::create(&path, WriteOptions::new())?;
 //! f.put("h", &h)?;
 //! f.finish()?;

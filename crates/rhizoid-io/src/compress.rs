@@ -23,8 +23,7 @@ const ZLIB: &str = "zlib (zlib-rs)";
 const OLD_ROOT: &str = "ROOT's old deflate (zlib-rs)";
 const LZ4: &str = "LZ4 (lz4_flex)";
 const XZ: &str = "LZMA (lzma-rust2)";
-const ZSTD_READ: &str = "Zstandard (ruzstd)";
-const ZSTD_WRITE: &str = "Zstandard (structured-zstd)";
+const ZSTD: &str = "Zstandard (structured-zstd)";
 /// Where a codec's bug is reported.
 const ISSUES: &str = "https://github.com/mathieuouillon/rhizoid/issues";
 
@@ -241,7 +240,7 @@ fn decompress_with(data: &[u8], obj_len: usize, verified: bool) -> Result<Vec<u8
             b"ZL" if verified => (ZLIB, zlib_decode_unchecked),
             b"ZL" => (ZLIB, zlib_decode),
             b"L4" => (LZ4, lz4_decode),
-            b"ZS" => (ZSTD_READ, zstd_decode),
+            b"ZS" => (ZSTD, zstd_decode),
             b"XZ" => (XZ, xz_decode),
             b"CS" => (OLD_ROOT, deflate_decode),
             _ => {
@@ -334,12 +333,32 @@ fn lz4_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
     Ok(())
 }
 
+/// The first zstd frame of `payload`, decoded into `u_size` bytes of `out`,
+/// where its matches are copied from too: the window a frame claims (up to
+/// terabytes) is never allocated, as it is by the crate's streaming decoder.
 fn zstd_decode(payload: &[u8], u_size: usize, out: &mut Vec<u8>) -> Result<()> {
-    let dec = ruzstd::decoding::StreamingDecoder::new(payload)
-        .map_err(|e| Error::decompress("zstd frame is corrupt").with_source(e))?;
-    dec.take(u64::try_from(u_size).unwrap_or(u64::MAX) + 1)
-        .read_to_end(out)
-        .map_err(|e| Error::decompress("zstd stream is corrupt").with_source(e))?;
+    use structured_zstd::decoding::errors::FrameDecoderError;
+    use structured_zstd::decoding::{FrameDecoder, find_frame_compressed_size};
+    // Bytes after the frame are not looked at. Where a frame does not end,
+    // the decoder says what is wrong with it.
+    let frame = find_frame_compressed_size(payload)
+        .ok()
+        .and_then(|len| payload.get(..len))
+        .unwrap_or(payload);
+    let start = out.len();
+    out.resize(start + u_size, 0);
+    let n = FrameDecoder::new()
+        .decode_all(frame, &mut out[start..])
+        .map_err(|e| {
+            let what = match e {
+                FrameDecoderError::TargetTooSmall => {
+                    format!("zstd frame holds more than its block's {u_size} bytes")
+                }
+                _ => "zstd frame is corrupt".to_owned(),
+            };
+            Error::decompress(what).with_source(e)
+        })?;
+    out.truncate(start + n);
     Ok(())
 }
 
@@ -363,6 +382,14 @@ pub(crate) fn fuzz_zstd(level: u8, block: &[u8]) {
     let decoded = zstd_decode(&frame, block.len(), &mut back);
     assert!(decoded.is_ok(), "level {level}: {decoded:?}");
     assert!(back == block, "level {level}: {} bytes differ", block.len());
+}
+
+/// What a zstd frame decodes to, if it is one of `u_size` bytes.
+#[cfg(feature = "_fuzz")]
+pub(crate) fn fuzz_zstd_frame(frame: &[u8], u_size: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    zstd_decode(frame, u_size, &mut out).ok()?;
+    (out.len() == u_size).then_some(out)
 }
 
 /// The setting that compresses as `stored` was: its algorithm, by the tag
@@ -412,7 +439,7 @@ pub(crate) fn compress_basket(setting: Compression, data: &[u8]) -> Result<Optio
             Algorithm::Zstd => (
                 *b"ZS",
                 1u8,
-                guarded_encode(ZSTD_WRITE, || Ok(zstd_encode(block, level)))?,
+                guarded_encode(ZSTD, || Ok(zstd_encode(block, level)))?,
             ),
             Algorithm::OldRoot => (
                 *b"CS",
@@ -544,7 +571,7 @@ mod tests {
     #[test]
     #[expect(clippy::panic, reason = "a codec's panic is what is caught")]
     fn a_codec_s_panic_is_an_error() {
-        let e = guarded_encode(ZSTD_WRITE, || panic!("index out of bounds")).expect_err("caught");
+        let e = guarded_encode(ZSTD, || panic!("index out of bounds")).expect_err("caught");
         assert_eq!(e.kind(), ErrorKind::Compress);
         assert!(
             e.to_string().contains(
@@ -594,11 +621,158 @@ mod tests {
         let mut back = Vec::new();
         zstd_decode(&frame, input.len(), &mut back).expect("decodes");
         assert_eq!(back, input, "level {level}: {} bytes", input.len());
+        assert_eq!(ruzstd_decode(&frame, input.len()).as_deref(), Some(input));
         frame
     }
 
+    /// What ruzstd, a decoder with other code, reads of a frame: up to one
+    /// byte more than `u_size`.
+    fn ruzstd_decode(frame: &[u8], u_size: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(frame)
+            .ok()?
+            .take(u64::try_from(u_size).expect("small") + 1)
+            .read_to_end(&mut out)
+            .ok()?;
+        Some(out)
+    }
+
+    /// A block of `n` bytes of 7, the last of its frame: `n` and 7.
+    fn zstd_run(n: u32) -> Vec<u8> {
+        let [a, b, c, _] = (n << 3 | 0b011).to_le_bytes();
+        vec![a, b, c, 7]
+    }
+
+    /// A zstd frame made by hand: its descriptor, the header's other
+    /// fields, then its blocks.
+    fn zstd_frame(descriptor: u8, fields: &[u8], blocks: &[u8]) -> Vec<u8> {
+        [&[0x28, 0xB5, 0x2F, 0xFD, descriptor], fields, blocks].concat()
+    }
+
+    /// The error of a zstd payload read as a block of `u_size` bytes, with
+    /// what the decoder says.
+    fn zstd_error(payload: &[u8], u_size: usize) -> String {
+        let e = zstd_decode(payload, u_size, &mut Vec::new()).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Decompress);
+        let source = std::error::Error::source(&e).expect("the decoder's error");
+        format!("{e}: {source}")
+    }
+
+    /// The window a frame claims is not allocated: one of 1 GiB reads, which
+    /// a decoder that holds the window refuses (past 128 MiB), and larger
+    /// claims are errors. The byte of the window is its power of two less
+    /// 10, times 8.
+    #[test]
+    fn huge_zstd_windows_are_not_allocated() {
+        for power in [10, 20, 27, 30] {
+            let frame = zstd_frame(0, &[(power - 10) << 3], &zstd_run(1000));
+            let mut out = vec![1, 2];
+            zstd_decode(&frame, 1000, &mut out).expect("reads");
+            assert_eq!(out, [&[1, 2][..], &[7; 1000]].concat(), "2^{power}");
+        }
+        for window in [0xB0, 0xFF] {
+            let e = zstd_error(&zstd_frame(0, &[window], &zstd_run(1000)), 1000);
+            assert!(e.starts_with("zstd frame is corrupt: "), "{e}");
+        }
+        // The same in one segment, whose window is its size: 1 TiB.
+        let size = (1_u64 << 40).to_le_bytes();
+        let e = zstd_error(&zstd_frame(0xE0, &size, &zstd_run(1000)), 1000);
+        assert!(e.starts_with("zstd frame is corrupt: "), "{e}");
+    }
+
+    /// A frame is read into its block's room and no further, whatever size
+    /// it declares, or none; one that is shorter is left to `decompress`.
+    #[test]
+    fn zstd_frames_of_another_size_are_refused() {
+        let more = "zstd frame holds more than its block's 1000 bytes: ";
+        let undeclared = zstd_frame(0, &[0x50], &zstd_run(1001));
+        assert!(zstd_error(&undeclared, 1000).starts_with(more));
+        let declared = |size: u32, run| {
+            zstd_frame(
+                0x80,
+                &[&[0x50], &size.to_le_bytes()[..]].concat(),
+                &zstd_run(run),
+            )
+        };
+        assert!(zstd_error(&declared(1001, 1001), 1000).starts_with(more));
+        assert!(zstd_error(&declared(0, 1001), 1000).starts_with(more));
+        // A frame that breaks its own promise.
+        let e = zstd_error(&declared(999, 1000), 1000);
+        assert!(e.starts_with("zstd frame is corrupt: "), "{e}");
+
+        let short = zstd_frame(0, &[0x50], &zstd_run(999));
+        let mut block = b"ZS\x01".to_vec();
+        block.extend(le24_bytes(short.len()));
+        block.extend(le24_bytes(1000));
+        block.extend(short);
+        let e = decompress(&block, 1000).expect_err("short").to_string();
+        assert_eq!(e, "block decompressed to 999 bytes, expected 1000");
+    }
+
+    /// Only a block's first frame is read, as ROOT writes one: what follows
+    /// it is not looked at, and a skippable frame holds nothing.
+    #[test]
+    fn a_zstd_block_is_its_first_frame() {
+        let half = zstd_frame(0, &[0x50], &zstd_run(500));
+        let read = |payload: &[u8]| {
+            let mut out = Vec::new();
+            zstd_decode(payload, 1000, &mut out).expect("reads");
+            out.len()
+        };
+        assert_eq!(read(&[&half[..], b"junk"].concat()), 500);
+        assert_eq!(read(&[&half[..], &half].concat()), 500);
+        let skipped = [0x50, 0x2A, 0x4D, 0x18, 2, 0, 0, 0, 1, 2];
+        assert_eq!(read(&[&skipped[..], &half].concat()), 0);
+        // One that says it is longer than the block, and a dictionary
+        // nobody gave.
+        zstd_error(&skipped[..9], 1000);
+        zstd_error(&zstd_frame(1, &[0x50, 9], &zstd_run(1000)), 1000);
+    }
+
+    /// Damaged frames of every level: an error, or the bytes ruzstd reads,
+    /// never a panic.
+    #[test]
+    fn damaged_zstd_frames_read_as_ruzstd_reads_them() {
+        let input = tree_like(20_000);
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            usize::try_from(x % u64::try_from(n).expect("small")).expect("small")
+        };
+        let (mut read, mut refused) = (0, 0);
+        for level in 1..=9 {
+            let frame = zstd_encode(&input, level);
+            for _ in 0..300 {
+                let mut damaged = frame.clone();
+                for _ in 0..=below(3) {
+                    // Half of them where the headers and tables are.
+                    let within = [damaged.len(), 200][below(2)];
+                    damaged[below(within)] = below(256).to_le_bytes()[0];
+                }
+                if below(5) == 0 {
+                    damaged.truncate(below(frame.len()));
+                }
+                let mut ours = Vec::new();
+                match zstd_decode(&damaged, input.len(), &mut ours) {
+                    Ok(()) if ours.len() == input.len() => {
+                        read += 1;
+                        let theirs = ruzstd_decode(&damaged, input.len());
+                        assert!(theirs == Some(ours), "level {level}: {damaged:?}");
+                    }
+                    _ => refused += 1,
+                }
+            }
+        }
+        assert!(
+            read > 100 && refused > 100,
+            "{read} read, {refused} refused"
+        );
+    }
+
     /// Every level, on inputs from nothing to several Zstandard blocks
-    /// (128 KiB each), reads back with ruzstd.
+    /// (128 KiB each), reads back, and with ruzstd, another decoder, too.
     #[test]
     fn zstd_round_trips_at_every_level() {
         let inputs = [

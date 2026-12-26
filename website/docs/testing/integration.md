@@ -271,7 +271,7 @@ directory handle of one file refused by another.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 
-Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models against ROOT
+Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files written there; object models against ROOT
 ([cross-checks](cross-checks.md)).
 
 ## The other crates

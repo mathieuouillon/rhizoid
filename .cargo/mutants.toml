@@ -299,6 +299,7 @@ exclude_re = [
     "known\\.rs:\\d+:23: replace > with >= in table",
     # Built only for wasm32, not the system the mutants run on.
     "stack\\.rs:\\d+:\\d+: replace deeper -> Result<R> with Ok\\(Default::default\\(\\)\\)",
+    "time\\.rs:\\d+:\\d+: replace (.* in )?wasm::system_time",
     # A test helper that goes some way down the stack: what the test checks
     # holds at any depth it stops at.
     "streamer/stack\\.rs:\\d+:(39: replace > with (<|>=)|47: replace \\+ with -|55: replace / with %) in tests::plain_down$",

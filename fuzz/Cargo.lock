@@ -533,6 +533,7 @@ dependencies = [
  "arbitrary",
  "libfuzzer-sys",
  "rhizoid-io",
+ "ruzstd",
 ]
 
 [[package]]
@@ -549,6 +550,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "graviola",
+ "js-sys",
  "libc",
  "lz4_flex",
  "lzma-rust2",
@@ -558,7 +560,6 @@ dependencies = [
  "rustix",
  "rustls",
  "rustls-graviola",
- "ruzstd",
  "sha1",
  "sha2",
  "structured-zstd",
