@@ -251,8 +251,9 @@ fn a_refused_head_is_asked_with_a_get() {
 }
 
 /// What the `ETag` and the date of an answer say of the version, on a
-/// server that ignores the conditions of requests: those of `HEAD`, those
-/// of `GET`, and whether the file may be the same.
+/// server that ignores the conditions of requests: those seen at open, by a
+/// `HEAD` or, where it is refused, by the `GET` of a byte, those of the reads,
+/// and whether the file may be the same.
 #[test]
 fn an_answer_of_another_version_is_an_error() {
     const DAY_1: (&str, &str) = ("Last-Modified", "Tue, 01 Dec 2026 10:00:00 GMT");
@@ -295,21 +296,27 @@ fn an_answer_of_another_version_is_an_error() {
         // One in no form known.
         (&[("Last-Modified", "today")], &[DAY_1], true),
     ];
-    for (opened, read, same) in cases {
+    for ((opened, read, same), head) in cases.iter().flat_map(|c| [(*c, true), (*c, false)]) {
         let url = server(move |asked, out| {
-            let headers = if asked.method == "HEAD" { opened } else { read };
+            let is_head = asked.method == "HEAD";
+            if is_head && !head {
+                return out.write_all(&answer("403 Forbidden", &[], b""));
+            }
+            let first = is_head || asked.ranges() == [(0, 0)];
+            let headers = if first { opened } else { read };
             out.write_all(&serve(asked, &pattern(), headers))
         });
         for (name, open) in SOURCES {
             let source = open(&url).expect("open");
+            let case = format!("{name}, HEAD {head}: {opened:?}, then {read:?}");
             for ranges in [&[at(5, 15)][..], &[at(5, 15), at(20, 30)]] {
                 match source.read_ranges(ranges) {
                     Ok(got) => {
-                        assert!(same, "{name}: {opened:?}, then {read:?}");
+                        assert!(same, "{case}");
                         assert_eq!(got[0][..], pattern()[5..15]);
                     }
                     Err(e) => {
-                        assert!(!same, "{name}: {opened:?}, then {read:?}: {e}");
+                        assert!(!same, "{case}: {e}");
                         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
                         let said = "the file changed on the server while it was read: ";
                         assert!(e.to_string().starts_with(said), "{e}");
