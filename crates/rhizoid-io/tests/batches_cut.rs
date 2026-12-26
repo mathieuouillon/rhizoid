@@ -208,3 +208,149 @@ fn parts_of_pages_are_their_entries() {
     assert_eq!(picked, [153.0, 157.0, 160.0]);
     std::fs::remove_file(&path).ok();
 }
+
+#[derive(Root, Clone, Debug, PartialEq)]
+struct Hit {
+    x: f32,
+    y: f32,
+    z: f32,
+    charge: i32,
+}
+
+#[derive(Root, Clone, Debug, PartialEq)]
+struct Track {
+    id: u32,
+    pt: Vec<f32>,
+    name: String,
+    hit: Hit,
+}
+
+fn track(id: u32) -> Track {
+    let few = |n: u32| f32::from(u8::try_from(id % n).expect("small"));
+    Track {
+        id,
+        pt: (0..id % 3).map(|_| few(100)).collect(),
+        name: format!("t{}", id % 10),
+        hit: Hit {
+            x: few(7),
+            y: 0.5,
+            z: few(3),
+            charge: 1,
+        },
+    }
+}
+
+/// Entries here and there read within the limits that reading every entry
+/// is within, however few there are together: a basket or a page counts
+/// once, not for each run of entries taken from it. Of a tree, a chain and
+/// an `RNTuple`; by column, in batches, in parallel and asynchronously.
+#[test]
+fn scattered_entries_read_within_the_limits() {
+    use rhizoid_io::ReadLimits;
+    use rhizoid_io::read::EntrySelection;
+
+    let path = std::env::temp_dir().join(format!("rhizoid-scattered-{}.root", std::process::id()));
+    let out = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let mut tree = out
+        .tree::<Track>("t", rhizoid_io::TreeOptions::new())
+        .expect("tree");
+    tree.extend((0..60_000).map(track)).expect("write");
+    tree.finish().expect("write");
+    let mut ntuple = out
+        .rntuple::<Track>("n", RNTupleOptions::new().page_bytes(64 << 10))
+        .expect("ntuple");
+    ntuple.extend((0..60_000).map(track)).expect("write");
+    ntuple.finish().expect("write");
+    out.finish().expect("write");
+
+    let options = || ReadOptions::new().limits(ReadLimits::new().max_object_bytes(500_000));
+    let file = File::open(&path, options()).expect("open");
+    for step in [3, 10] {
+        let ids = || (0..60_000).step_by(step);
+        let list: Vec<u64> = ids().map(u64::from).collect();
+        let picked = EntrySelection::from_entry_list(&list);
+        let tracks: Vec<Track> = ids().map(track).collect();
+        macro_rules! check {
+            ($handle:expr, $path:literal, $open:ident, $object:literal) => {{
+                let handle = $handle;
+                let rows = handle.reader().selection(&picked).rows::<Track>();
+                let rows: Vec<Track> = rows.expect("rows").map(|r| r.expect("row")).collect();
+                assert!(rows == tracks, "{} by {step}", $path);
+                for name in ["id", "pt", "name", $object] {
+                    handle.read(name, ..).expect("every entry");
+                    let some = handle.read(name, &picked).expect("some");
+                    let reader = || {
+                        let all = BatchSize::entries(60_000);
+                        let reader = handle.reader().projection([name]).batch_size(all);
+                        reader.selection(&picked)
+                    };
+                    let mut batches = reader().build().expect("reader");
+                    let batch = batches.next().expect("one").expect("batch");
+                    // A tree's split object is its members in a batch.
+                    let object = name.ends_with('.');
+                    let whole = |batch: &rhizoid_io::columnar::Batch| {
+                        batch.len() == list.len() && (object || batch.column(name) == Some(&some))
+                    };
+                    assert!(whole(&batch), "{name} by {step}");
+                    #[cfg(feature = "rayon")]
+                    {
+                        use rayon::iter::ParallelIterator;
+                        let batches = reader().par_batches().expect("reader");
+                        let batches: Vec<_> = batches.map(|b| b.expect("batch")).collect();
+                        assert!(whole(&batches[0]), "{name} by {step}");
+                    }
+                    #[cfg(feature = "async")]
+                    {
+                        let source = std::fs::read(&path).expect("read");
+                        let read = async {
+                            let file = File::open_async(Counted::new(source), options()).await?;
+                            file.$open($path).await?.read(name, &picked).await
+                        };
+                        assert!(now(read).expect("async") == some, "{name} by {step}");
+                    }
+                }
+            }};
+        }
+        check!(file.tree("t").expect("tree"), "t", tree, "hit.");
+        check!(file.rntuple("n").expect("ntuple"), "n", rntuple, "hit");
+        let ids: Vec<u32> = ids().collect();
+        let chain = rhizoid_io::Chain::open([&path], "t", options()).expect("chain");
+        let read = chain.column::<u32>("id").expect("id").read(&picked);
+        assert!(read.expect("chain") == ids, "chain by {step}");
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+/// What a future whose sources never wait gives.
+#[cfg(feature = "async")]
+fn now<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+    }
+}
+
+/// A read of entries here and there fetches each page once.
+#[test]
+fn scattered_entries_fetch_each_page_once() {
+    let path = points("each-once", 1000);
+    let source = Counted::new(std::fs::read(&path).expect("read"));
+    let stats = source.stats_handle();
+    let file = File::from_source(source, ReadOptions::new()).expect("open");
+    let ntuple = file.rntuple("points").expect("ntuple");
+    for name in ["x", "hits"] {
+        let bytes = |picked: &rhizoid_io::read::EntrySelection| {
+            let before = stats().bytes;
+            ntuple.read(name, picked).expect("read");
+            stats().bytes - before
+        };
+        // Every other entry is in every page.
+        let odd: Vec<u64> = (1..1000).step_by(2).collect();
+        let odd = rhizoid_io::read::EntrySelection::from_entry_list(&odd);
+        assert_eq!(bytes(&odd), bytes(&(..).into()), "{name}");
+    }
+    std::fs::remove_file(&path).ok();
+}

@@ -22,7 +22,7 @@ use crate::compress::Compression;
 use crate::core::buffer::push_chunks;
 use crate::core::error::{Context, Error, Result};
 use crate::core::key::KeyHeader;
-use crate::core::names;
+use crate::core::names::{self, is_pattern, matches};
 use crate::element::{Builder, Row, RowField, field_columns, named_fields};
 use crate::streamer::{DynObject, Scalar, Scalars, StreamerSet, Value};
 use crate::write::IfExists;
@@ -69,6 +69,8 @@ fn scalar_leaf(scalar: Scalar) -> (&'static str, char, bool, usize) {
 pub struct TreeOptions {
     title: String,
     names: Option<Vec<String>>,
+    /// Columns, by name or pattern, and what counts them.
+    counters: Vec<(String, String)>,
     cluster_entries: Option<u64>,
     cluster_bytes: usize,
     basket_bytes: usize,
@@ -82,6 +84,7 @@ impl Default for TreeOptions {
         Self {
             title: String::new(),
             names: None,
+            counters: Vec::new(),
             cluster_entries: None,
             cluster_bytes: 30_000_000,
             basket_bytes: 128_000,
@@ -128,6 +131,60 @@ impl TreeOptions {
         self.names.take()
     }
 
+    /// Counts columns of lists by the branch named with each, as ROOT's
+    /// trees do (`Muon_pt[nMuon]/F`), where each would have a counter of its
+    /// own, `n_Muon_pt`. A column is named as in a
+    /// [`Projection`](crate::read::Projection): `"Muon_*"` is every column
+    /// whose name starts with `Muon_`. Calls add up.
+    ///
+    /// Columns of one counter have as many values in each entry: a batch
+    /// where they do not is refused. The counter may be a column too, of
+    /// integers, which must then be those numbers of values; its branch
+    /// keeps its type. Else it is made from the lists, a 32-bit integer.
+    /// Either way, its branch comes before those it counts. An unsigned one
+    /// goes no further than a signed one of its size, as ROOT keeps its
+    /// largest value in one (`TLeaf::fMaximum`): a batch past it is refused,
+    /// `LimitExceeded`.
+    ///
+    /// [`Tree::counters`](crate::Tree::counters) gives those of a tree that
+    /// is read. This is for a tree written from columns: the lists of a row
+    /// say theirs, `#[root(count = "nMuon")]`.
+    ///
+    /// ```
+    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-counters-{}", std::process::id()));
+    /// # std::fs::create_dir_all(&dir)?;
+    /// # let path = dir.join("t.root");
+    /// let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
+    /// let charge = vec![vec![1, -1], vec![1]];
+    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// f.put_tree(
+    ///     "Events",
+    ///     [("Muon_pt", pt.into()), ("Muon_charge", charge.into())],
+    ///     TreeOptions::new().counters([("Muon_*", "nMuon")]),
+    /// )?;
+    /// f.finish()?;
+    /// let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
+    /// let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
+    /// assert_eq!(names, ["nMuon", "Muon_pt", "Muon_charge"]);
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// Reported when the tree is started: `NotFound` for a name or a pattern
+    /// of no column; `InvalidInput` for a column that is not a list of
+    /// numbers, one given two counters, or a counter that is a column of
+    /// other than integers.
+    #[must_use]
+    pub fn counters<C: Into<String>, N: Into<String>>(
+        mut self,
+        counters: impl IntoIterator<Item = (C, N)>,
+    ) -> Self {
+        let counters = counters.into_iter().map(|(c, n)| (c.into(), n.into()));
+        self.counters.extend(counters);
+        self
+    }
+
     /// What to do about a tree of the same name, in an update. The default
     /// is to refuse.
     ///
@@ -157,6 +214,11 @@ impl TreeOptions {
     pub fn if_exists(mut self, what: IfExists) -> Self {
         self.if_exists = what;
         self
+    }
+
+    /// Gives the columns `fields` the counters named for them.
+    pub(crate) fn count(&self, fields: &mut [RowField]) -> Result<()> {
+        count_columns(fields, &self.counters)
     }
 
     pub(crate) fn adds_branches(&self) -> bool {
@@ -507,13 +569,72 @@ enum Layout {
     },
     /// A string (`x/C`).
     Text,
-    /// How many items, of so many values, the entries of that field have.
-    Count(usize, usize),
+    /// How many items the entries of lists have.
+    Count(Count),
     /// A collection kept whole: its class and the checksum ROOT gives it.
     Whole(String, u32),
     /// An object, or a `std::vector` of objects, split into branches: their
     /// tree, and the descriptions objects are written with.
     Split(Box<Node>, Arc<StreamerSet>),
+}
+
+/// What a counter counts, and how.
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    /// The first field it counts, and how many values its items have.
+    first: usize,
+    inner: usize,
+    /// The integer it is written as.
+    scalar: Scalar,
+    /// The field that holds it, if one does.
+    own: Option<usize>,
+}
+
+impl Count {
+    /// The counter `name`, whose first list is field `first`.
+    fn new(name: &str, first: usize, fields: &[RowField]) -> Self {
+        let own = fields.iter().position(|f| f.counter && f.name == name);
+        let scalar = match own.and_then(|i| fields.get(i)).map(|f| &f.ty) {
+            Some(FieldType::Scalar(scalar)) => *scalar,
+            _ => Scalar::I32,
+        };
+        Self {
+            first,
+            inner: fields.get(first).map_or(1, |f| inner_of(&f.ty)),
+            scalar,
+            own,
+        }
+    }
+
+    /// The bits of the integer it is written as.
+    fn bits(self) -> usize {
+        8 * scalar_leaf(self.scalar).3
+    }
+
+    /// The most values it counts in an entry. ROOT keeps the largest of a
+    /// counter's values in a signed integer of its size (`fMaximum`), and
+    /// reads no more values than that: an unsigned one goes no further.
+    fn most(self) -> u64 {
+        u64::MAX >> (65 - self.bits())
+    }
+
+    /// Appends `n` as it is written, if it is no more than [`Self::most`].
+    fn push(self, n: usize, out: &mut Vec<u8>) -> Result<()> {
+        let bytes = match self.scalar {
+            Scalar::I8 | Scalar::U8 => i8::try_from(n).map(|n| n.to_be_bytes().to_vec()),
+            Scalar::I16 | Scalar::U16 => i16::try_from(n).map(|n| n.to_be_bytes().to_vec()),
+            Scalar::I64 | Scalar::U64 => i64::try_from(n).map(|n| n.to_be_bytes().to_vec()),
+            _ => i32::try_from(n).map(|n| n.to_be_bytes().to_vec()),
+        };
+        let bytes = bytes.map_err(|_| {
+            Error::limit_exceeded(format!(
+                "{n} values in an entry are too many for a counter of {} bits",
+                self.bits()
+            ))
+        })?;
+        out.extend_from_slice(&bytes);
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -551,7 +672,7 @@ impl BranchState {
             Layout::One(s) | Layout::Fixed(s, _) | Layout::Jagged { scalar: s, .. } => {
                 scalar_leaf(s)
             }
-            Layout::Count(..) => scalar_leaf(Scalar::I32),
+            Layout::Count(count) => scalar_leaf(count.scalar),
             Layout::Text => ("TLeafC", 'C', false, 1),
             Layout::Whole(..) | Layout::Split(..) => ("TLeafElement", ' ', false, 0),
         }
@@ -592,6 +713,80 @@ fn inner_of(ty: &FieldType) -> usize {
         },
         _ => 1,
     }
+}
+
+/// Whether a counter counts it: a list of numbers, or of arrays of them.
+pub(crate) fn is_counted(ty: &FieldType) -> bool {
+    match ty {
+        FieldType::Vec(item) => match &**item {
+            FieldType::Array { item, .. } => matches!(**item, FieldType::Scalar(_)),
+            item => matches!(item, FieldType::Scalar(_)),
+        },
+        _ => false,
+    }
+}
+
+/// Gives the columns `fields` the counters named for them, by name or
+/// pattern ([`TreeOptions::counters`]).
+fn count_columns(fields: &mut [RowField], counters: &[(String, String)]) -> Result<()> {
+    for (columns, counter) in counters {
+        // A pattern, unless it is a name that is there.
+        let named = fields.iter().any(|f| f.name == *columns);
+        if !named && !is_pattern(columns) {
+            let there = fields.iter().map(|f| f.name.as_str());
+            return Err(Error::not_found(format!(
+                "no column `{columns}` for `{counter}` to count{}",
+                names::instead(columns, there)
+            )));
+        }
+        let mut found = false;
+        for field in fields.iter_mut() {
+            let name = &field.name;
+            if !(name == columns || !named && matches(columns, name)) {
+                continue;
+            }
+            found = true;
+            if !is_counted(&field.ty) {
+                return Err(Error::invalid_input(format!(
+                    "column `{name}` is {}, not a list of numbers: `{counter}` cannot count it",
+                    field.ty
+                )));
+            }
+            if let Some(other) = field.count.as_ref().filter(|other| *other != counter) {
+                return Err(Error::invalid_input(format!(
+                    "column `{name}` is given two counters, `{other}` and `{counter}`"
+                )));
+            }
+            field.count = Some(counter.clone());
+        }
+        if !found {
+            return Err(Error::not_found(format!(
+                "no column matches `{columns}`, for `{counter}` to count"
+            )));
+        }
+        if let Some(field) = fields.iter_mut().find(|f| f.name == *counter) {
+            field.counter = matches!(
+                field.ty,
+                FieldType::Scalar(
+                    Scalar::I8
+                        | Scalar::U8
+                        | Scalar::I16
+                        | Scalar::U16
+                        | Scalar::I32
+                        | Scalar::U32
+                        | Scalar::I64
+                        | Scalar::U64
+                )
+            );
+            if !field.counter {
+                return Err(Error::invalid_input(format!(
+                    "column `{counter}` is {}, not integers: it cannot count `{columns}`",
+                    field.ty
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The branch of a collection of other than numbers: of objects split into
@@ -731,6 +926,11 @@ impl TreeState {
         for (i, field) in fields.iter().enumerate() {
             let name = &field.name;
             check_branch(name)?;
+            // A column that counts, made before the first list it counts.
+            let made = |b: &BranchState| matches!(b.layout, Layout::Count(c) if c.own == Some(i));
+            if branches.iter().any(made) {
+                continue;
+            }
             if branches.iter().any(|b| b.name == *name) {
                 return Err(Error::invalid_input(format!(
                     "two branches are named `{name}`"
@@ -750,7 +950,7 @@ impl TreeState {
                 branches.push(BranchState::new(
                     name.clone(),
                     first,
-                    Layout::Count(first, inner_of(&fields[first].ty)),
+                    Layout::Count(Count::new(name, first, fields)),
                 ));
                 continue;
             }
@@ -810,7 +1010,9 @@ impl TreeState {
     ) -> Result<usize> {
         if fields.iter().any(|f| f.name == count && !f.counter) {
             return Err(Error::invalid_input(format!(
-                "the counter of {}, `{count}`, is also a field",
+                "the counter of `{}`, `{count}`, is also a field: name it as the counter, with \
+                 `TreeOptions::counters` for columns, or `#[root(count = \"…\")]` for a struct, \
+                 which names an earlier `i32` field",
                 fields[i].name
             )));
         }
@@ -818,11 +1020,11 @@ impl TreeState {
             branches.push(BranchState::new(
                 count.to_owned(),
                 i,
-                Layout::Count(i, inner_of(&fields[i].ty)),
+                Layout::Count(Count::new(count, i, fields)),
             ));
             return Ok(branches.len() - 1);
         };
-        let Layout::Count(first, _) = branches[at].layout else {
+        let Layout::Count(Count { first, .. }) = branches[at].layout else {
             return Err(Error::invalid_input(format!("`{count}` is not a counter")));
         };
         if first != i {
@@ -997,16 +1199,71 @@ impl TreeState {
         self.kept = (!columns.is_empty()).then_some(columns);
     }
 
-    /// The offsets of the items of each field that is a list of numbers.
-    fn lists<'c>(&self, columns: &'c [Column]) -> Vec<(usize, Cow<'c, [usize]>)> {
-        let jagged = |b: &BranchState| match b.layout {
-            Layout::Jagged { inner, .. } => {
-                let (offsets, _) = jagged(columns.get(b.field)?, inner)?;
-                Some((b.field, offsets))
-            }
-            _ => None,
+    /// Checks that lists of one counter have as many values in each entry,
+    /// no more than it can say, and that a counter that is a column too says
+    /// how many: `columns` has one for each field, whose first entry is the
+    /// tree's `start`th.
+    pub(crate) fn check_columns(&self, columns: &[&Column], start: u64) -> Result<()> {
+        let lengths = |field: usize, inner: usize| -> Vec<Option<usize>> {
+            let lists = columns.get(field).and_then(|c| jagged(c, inner));
+            let lengths = |w: &[usize]| Some(w[1].saturating_sub(w[0]));
+            lists.map_or_else(Vec::new, |(o, _)| o.windows(2).map(lengths).collect())
         };
-        self.branches.iter().filter_map(jagged).collect()
+        for b in &self.branches {
+            let Layout::Jagged { inner, .. } = b.layout else {
+                continue;
+            };
+            let Some((counter, Layout::Count(count))) =
+                self.counter_of(b).map(|c| (&c.name, &c.layout))
+            else {
+                continue;
+            };
+            let own = lengths(b.field, inner);
+            let given = match count.own.and_then(|i| columns.get(i)) {
+                Some(Column::Values(values)) => Some(values),
+                _ => None,
+            };
+            let wanted = match given {
+                Some(values) => (0..values.len())
+                    .map(|e| usize::try_from(values.get(e)?.as_i64()?).ok())
+                    .collect(),
+                None => lengths(count.first, count.inner),
+            };
+            let most = count.most();
+            let over = |n: &Option<usize>| n.is_some_and(|n| n as u64 > most);
+            if let Some((entry, n)) = own.iter().enumerate().find(|(_, n)| over(n)) {
+                return Err(Error::limit_exceeded(format!(
+                    "column `{}` has {} values in entry {}, but its counter `{counter}`, of {} \
+                     bits, counts up to {most}: give it a larger integer type",
+                    b.name,
+                    n.unwrap_or(0),
+                    start.saturating_add(entry as u64),
+                    count.bits()
+                )));
+            }
+            let Some(entry) = own.iter().zip(&wanted).position(|(a, b)| a != b) else {
+                continue;
+            };
+            let of = |lengths: &[Option<usize>]| lengths.get(entry).copied().flatten().unwrap_or(0);
+            let but = match given {
+                Some(values) => format!(
+                    "its counter `{counter}` is {}",
+                    values.get_f64(entry).unwrap_or(0.0)
+                ),
+                None => format!(
+                    "`{}` has {}, and `{counter}` counts both",
+                    self.fields.get(count.first).map_or("", String::as_str),
+                    of(&wanted)
+                ),
+            };
+            return Err(Error::invalid_input(format!(
+                "column `{}` has {} values in entry {}, but {but}",
+                b.name,
+                of(&own),
+                start.saturating_add(entry as u64)
+            )));
+        }
+        Ok(())
     }
 
     /// Writes one cluster, each branch in one basket or more: a column for
@@ -1054,16 +1311,6 @@ impl TreeState {
                     "field {name} has {} entries, the first has {count}",
                     column.len()
                 )));
-            }
-        }
-        if self.shares_counters() {
-            let lists: Vec<_> = self.lists(columns);
-            for entry in 0..count {
-                self.check_counts(|f| {
-                    let found = lists.iter().find(|(field, _)| *field == f);
-                    let window = found.and_then(|(_, offsets)| offsets.get(entry..entry + 2));
-                    window.map_or(0, |w| w[1].saturating_sub(w[0]))
-                })?;
             }
         }
         let first =
@@ -1436,17 +1683,15 @@ impl BranchState {
                 let starts = offsets.iter().take(entries).map(|o| o * width).collect();
                 Ok((data.into(), Some(starts), OFFSETS_CAPACITY))
             }
-            (Layout::Count(_, inner), column) => {
-                let (offsets, _) = jagged(column, *inner).ok_or_else(|| wrong("lists"))?;
-                let mut data = Vec::with_capacity(4 * offsets.len());
+            (Layout::Count(count), column) => {
+                let (offsets, _) = jagged(column, count.inner).ok_or_else(|| wrong("lists"))?;
+                let mut data = Vec::new();
                 for w in offsets.windows(2) {
                     let n = w[1].saturating_sub(w[0]);
                     self.longest = self.longest.max(n);
-                    let n =
-                        i32::try_from(n).map_err(|_| Error::limit_exceeded("too many values"))?;
-                    data.extend_from_slice(&n.to_be_bytes());
+                    count.push(n, &mut data)?;
                 }
-                Ok((data.into(), None, 4))
+                Ok((data.into(), None, size(scalar_leaf(count.scalar).3)?))
             }
             (Layout::Text, Column::Strings(strings)) => {
                 let mut data = Vec::with_capacity(strings.text().len() + strings.len());
@@ -1706,6 +1951,12 @@ impl<'a, R: Row> TreeWriter<'a, R> {
         name: &str,
         mut options: TreeOptions,
     ) -> Result<Self> {
+        if !options.counters.is_empty() {
+            return Err(Error::invalid_input(
+                "`TreeOptions::counters` is for a tree written from columns: a struct says \
+                 what counts its lists, `#[root(count = \"…\")]`; for a tuple, write one, or columns",
+            ));
+        }
         let fields = named_fields::<R>(options.take_names())?;
         let state = TreeState::start(&mut target, name, &fields, options)?;
         Ok(Self {

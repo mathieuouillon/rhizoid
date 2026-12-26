@@ -442,6 +442,10 @@ file.finish()?;      // sent here
 | Logins | `unix`, a bearer token over TLS, or an X.509 proxy (`xrootd-gsi`) | what the pool's client carries ([a client of yours](#a-source-of-your-own)) |
 
 The name given to `FileWriter::create_in` is the one the file records as its own.
+`WriteOptions::replace_on_finish` is refused there (`Unsupported`). `HttpSink` and the
+object stores' sink need no such option: the server's file is as it was until `finish`
+sends the new one. With `XrootdSink`, to keep the server's file until the new one is
+complete, write the new one to a local disk, and send it once it is finished.
 A file on an XRootD server is updated with `FileWriter::update_xrootd`. Object
 stores have [their own sink](object-stores.md).
 

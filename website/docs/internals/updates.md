@@ -126,6 +126,8 @@ The file is locked exclusively for the whole session. A second writer fails at o
 
 A file renamed over this one while it was being opened (the end of another writer's
 `copy_on_write` update) is noticed once locked, and the new one is opened instead.
+`FileWriter::create`, `merge` and `compact` open and lock the same way
+(`update::open_locked`), but go on where files cannot be locked, which an update refuses.
 
 ## Readers during an update
 

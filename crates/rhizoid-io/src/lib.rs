@@ -56,9 +56,11 @@
 //!
 //! # Usage
 //!
+//! Not on crates.io yet: depend on the tag of a release.
+//!
 //! ```toml
 //! [dependencies]
-//! rhizoid-io = "2.0"
+//! rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 //! ```
 //!
 //! # Examples
@@ -74,9 +76,9 @@
 //! // Under- and overflow, then 10 bins.
 //! let mut cells = vec![0.0; 12];
 //! cells[3] = 1.0;
-//! let mut h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
-//!     .with_values_flow(cells)?;
-//! h.stats_mut().entries = 1.0;
+//! let h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
+//!     .with_values_flow(cells)?
+//!     .with_entries(1.0);
 //! let f = FileWriter::create(&path, WriteOptions::new())?;
 //! f.put("h", &h)?;
 //! f.finish()?;
@@ -118,7 +120,10 @@
 //! A writer dropped before `finish`
 //! writes nothing more, and the file's `finish` then fails, naming it. A
 //! new file dropped or aborted is left "not closed", which [`File::open`]
-//! recovers, with a diagnostic (unless reading is strict). An update that
+//! recovers, with a diagnostic (unless reading is strict). A file already at
+//! the path is emptied by [`FileWriter::create`] at once; with
+//! [`WriteOptions::replace_on_finish`] it is as it was until `finish` puts
+//! the new one in its place, and `abort` removes the new one. An update that
 //! is not committed leaves the file reading as it was. Only `abort` undoes
 //! it: it gives the file back its size (or removes the copy of a
 //! `copy_on_write` update), and returns the error if it cannot. An update
@@ -206,6 +211,7 @@ pub mod read;
 mod references;
 pub mod streamer;
 pub mod tree;
+mod url_hint;
 mod write;
 
 #[cfg(feature = "_fuzz")]

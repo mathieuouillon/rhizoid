@@ -26,7 +26,8 @@ CI also runs, on every pull request:
 - a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
   line);
-- the mutants of the library lines the pull request changes.
+- that each exclusion of `.cargo/mutants.toml` still names a mutant (the
+  mutants themselves are tested at night).
 
 Nightly, it adds ROOT 6.26 to 6.38, the coverage against ROOT 6.42, the
 crash harness, fuzzing, the mutants of the lines changed since the last
@@ -67,6 +68,8 @@ rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
   cargo test -p rhizoid-io --target wasm32-unknown-unknown --features async,http --test wasm
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test -p rhizoid-io --target wasm32-unknown-unknown --test wasm
 ```
 
 ### Fuzzing
@@ -93,13 +96,19 @@ target (a line in `replay_target` for each target). The inputs of
 
 ### Mutation testing
 
-`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates
-the lines a pull request changes; every night, those changed on `main`
-since the last nightly run of it that finished (without one, since a day
-ago); every week, those changed since the last release (or by hand on a
-branch, since a commit or tag given). Each run splits its mutants into
-parts of about 80, run as 4 to 20 parallel jobs. It fails on a mutant no
-test catches. `.cargo/mutants.toml` builds them with every feature.
+`cargo install cargo-mutants`. CI (`.github/workflows/mutants.yml`) mutates,
+every night, the lines changed on `main` since the last nightly run of it
+that finished (without one, since a day ago); every week, those changed
+since the last release. Each run splits its mutants into parts of about 80,
+run as 4 to 20 parallel jobs. It fails on a mutant no test catches, and
+opens an issue. `.cargo/mutants.toml` builds them with every feature. Not on
+pull requests, where they took half an hour or more: before merging a change
+whose tests you doubt, run it by hand on the branch:
+
+```text
+gh workflow run mutants.yml --ref my-branch -f since=origin/main
+```
+
 Locally, for one file:
 
 ```text
@@ -175,13 +184,23 @@ Nothing is on crates.io yet, and release-plz needs a published version to
 compare with, so for now it runs only by hand and releases are tagged by
 hand: date the `CHANGELOG.md` section, set the version in `Cargo.toml`,
 `CITATION.cff`, `SECURITY.md` and the READMEs, and the tag in the `git`
-install lines of `README.md` and the website (`installation.md`, `wasm.md`,
-`command-line.md`), commit, then an annotated `git tag -a vX.Y.Z`.
+install lines of `README.md`, of the website (`installation.md`, `wasm.md`,
+`command-line.md`) and of the crates (`README.md` of `rhizoid-io` and
+`rhizoid-cli`, `src/lib.rs` of `rhizoid-io` and `rhizoid-source`), commit,
+then an annotated `git tag -a vX.Y.Z`. This lists the install lines:
+
+```text
+git grep -nE 'tag = "v|--tag v' -- '*.md' '*.rs'
+```
 
 The first publication, which cannot be taken back (a version of a crate can be
 yanked, not replaced):
 
-1. Release as above, from a clean checkout of the tag.
+1. Release as above, from a clean checkout of the tag. In its commit, the
+   install lines of the crates' own pages (the four files above) already say
+   `rhizoid-io = "X.Y"`, `rhizoid-source = "X.Y"` and
+   `cargo install rhizoid-cli`, without "not on crates.io yet": they are
+   published with the crates.
 2. `cargo publish --workspace --dry-run` packages and builds every crate as it
    will be published. CI runs the same.
 3. `cargo login`, then `cargo publish --workspace`: cargo publishes the crates

@@ -22,6 +22,7 @@ use crate::tree::stored::{
     StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
 };
 use crate::tree::{BasketRef, Loc, basket_refs};
+use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{each_branch, has};
@@ -112,7 +113,8 @@ impl CompactOptions {
 /// (`TProcessID`s); `Malformed` for a
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB. On an
-/// error `to` is as it was.
+/// error `to` is as it was, unless the error says that the new file is in
+/// place (its directory could not be synced).
 pub fn compact(
     from: impl AsRef<Path>,
     to: impl AsRef<Path>,
@@ -128,7 +130,7 @@ pub fn compact(
         ));
     }
     let deep = Deep::compact(options.read.deep().threads());
-    let file = File::open(from, options.read.with_deep(deep))?;
+    let file = File::open_local(from, PathUse::CopyFrom, options.read.with_deep(deep))?;
     let in_file = |e: Error| e.with_context(Context::file(from));
     super::replace(to, |create| copy(&file, create).map_err(in_file))
 }

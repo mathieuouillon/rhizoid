@@ -23,7 +23,7 @@ so, and the rest is read.
 | Command | Does |
 |---|---|
 | `rhizoid ls FILE[:dir] [-l] [-r]` | list keys, long and recursive |
-| `rhizoid check FILE` | walk and decompress every record |
+| `rhizoid check FILE` | walk and decompress every record; fail if the file is damaged or was not saved whole |
 | `rhizoid header FILE` | print the file header |
 | `rhizoid dump FILE:object [-f]` | print an object, member by member |
 | `rhizoid tree FILE:tree` | branches, types, baskets, clusters |
@@ -135,8 +135,36 @@ $ echo $?
 0
 ```
 
-The exit code is 0 only when every record was read and decompressed, which makes
-a whole directory one line of shell:
+The exit code is 0 only when the file was saved whole and every record was read
+and decompressed. A file that a killed job did not close is not sound, even if
+what is in it can be read. The records are counted up to the end its header
+gives, here before the keys that were recovered:
+
+```text
+$ rhizoid check killed.root
+killed.root: 1 records (0 compressed), 0 gaps (0 bytes), 0 free segments
+error: file was not closed or is truncated (the directory has no key list); recovered 3 keys by walking the records
+$ echo $?
+1
+```
+
+A file that ROOT saved with `TTree::AutoSave("SaveSelf")` before the job was
+killed needs no recovery, but it is not sound either, as it lacks what came
+after:
+
+```text
+$ rhizoid check saved.root
+saved.root: 9 records (7 compressed), 0 gaps (0 bytes), 0 free segments
+error at 0x0: the file was not closed, and what was written after its last save is lost: it has no list of free space for its end, 0x1bfa0
+$ echo $?
+1
+```
+
+One case is not seen: a job killed after a complete save (`TFile::Write`, or the
+close before an update) leaves a file that is whole as of that save, with bytes
+after its end that are not part of it. The check passes, and says nothing of them.
+
+The exit code makes checking a whole directory one line of shell:
 
 ```bash
 for f in *.root; do rhizoid check "$f" > /dev/null || echo "damaged: $f"; done
