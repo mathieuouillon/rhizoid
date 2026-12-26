@@ -299,6 +299,7 @@ exclude_re = [
     "known\\.rs:\\d+:23: replace > with >= in table",
     # Built only for wasm32, not the system the mutants run on.
     "stack\\.rs:\\d+:\\d+: replace deeper -> Result<R> with Ok\\(Default::default\\(\\)\\)",
+    "time\\.rs:\\d+:\\d+: replace (.* in )?wasm::system_time",
     # A test helper that goes some way down the stack: what the test checks
     # holds at any depth it stops at.
     "streamer/stack\\.rs:\\d+:(39: replace > with (<|>=)|47: replace \\+ with -|55: replace / with %) in tests::plain_down$",
@@ -497,7 +498,7 @@ exclude_re = [
     # run on. Only they have a loop; the whole functions are anchored on
     # their lines, as the Unix versions have the same name and column.
     "rhizoid-source/src/lib\\.rs:\\d+:\\d+: (delete !|replace match guard e\\.kind\\(\\) == io::ErrorKind::Interrupted with (true|false)|replace (\\+=|==) with (-=|\\*=|!=)) in (read_exact_at|write_all_at)$",
-    "rhizoid-source/src/lib\\.rs:(236|258|562|579):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "rhizoid-source/src/lib\\.rs:(238|260|564|581):5: replace (read_exact_at|write_all_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # When the buffer is already exactly as long as the write's end, the
     # resize is to the length it already has, so nothing changes.
     "replace < with <= in <impl WriteAt for Vec<u8>>::write_all_at",

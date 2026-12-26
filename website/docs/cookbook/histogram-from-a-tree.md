@@ -29,10 +29,10 @@ for batch in tree.reader().projection(["f32"]).build()? {
 }
 
 // The cells of both are the underflow, the bins and the overflow.
-let mut h = Hist1::<f64>::new("h_f32", "f32", Axis::uniform(50, 0.0, 250.0)?)
+let h = Hist1::<f64>::new("h_f32", "f32", Axis::uniform(50, 0.0, 250.0)?)
     .with_values_flow(hist.values().map(|v| v.get()).collect())?
-    .with_sumw2(hist.values().map(|v| v.variance()).collect())?;
-h.stats_mut().entries = f64::from(entries);
+    .with_sumw2(hist.values().map(|v| v.variance()).collect())?
+    .with_entries(f64::from(entries));
 let f = FileWriter::create("hists.root", WriteOptions::new())?;
 f.put("h_f32", &h)?;
 f.finish()?;
@@ -44,10 +44,10 @@ assert_eq!(h.values_flow().iter().sum::<f64>(), 500.5);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-With `entries` and no other [statistics](../guides/histograms.md#errors-and-statistics),
+With the number of entries and no other [statistics](../guides/histograms.md#errors-and-statistics),
 ROOT computes the mean and the RMS it prints from the bins. To give it those of the values,
 sum `w`, `w²`, `w·x` and `w·x²` of the values in range as you fill, and set `tsumw`,
-`tsumw2`, `tsumwx` and `tsumwx2`.
+`tsumw2`, `tsumwx` and `tsumwx2` with `stats_mut()`.
 
 ## In parallel
 

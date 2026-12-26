@@ -204,6 +204,11 @@ macro_rules! profile {
 
         impl $name {
             /// A profile over the given axes, every sum 0.
+            ///
+            /// Give it its sums of squares before writing it for ROOT, with
+            /// [`with_sumw2`](Self::with_sumw2): they are not stored until
+            /// then, and ROOT 6.42 crashes on a profile without them (in
+            /// `GetMean()`, `GetBinError()` and `Clone()`).
             pub fn new(name: impl Into<String>, title: impl Into<String>, $($axis: Axis),*) -> Self {
                 let mut axes = [$($axis),*].into_iter();
                 let mut next = || axes.next().unwrap_or_else(|| Axis::unit(""));

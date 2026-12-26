@@ -293,7 +293,8 @@ for dir in file.root().walk() {
 
 Two runs of a program normally write different bytes: keys have dates, files
 have UUIDs. `WriteOptions::reproducible(true)` writes ROOT's fixed values
-instead, so that outputs compare byte for byte.
+instead, so that outputs compare byte for byte. In [WebAssembly](wasm.md#writing)
+without the `async` feature, they are always written.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -341,6 +342,13 @@ println!("{} records, {} compressed, {} gaps", report.records, report.compressed
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+A file that [was not closed](#files-that-were-not-closed) is not sound, even if
+no record in it is damaged: `is_ok` is false, and `report.recovered` says why. If
+it needed no recovery, as ROOT had saved it with `AutoSave("SaveSelf")`,
+`report.errors` says so. A job killed after a complete save (`TFile::Write`, or
+the close before an update) leaves a file that is whole as of that save, and
+passes: bytes after the end its header gives are not checked.
+
 On the command line: `rhizoid check run.root`, whose exit code is 0 only if
 the file is sound.
 
@@ -349,7 +357,9 @@ the file is sound.
 A job that was killed leaves a file without a key list. Like ROOT, rhizoid
 recovers it by walking the records, and says so. The last record named
 `StreamerInfo` holds the class descriptions, which the header of such a file
-may not name: it is read for them, and is not listed as a key.
+may not name: it is read for them, and is not listed as a key. Only the bytes
+decide: if they cannot be read, as when a server refuses or a connection is lost,
+opening returns that error and recovers nothing.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -368,6 +378,7 @@ for d in file.diagnostics() {
     println!("{:?}: {}", d.kind(), d.message());
 }
 assert!(!file.diagnostics().is_empty());
+assert!(!file.check()?.is_ok());             // what was not written is lost
 
 // Strict mode refuses what lenient mode repairs.
 let strict = ReadOptions::new().strictness(Strictness::Strict);

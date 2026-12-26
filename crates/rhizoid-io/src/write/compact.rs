@@ -22,6 +22,7 @@ use crate::tree::stored::{
     StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
 };
 use crate::tree::{BasketRef, Loc, basket_refs};
+use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{each_branch, has};
@@ -129,7 +130,7 @@ pub fn compact(
         ));
     }
     let deep = Deep::compact(options.read.deep().threads());
-    let file = File::open(from, options.read.with_deep(deep))?;
+    let file = File::open_local(from, PathUse::CopyFrom, options.read.with_deep(deep))?;
     let in_file = |e: Error| e.with_context(Context::file(from));
     super::replace(to, |create| copy(&file, create).map_err(in_file))
 }

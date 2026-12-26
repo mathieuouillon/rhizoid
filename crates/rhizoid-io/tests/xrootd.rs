@@ -2753,7 +2753,9 @@ mod updating {
             let e = FileWriter::update_xrootd(&url, fast(), options()).expect_err("lost");
             let message = e.to_string();
             assert!(
-                message.starts_with(&format!("reading {url} to update it: ")),
+                message.starts_with(&format!(
+                    "cannot read the file header: reading {url} to update it: "
+                )),
                 "{e}"
             );
             if redirect {

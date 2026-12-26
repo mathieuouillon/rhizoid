@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use super::update::{self, LockGuard};
 use super::{WritableFile, WriteOptions, file_name, open_or_make};
 use crate::core::error::{Context, Error, Result, at_path};
+use crate::url_hint::{PathUse, hint_url};
 
 /// A new file, `.NAME.rhizoid-new`, written beside the file `NAME` whose
 /// place it takes. Both are locked, the second if it is there, on
@@ -202,7 +203,7 @@ pub(super) fn replace(
     to: &Path,
     write: impl FnOnce(&mut dyn FnMut(WriteOptions) -> Result<WritableFile>) -> Result<()>,
 ) -> Result<u64> {
-    let new = Replacement::new(to)?;
+    let new = Replacement::new(to).map_err(|e| hint_url(to, PathUse::CopyTo, e))?;
     let name = file_name(&new.to);
     let written = (|| {
         let mut sink = Some(new.sink()?);

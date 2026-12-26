@@ -16,9 +16,11 @@ work, and gives a library that builds anywhere Rust does, browsers included.
 
 ### Is it faster than ROOT?
 
-On one thread (an AMD Ryzen 5 2600, 29 November 2026), ROOT's `TTreeReader` took 2.6 to
-36 times as long as rhizoid, and uproot 1.3 to 30 times, except to write LZ4 trees, where
-uproot took 0.9 times as long: see the [benchmarks](../benchmarks/results.mdx). ROOT's
+Often, not always. To open files, read one branch and write small events, on one thread
+(an AMD Ryzen 5 2600, 29 November 2026), ROOT took 2.6 to 36 times as long as rhizoid, and
+uproot 1.3 to 30 times, except to write LZ4 trees, where uproot took 0.9 times as long: see
+the [benchmarks](../benchmarks/results.mdx). To read many branches compressed with LZMA, as
+in CMS's NanoAOD, [ROOT is faster](../benchmarks/results.mdx#wide-files). ROOT's
 `RDataFrame` on many threads was not measured.
 
 ### My branch says `Unsupported`.

@@ -188,12 +188,9 @@ use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
 use rhizoid_io::objects::{Axis, Hist1};
 
 let mut h = Hist1::<f64>::new("h_pt", "muon p_{T}", Axis::uniform(4, 0.0, 200.0)?)
-    .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])?;
+    .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])?
+    .with_entries(19.0);
 h.x_axis_mut().set_title("p_{T} [GeV]");
-let stats = h.stats_mut();
-stats.entries = 19.0;
-stats.tsumw = 17.0;
-stats.tsumw2 = 17.0;
 
 let f = FileWriter::create("out.root", WriteOptions::new())?;
 f.put("h_pt", &h)?;
@@ -209,6 +206,20 @@ assert_eq!(File::open("out.root", ReadOptions::new())?.get::<Hist1<f64>>("h_pt")
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+rhizoid does not compute the statistics from the cells: they stay zero until you
+give them. What ROOT 6.42 then says of the histogram above:
+
+| You set | `GetEntries()` | `GetMean()` | `GetStdDev()` |
+|---|---|---|---|
+| the cells only | 0 | 0 | 0 |
+| `with_entries(19.0)` | 19 | 83.8 | 39.2 |
+| `with_entries(19.0)`, and `tsumw` without `tsumwx` | 19 | 0 | 0 |
+
+With the entries and no sums, ROOT computes the mean and the standard deviation from
+the bins in range, in 1D, 2D and 3D. `hadd` adds the entries of such histograms, and
+those of a histogram without entries count as 0. To give the mean of the values
+themselves, set all the sums of its dimension, not some, with `stats_mut()`.
 
 A histogram that was read and written again keeps the members the model does not
 show: line colours, fill style, fitted functions.
@@ -271,7 +282,7 @@ back as what it was read as: a `TH1D`.
 
 The same trait is the bridge: `axes()`, `values_flow_f64()`, `sumw2()` and
 `stats()` are everything another library needs, and `Hist1::new` with
-`with_values_flow`, `with_sumw2` and `stats_mut` is the way back. With
+`with_values_flow`, `with_sumw2`, `with_entries` and `stats_mut` is the way back. With
 [`ndhistogram`](https://docs.rs/ndhistogram):
 
 ```rust
@@ -289,15 +300,19 @@ fn from_root(h: &dyn Histogram) -> Result<Mine, Box<dyn std::error::Error>> {
     Ok(mine)
 }
 
-fn to_root(mine: &Mine, edges: &[f64], name: &str) -> rhizoid_io::Result<Hist1<f64>> {
+// `ndhistogram` does not count its fills: the caller does.
+fn to_root(mine: &Mine, edges: &[f64], entries: f64) -> rhizoid_io::Result<Hist1<f64>> {
     let cells = mine.values().copied().collect();
-    Hist1::new(name, "", Axis::variable(edges)?).with_values_flow(cells)
+    let h = Hist1::new("h", "", Axis::variable(edges)?).with_values_flow(cells)?;
+    Ok(h.with_entries(entries))
 }
 
 let h = Hist1::<i32>::new("h", "", Axis::uniform(2, 0.0, 2.0)?)
-    .with_values_flow(vec![0, 5, 7, 1])?;
+    .with_values_flow(vec![0, 5, 7, 1])?
+    .with_entries(13.0);
 let mut mine = from_root(&h)?;
 mine.fill(&0.5);
-assert_eq!(to_root(&mine, &h.axes()[0].edges(), "h")?.values(), [6.0, 7.0]);
+let back = to_root(&mine, &h.axes()[0].edges(), h.entries() + 1.0)?;
+assert_eq!((back.values(), back.entries()), ([6.0, 7.0].as_slice(), 14.0));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
