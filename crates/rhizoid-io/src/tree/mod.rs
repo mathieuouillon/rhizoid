@@ -7,7 +7,6 @@
 //! tables and clusters, and decodes baskets into [`Column`]s.
 //!
 //! ```
-//! use rhizoid_io::columnar::Jagged;
 //! use rhizoid_io::{File, ReadOptions};
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
 //! let file = File::open(path, ReadOptions::new())?;
@@ -15,7 +14,7 @@
 //! assert_eq!(tree.len(), 1001);
 //!
 //! let f32s: Vec<f32> = tree.column::<f32>("f32")?.read(..)?;
-//! let jets = tree.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+//! let jets = tree.column::<Vec<f32>>("jet_pt")?.read(0..10)?;
 //! for (entry, pts) in jets.iter().enumerate() {
 //!     assert_eq!(pts.len(), entry % 4);
 //! }
@@ -333,6 +332,9 @@ impl Branch {
     /// The type to ask [`Tree::column`] for to read it, or why it cannot
     /// be read: `Value` for a split object, which reads whole, and for the
     /// count of a split collection, which reads its items.
+    ///
+    /// `Vec<f32> (×3)` is a list of arrays (`x[n][3]`): `Vec<f32>` reads it
+    /// flat, 3 values for each item, and a row's field is a `Vec<[f32; 3]>`.
     pub fn reads_as(&self) -> String {
         if self.is_group() {
             let n = self.branches.len();

@@ -830,9 +830,7 @@ fn baskets_are_bounded_within_clusters() {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(read, rows(), "{limit} {cluster:?}");
-            let jag = tree
-                .column::<rhizoid_io::columnar::Jagged<f64>>("jag")
-                .expect("jag");
+            let jag = tree.column::<Vec<f64>>("jag").expect("jag");
             let str_ = tree.column::<String>("str").expect("str");
             for (lo, hi) in [(0_u64, 1_u64), (6, 9), (13, 20)] {
                 let of = usize::try_from(lo).expect("lo")..usize::try_from(hi).expect("hi");
@@ -1268,7 +1266,7 @@ fn many_compressed_baskets_read_in_order() {
     let x = tree.column::<f64>("x").expect("x").read(..).expect("x");
     assert_eq!(x, rows.iter().map(|r| r.x).collect::<Vec<_>>());
     let v = tree
-        .column::<rhizoid_io::columnar::Jagged<f32>>("v")
+        .column::<Vec<f32>>("v")
         .expect("v")
         .read(..)
         .expect("v");

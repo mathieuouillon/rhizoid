@@ -57,4 +57,4 @@ the batches, and rayon's `fold` and `reduce` do the rest.
 ## Jagged
 
 For one entry per muon rather than per event, loop over the values of the jagged
-column: `batch.get::<Jagged<f32>>("Muon_pt")?.values()`.
+column: `batch.get::<Vec<f32>>("Muon_pt")?.values()`.

@@ -102,14 +102,13 @@ The calls are the trees' calls:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_rntuple.root"), "nt.root")?;
-use rhizoid_io::columnar::Jagged;
 use rhizoid_io::{File, ReadOptions, Root};
 
 let nt = File::open("nt.root", ReadOptions::new())?.rntuple("events")?;
 
 // A field, typed and checked once.
 let x: Vec<f64> = nt.column::<f64>("x")?.read(..)?;
-let jets = nt.column::<Jagged<f32>>("jet_pt")?.read(0..10)?;
+let jets = nt.column::<Vec<f32>>("jet_pt")?.read(0..10)?;
 
 // A field, untyped.
 let ids = nt.read("ids", 0..10)?;
@@ -138,13 +137,13 @@ for event in nt.rows::<Event>()? {
 
 A path reaches inside records: `"point.x"`, `"pair._1"`. A number inside a collection
 of records reads as the numbers of each entry's items: `"muons._0.pt"` is a
-`Jagged<f32>`, one slice of `pt` per entry, without decoding the other members.
+`Vec<f32>`, one slice of `pt` per entry, without decoding the other members.
 (`_0` is the name RNTuple gives a collection's item.) Strings, records and what is
 inside several collections read as lists, as a `Value` each entry: `"muons._0.name"`,
 a list of strings, `"muons._0.hits._0.x"` one of lists of numbers; in a row, `Vec<String>`
 and `Vec<Vec<f32>>`. An alternative of a variant (`"var._0"`,
 and what is inside it, `"var._2.x"`) has a value only in the entries that hold it: it reads
-as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` is.
+as a collection of none or one: `Vec<T>` for numbers, as `std::optional<T>` is.
 
 ### Types
 
@@ -152,12 +151,12 @@ as a collection of none or one: `Jagged<T>` for numbers, as `std::optional<T>` i
 |---|---|
 | `bool`, integers, `float`, `double`, `std::byte`, enums | the Rust number |
 | `std::array<T, N>` | `[T; N]` |
-| `std::vector<T>`, `RVec<T>`, `std::set`, … of numbers | `Jagged<T>` |
+| `std::vector<T>`, `RVec<T>`, `std::set`, … of numbers | `Vec<T>` |
 | `std::string` | `String` |
 | `std::bitset<N>` | `[bool; N]`; in a row, `Bitset<N>` too |
 | `std::atomic<T>` | `T`; in a row, `AtomicI32`, … too |
 | `Double32_t`, half precision, truncated and quantized reals | `f64`, `f32` |
-| `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Jagged<T>`, with 0 or 1 value; in a row, `Option<T>`, `Owned<T>` |
+| `std::optional<T>`, `std::unique_ptr<T>` of numbers | `Vec<T>`, with 0 or 1 value; in a row, `Option<T>`, `Owned<T>` |
 | `ROOT::RNTupleCardinality` | `u32` or `u64` |
 | records, `std::pair`, `std::tuple` | `Value` (an object; members `_0`, `_1`, … for the last two); untyped, a `Struct` column |
 | `std::variant` | `Value` (whichever it holds); untyped, a `Union` column |

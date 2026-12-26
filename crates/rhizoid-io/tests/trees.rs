@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rhizoid_io::columnar::{Column, FieldType, Jagged};
+use rhizoid_io::columnar::{Column, FieldType, JaggedVec};
 use rhizoid_io::{ErrorKind, File, ReadOptions, Value};
 
 fn fixture() -> PathBuf {
@@ -129,7 +129,7 @@ fn reads_jagged_branches() {
     let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let tree = file.tree("events").expect("tree");
     let jets = tree
-        .column::<Jagged<f32>>("jet_pt")
+        .column::<Vec<f32>>("jet_pt")
         .expect("jets")
         .read(..)
         .expect("read");
@@ -148,7 +148,7 @@ fn reads_jagged_branches() {
             .all(|(j, &n)| usize::try_from(n).ok() == Some(j.len()))
     );
     let q = tree
-        .column::<Jagged<i32>>("jet_q")
+        .column::<Vec<i32>>("jet_q")
         .expect("q")
         .read(598..602)
         .expect("read");
@@ -158,13 +158,64 @@ fn reads_jagged_branches() {
     );
 }
 
+/// `Vec<T>` is what an entry holds, of a column as of a row.
+#[test]
+fn a_column_of_lists_is_what_the_rows_hold() {
+    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let tree = file.tree("events").expect("tree");
+    let rows: Vec<Vec<f32>> = tree
+        .rows_of::<(Vec<f32>,)>(["jet_pt"])
+        .expect("rows")
+        .map(|row| row.expect("row").0)
+        .collect();
+    let column = tree.column::<Vec<f32>>("jet_pt").expect("column").read(..);
+    let column: JaggedVec<f32> = column.expect("read");
+    assert_eq!(rows, jet_pt());
+    assert!(column.iter().eq(rows.iter().map(Vec::as_slice)));
+    // A wider number holds them too, a narrower or another one does not.
+    let wide = tree.column::<Vec<f64>>("jet_pt").expect("column").read(..);
+    let rows = rows.iter().flatten().map(|&pt| f64::from(pt));
+    assert!(wide.expect("read").values().iter().copied().eq(rows));
+    let e = tree.column::<Vec<i32>>("jet_pt").expect_err("floats");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    let wanted = "the column holds Vec<f32>, not Vec<i32> (in column `jet_pt`";
+    assert!(e.to_string().starts_with(wanted), "{e}");
+}
+
+/// Lists of arrays and of strings, which ROOT wrote (`root_odd.C`).
+#[test]
+fn lists_of_more_than_numbers_say_what_reads_them() {
+    let bytes = include_bytes!("data/root_odd_leaves.root").to_vec();
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let tree = file.tree("counted").expect("tree");
+    let branch = tree.find_branch("fi").expect("fi[ni][3]/S");
+    assert_eq!(branch.reads_as(), "Vec<i16> (×3)");
+    let flat = tree.column::<Vec<i16>>("fi").expect("fi").read(1..4);
+    let flat = flat.expect("read");
+    assert_eq!(flat.get(0), Some(&[100, 101, 102][..]));
+    assert_eq!(flat.get(1), Some(&[200, 201, 202, 210, 211, 212][..]));
+    assert_eq!(flat.offsets(), [0, 3, 9, 18]);
+    let rows = tree.rows_of::<(Vec<[i16; 3]>,)>(["fi"]).expect("rows");
+    let rows: Result<Vec<_>, _> = rows.collect();
+    let rows = rows.expect("rows");
+    assert_eq!(rows[2].0, [[200, 201, 202], [210, 211, 212]]);
+
+    let bytes = include_bytes!("data/root_odd_objects.root").to_vec();
+    let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+    let tree = file.tree("stl").expect("tree");
+    let e = tree.column::<Vec<f32>>("vs").expect_err("vector<string>");
+    assert_eq!(e.kind(), ErrorKind::TypeMismatch);
+    let wanted = "the column holds Value (vector<string>), not Vec<f32> (in column `vs`";
+    assert!(e.to_string().starts_with(wanted), "{e}");
+}
+
 #[test]
 fn ranges_across_baskets_match_full_reads() {
     let file = File::open(fixture(), ReadOptions::new()).expect("open");
     let tree = file.tree("events").expect("tree");
     let all = tree.read("jet_pt", ..).expect("all");
     let full = tree
-        .column::<Jagged<f32>>("jet_pt")
+        .column::<Vec<f32>>("jet_pt")
         .expect("b")
         .read(..)
         .expect("read");
@@ -177,7 +228,7 @@ fn ranges_across_baskets_match_full_reads() {
         (1001, 1001),
     ] {
         let part = tree
-            .column::<Jagged<f32>>("jet_pt")
+            .column::<Vec<f32>>("jet_pt")
             .expect("b")
             .read(lo..hi)
             .expect("part");
@@ -446,13 +497,13 @@ mod reader {
         assert_eq!(batches.len(), 3, "one batch per cluster");
         assert_eq!(batches[1].entry_ranges(), [600..1000]);
         let all = tree
-            .column::<Jagged<f32>>("jet_pt")
+            .column::<Vec<f32>>("jet_pt")
             .expect("b")
             .read(..)
             .expect("read");
         let mut k = 0;
         for b in &batches {
-            for e in b.get::<Jagged<f32>>("jet_pt").expect("col").iter() {
+            for e in b.get::<Vec<f32>>("jet_pt").expect("col").iter() {
                 assert_eq!(Some(e), all.get(k));
                 k += 1;
             }
@@ -538,7 +589,7 @@ mod reader {
             .clusters()
             .par_iter()
             .map(|c| {
-                tree.column::<Jagged<f32>>("jet_pt")
+                tree.column::<Vec<f32>>("jet_pt")
                     .and_then(|b| b.read(c.clone()))
                     .map(|j| j.len())
                     .expect("cluster")
