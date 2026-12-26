@@ -34,7 +34,9 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// A file dropped without `finish` or `abort` performs no I/O: dropping
 /// it only releases what it holds (its lock, its connection). A new file
 /// left so reads as "not closed", which readers (ROOT, and this crate)
-/// recover. An update left so is not undone, and the file reads as it was:
+/// recover; with [`replace_on_finish`](WriteOptions::replace_on_finish) it
+/// is `.NAME.rhizoid-new`, and the file it was to replace is untouched. An
+/// update left so is not undone, and the file reads as it was:
 /// updated in place, it keeps what the update appended, past the end it
 /// refers to, until the next committed update, which gives that space
 /// back; with [`copy_on_write`](UpdateOptions::copy_on_write), the copy
@@ -317,8 +319,8 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a column of a type a tree has no branch for; as
-    /// [`tree`](Self::tree).
+    /// `Unsupported` for a column of a type a tree has no branch for; those
+    /// of [`TreeOptions::counters`]; as [`tree`](Self::tree).
     pub fn tree_columns(
         &self,
         name: &str,
@@ -351,9 +353,9 @@ impl<'f> DirWriter<'f> {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` for columns of different lengths, or two of one name;
-    /// `Unsupported` for one of a type a tree has no branch for; as
-    /// [`tree`](Self::tree).
+    /// `InvalidInput` for columns of different lengths, two of one name, or
+    /// lists that disagree with their counter; as
+    /// [`tree_columns`](Self::tree_columns).
     /// Whatever the error, nothing of the tree is in the file, and its
     /// name is free again.
     pub fn put_tree<S: Into<String>>(
@@ -439,15 +441,20 @@ impl FileWriter {
         }
     }
 
-    /// Creates (or truncates) a file, with `options`
-    /// ([`WriteOptions::new`] for the default ones).
+    /// Creates a file, with `options` ([`WriteOptions::new`] for the default
+    /// ones). A file already at `path` is emptied at once, and is lost even
+    /// if the writing then fails; with
+    /// [`WriteOptions::replace_on_finish`], it stays as it is until
+    /// [`finish`](Self::finish) puts the new one in its place.
     ///
     /// The file is locked until it is finished, against other writers.
     ///
     /// # Errors
     ///
     /// I/O errors creating or writing the file; `Io` if another writer holds
-    /// it, which is then left as it is.
+    /// it, which is then left as it is. With `replace_on_finish`,
+    /// `InvalidInput` for a path that is not a regular file's (a directory,
+    /// a device, a pipe, a link to a file that is not there).
     pub fn create(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
         WritableFile::create(path.as_ref(), options).map(Self::from_file)
     }
@@ -457,12 +464,22 @@ impl FileWriter {
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink.
+    /// I/O errors of the sink; `Unsupported` with
+    /// [`WriteOptions::replace_on_finish`], which is for files created at a
+    /// path.
     pub fn create_in(
         sink: impl WriteAt + 'static,
         name: impl Into<String>,
         options: WriteOptions,
     ) -> Result<Self> {
+        if options.replace_on_finish {
+            return Err(Error::unsupported(
+                "`replace_on_finish` writes a local file, then renames it over the one it \
+                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
+                 file whole at `finish` replaces nothing before), or write the file here with \
+                 `FileWriter::create`, and send it once it is finished",
+            ));
+        }
         WritableFile::to_sink(Box::new(sink), name, options).map(Self::from_file)
     }
 
@@ -504,7 +521,8 @@ impl FileWriter {
     ///
     /// I/O errors opening the file; `Unsupported` for a file that was not
     /// closed, or whose layout the update cannot commit atomically without
-    /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it.
+    /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it; the
+    /// system's error where files cannot be locked.
     pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
         WritableFile::update(path.as_ref(), options).map(Self::from_file)
     }
@@ -724,20 +742,26 @@ impl FileWriter {
     }
 
     /// Completes the file: writes the key lists, the class descriptions
-    /// and the header, and syncs; for an update, commits it.
+    /// and the header, and syncs; for an update, commits it; with
+    /// [`WriteOptions::replace_on_finish`], renames the new file over the
+    /// one it replaces.
     ///
     /// # Errors
     ///
     /// I/O errors of the sink. On such an error a new file stays marked
     /// "not closed", and an update is undone, as [`abort`](Self::abort)
-    /// does.
+    /// does. With `replace_on_finish`, the new file is removed, and the
+    /// error says that the one it was to replace is as it was; only if the
+    /// directory cannot be synced after the rename is the new file in place,
+    /// which the error says.
     ///
     /// `InvalidInput` naming each tree or `RNTuple` whose writer was
     /// dropped before its `finish`. The file is then not completed, as
     /// `abort` does: a new file is left "not closed" (nothing is synced, so
     /// a sink that uploads on sync, such as an object store's, uploads
-    /// nothing), and an update is undone. [`File::open`] recovers what was
-    /// finished in a new file, with a diagnostic.
+    /// nothing), or removed with `replace_on_finish`, and an update is
+    /// undone. [`File::open`] recovers what was finished in a new file left
+    /// so, with a diagnostic.
     pub fn finish(self) -> Result<()> {
         self.file
             .into_inner()
@@ -752,7 +776,9 @@ impl FileWriter {
     /// (through the sink, for [`update_in`](Self::update_in); on the server,
     /// for [`update_xrootd`](Self::update_xrootd)), so it reads as it was. A new
     /// file is left as it is, marked "not closed", and not synced: a sink
-    /// that uploads on sync uploads nothing. Then the sink is closed
+    /// that uploads on sync uploads nothing; with
+    /// [`WriteOptions::replace_on_finish`], it is removed, and the file it
+    /// was to replace is as it was. Then the sink is closed
     /// ([`WriteAt::close`]): a file on an XRootD server is let go at once.
     ///
     /// ```
@@ -777,10 +803,11 @@ impl FileWriter {
     /// # Errors
     ///
     /// `Io` if the update cannot be undone (the copy removed, or the file
-    /// truncated), or the sink cannot be closed; both, the undoing first,
-    /// if neither can. The error names the file. A file that cannot be
-    /// given its size back still reads as it was: what the update appended
-    /// is past the end it refers to, until the next committed update.
+    /// truncated), the new file of `replace_on_finish` cannot be removed, or
+    /// the sink cannot be closed; both, the undoing first, if neither can.
+    /// The error names the file. A file that cannot be given its size back
+    /// still reads as it was: what the update appended is past the end it
+    /// refers to, until the next committed update.
     pub fn abort(self) -> Result<()> {
         self.file
             .into_inner()

@@ -12,5 +12,7 @@ error[E0382]: borrow of moved value: `w`
 note: `rhizoid_io::ntuple::RNTupleWriter::<'a, R>::finish` takes ownership of the receiver `self`, which moves `w`
   --> src/ntuple/write.rs
    |
+   | impl<'a, R: Row> RNTupleWriter<'a, R> {
+...
    |     pub fn finish(mut self) -> Result<()> {
    |                       ^^^^

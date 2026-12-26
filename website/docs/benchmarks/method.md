@@ -13,17 +13,52 @@ The files hold a million events with an `int`, a `float`, and a jagged `float` a
 to 8 values, written by rhizoid as a tree with zlib, the same tree with LZ4, and an
 RNTuple.
 
+The wide files hold 16,000 events of 169 branches, in clusters of 4,000: once with LZMA
+at level 9, as CMS writes its NanoAOD, and once with Zstandard at level 5, as ATLAS does.
+
 | Benchmark | Operation |
 |---|---|
 | `open/*` | open the file and count its keys |
 | `read/f32/*`, `read/i32/*` | read one branch of a million numbers into a `Vec` |
 | `read/jagged_f32/*` | read one branch of a million variable arrays (4 million values) |
 | `read/value_f32/*`, `read/value_jagged_f32/*` | the same two branches of the LZ4 tree, read one entry at a time as `Value`s, as objects are read |
+| `read/wide/lzma`, `read/wide/zstd` | read every branch of a wide file, a cluster at a time |
 | `write/tree/*`, `write/rntuple/*` | write 100,000 events to a new file |
 
 Each reads into memory in the form its library gives users: a `Vec`, a NumPy or awkward
-array, a `std::vector` filled entry by entry. Files are in the page cache, so this measures
-decompression and decoding, not the disk.
+array, a `std::vector` filled entry by entry. For the wide files, ROOT calls
+`TBranch::GetEntry` on every branch of every entry, into buffers that the next entry
+overwrites, and rhizoid drops each batch once read; uproot keeps the arrays of all the
+entries. Files are in the page cache, so this measures decompression and decoding, not the
+disk.
+
+In every run that reads, uproot and ROOT open the file first. So does rhizoid for `open/*`
+and `read/wide/*`; for the other `read/*` it opens the file and its tree or RNTuple once,
+before the timing, which favours it slightly.
+
+### How the wide files are made
+
+Their values are random, from a fixed seed, but follow a simulated NanoAODv9 file of CMS:
+about 7 jets, 1.2 electrons and 0.9 muons an event, whose arrays share a counter each;
+two arrays of weights with a counter of their own; momenta ever rarer as they grow;
+floats that keep 4 to 22 bits of mantissa; trigger flags that are mostly false. Beside
+the first 15,964 events (whole baskets) of the `Muon_*`, `Electron_*`, `Jet_*` and
+`MET_*` branches of that file, measured with uproot on 25 December 2026:
+
+| | CMS's file | `wide_lzma` | `wide_zstd` |
+|---|---:|---:|---:|
+| branches | 171 | 169 | 169 |
+| uncompressed | 37.2 MB | 36.1 MB | 36.1 MB |
+| compressed | 9.3 MB | 8.6 MB | 12.8 MB |
+| ratio | 4.0 | 4.2 | 2.8 |
+| of the jets' floats | 3.2 | 3.5 | 2.5 |
+| of the jets' `int`s | 15.1 | 14.7 | 8.0 |
+| of the muons' `bool`s | 7.0 | 7.9 | 3.4 |
+| baskets | 1,110 | 676 | 676 |
+| basket, uncompressed, on average | 33 kB | 53 kB | 53 kB |
+
+CMS's file has more baskets because the first of its clusters are short, and because some
+branches have two baskets a cluster.
 
 ## How
 

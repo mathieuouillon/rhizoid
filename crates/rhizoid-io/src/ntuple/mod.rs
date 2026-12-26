@@ -2959,7 +2959,9 @@ mod tests {
             {
                 keys.push(k.seek_key.get() + u64::from(k.key_len));
             }
-        });
+            Ok(())
+        })
+        .expect("walk");
         std::fs::remove_dir_all(&dir).ok();
         // A page of 4104 bytes is in five keys of 1024.
         assert!(keys.len() > 5, "{keys:?}");

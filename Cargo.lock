@@ -1882,6 +1882,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "graviola",
+ "js-sys",
  "libc",
  "lz4_flex",
  "lzma-rust2",

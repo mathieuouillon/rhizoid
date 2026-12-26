@@ -74,9 +74,11 @@ uncompressed; its level 2 matches the C library's level 1 and is faster.
   level from 1 to 9, at 0.7 to 1.2 times its speed (74 MB/s at level 5,
   against 95 MB/s, on an Apple M-series laptop, on 8 December 2026). Levels 8 and 9 on large
   baskets take tens of MiB of tables a block, in each thread compressing.
-  Reading is pure Rust too ([ruzstd](https://crates.io/crates/ruzstd)).
-- The codecs are other crates' (zlib-rs, lzma-rust2, lz4_flex, structured-zstd,
-  ruzstd). A panic inside one is caught and returned as an error that names the
+  The same crate reads, at about 0.85 times the C library's speed
+  ([numbers](../benchmarks/results.mdx)); its `unsafe` code is the price of
+  that ([safety](../internals/safety.md#the-zstandard-decoder)).
+- The codecs are other crates' (zlib-rs, lzma-rust2, lz4_flex,
+  structured-zstd). A panic inside one is caught and returned as an error that names the
   codec: `Decompress` when reading, `Compress` when writing, which is also the kind
   of a codec's own error. Rust's panic hook still prints its report first, and a
   program built with `panic = "abort"` ends there.
