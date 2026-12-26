@@ -350,7 +350,7 @@ Counts of December 2026:
   from 6.34, composed types included, read as written.
 - **Files written by uproot** are kept with their expected values.
 
-Every push runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
+Every pull request runs on Linux, macOS, Windows and WASM, with ROOT 6.42 and uproot;
 every night adds the other ROOT versions, the whole test corpus, 21 fuzz
 targets, a crash harness for updates and benchmarks.
 

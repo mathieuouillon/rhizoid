@@ -1,4 +1,4 @@
-# Every push and pull request: fast checks on three platforms, the uproot
+# Every pull request, and main after merges: fast checks on three platforms, the uproot
 # and ROOT cross-checks, WASM, the MSRV, licences and the public API. The
 # slower checks run nightly (nightly.yml), mutation testing in mutants.yml.
 #
@@ -23,11 +23,15 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its run; every push to main is
-# checked.
+# A new push to a pull request replaces its run. On main one run goes at a
+# time, to its end, and one waits: the newest. When several merges come
+# while a run goes, the commits between have no run of their own (GitHub
+# shows it as cancelled): each was checked in its pull request, and the last
+# run holds all their changes. If it fails, find which commit did it by
+# running the failed check on them.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

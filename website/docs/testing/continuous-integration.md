@@ -4,7 +4,13 @@ sidebar_position: 9
 
 # Continuous integration
 
-## On every pull request, and every push to `main`
+## On every pull request, and on `main`
+
+A new push to a pull request replaces its run. On `main`, one run of `ci.yml` goes at a
+time, and only the newest commit waits for it. When several pull requests are merged within
+minutes, the commits in the middle have no run of their own, and GitHub shows theirs as
+cancelled: each was checked in its pull request, and the last run holds all the changes. If
+that run fails, finding which commit did it takes running the failed check on each.
 
 | Job | What |
 |---|---|
@@ -75,4 +81,6 @@ and this site, those that open the failure issues, and `release-plz.yml`, run by
 which opens the release pull request and tags it.
 
 Only runs on `main` save Rust caches: pull requests restore `main`'s, and the
-repository's 10 GB of caches is not filled by branches. Every job has a time limit.
+repository's 10 GB of caches is not filled by branches. The nightly fuzz jobs save none:
+their compiler changes almost every day, so the next night would not find it. Every job has
+a time limit.

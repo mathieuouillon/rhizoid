@@ -47,6 +47,9 @@ flowchart TB
 | [Real servers](continuous-integration.md#every-week) | dCache's dcap, GSI dcap and xrootd doors; XRootD's GSI | 2 jobs | every week |
 | [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 19 operations | every night |
 
+"Every push" is each push to a pull request, and `main` after merges: of several in a row,
+[only the last may have a run](continuous-integration.md#on-every-pull-request-and-on-main).
+
 ## Principles
 
 **A change is done when ROOT and uproot agree with it.** A round trip through one's own
