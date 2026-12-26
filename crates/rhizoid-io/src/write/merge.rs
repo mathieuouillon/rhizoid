@@ -47,7 +47,8 @@ pub enum Repeated {
     Cycles,
 }
 
-/// Options for [`merge`].
+/// Options for merging files: set some, then [`merge`](Self::merge) with
+/// them. The function [`merge`] uses the default ones.
 #[derive(Clone, Debug, Default)]
 pub struct MergeOptions {
     repeated: Repeated,
@@ -135,8 +136,8 @@ impl MergeOptions {
     }
 }
 
-/// Merges the files `from` into a new one, `to`, with `options`
-/// ([`MergeOptions::new`] for the default ones): the trees and the
+/// Merges the files `from` into a new one, `to`, with the default options
+/// ([`MergeOptions::merge`] does it with others): the trees and the
 /// `RNTuple`s of one path become one, the entries of each file after those
 /// of the files before it. Other objects are copied; one that several files
 /// have is refused, unless it is the same in all of them

@@ -562,7 +562,7 @@ fn a_sink_refuses_the_option() {
         e.to_string(),
         "`replace_on_finish` writes a local file, then renames it over the one it replaces, which \
          a sink cannot do: leave the option out (a sink that sends the file whole at `finish` \
-         replaces nothing before), or write the file here with `FileWriter::create`, and send it \
+         replaces nothing before), or write the file here with `WriteOptions::create`, and send it \
          once it is finished"
     );
     assert!(sink.to_vec().is_empty(), "nothing is written");

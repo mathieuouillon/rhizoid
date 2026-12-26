@@ -179,8 +179,9 @@ pub enum IfExists {
     AddBranches,
 }
 
-/// Options for writing a new file: [`FileWriter::create`] and
-/// [`FileWriter::create_in`].
+/// Options for writing a new file: set some, then [`create`](Self::create)
+/// it with them. [`FileWriter::create`] and [`FileWriter::create_in`] use
+/// the default ones.
 #[derive(Clone, Debug)]
 pub struct WriteOptions {
     compression: Compression,
@@ -237,9 +238,9 @@ impl WriteOptions {
         self
     }
 
-    /// Whether [`FileWriter::create`] leaves the file already at its path as
-    /// it is until [`finish`](FileWriter::finish), which puts the new one in
-    /// its place. For a job that is run again: if it fails, the output of
+    /// Whether [`create`](Self::create) leaves the file already at its path
+    /// as it is until [`finish`](FileWriter::finish), which puts the new one
+    /// in its place. For a job that is run again: if it fails, the output of
     /// the run before is still there. The default is `false`: `create`
     /// empties the file at once.
     ///
@@ -268,7 +269,7 @@ impl WriteOptions {
     /// - A symbolic link stays, and the file it names is replaced. A link
     ///   to a file that is not there, and what is not a regular file (a
     ///   directory, `/dev/null`, a pipe), are refused (`InvalidInput`).
-    /// - [`FileWriter::create_in`] refuses this option (`Unsupported`): a
+    /// - [`create_in`](Self::create_in) refuses this option (`Unsupported`): a
     ///   sink has no other file to write.
     ///
     /// ```
@@ -355,7 +356,7 @@ impl WriteOptions {
                 "`replace_on_finish` writes a local file, then renames it over the one it \
                  replaces, which a sink cannot do: leave the option out (a sink that sends the \
                  file whole at `finish` replaces nothing before), or write the file here with \
-                 `FileWriter::create`, and send it once it is finished",
+                 `WriteOptions::create`, and send it once it is finished",
             ));
         }
         WritableFile::to_sink(Box::new(sink), name, self).map(FileWriter::from_file)

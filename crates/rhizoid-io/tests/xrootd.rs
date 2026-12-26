@@ -3012,6 +3012,28 @@ mod updating {
         assert!(!file.contains("note"));
     }
 
+    /// The options of the update reach it (`reproducible` dates what it
+    /// writes), and without any it has the default ones.
+    #[test]
+    fn options_reach_the_update() {
+        let server = server();
+        for reproducible in [true, false] {
+            released(&server);
+            let file = if reproducible {
+                updating(&server)
+            } else {
+                FileWriter::update_xrootd(&server.url(NAME), fast()).expect("open for update")
+            };
+            let name = format!("note, {reproducible}");
+            file.put(&name, &Named::new("note", "")).expect("put");
+            file.finish().expect("commit");
+            let back = open(held(&server));
+            let key = back.keys().find(|k| k.name() == name).expect("the note");
+            let one = key.datime() == rhizoid_io::Datime::REPRODUCIBLE;
+            assert_eq!(one, reproducible, "{}", key.datime());
+        }
+    }
+
     /// The server lets one client at a time have the file open for
     /// writing, and no reader meanwhile: an update of a file being read is
     /// refused, and so is a read, or a second update, of a file being

@@ -734,15 +734,17 @@ impl fmt::Debug for File {
 }
 
 impl File {
-    /// Opens a local file, with `options` ([`ReadOptions::new`] for the
-    /// default ones).
+    /// Opens a local file, with the default options: lenient, and bounded by
+    /// [`ReadLimits::default`]. [`ReadOptions::open`] opens it with others,
+    /// such as tighter limits for a file from a stranger.
     ///
     /// # Errors
     ///
     /// I/O errors, `NotRootFile`, or `Malformed` if the header or root
     /// directory cannot be decoded. Unclosed or truncated files are recovered
-    /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set. A
-    /// read that fails is an error in either mode, never taken for damage.
+    /// (see [`File::diagnostics`]); with [`Strictness::Strict`], they are an
+    /// error. A read that fails is an error in either mode, never taken for
+    /// damage.
     /// The error for a URL says what opens it.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         ReadOptions::new().open(path)
@@ -778,10 +780,11 @@ impl File {
         })
     }
 
-    /// Opens a remote file, with `options`. Its reads are coalesced
-    /// ([`Coalesce`](crate::io::Coalesce)) and its metadata cached
-    /// ([`ReadCache`](crate::io::ReadCache)), as remote files are best
-    /// read:
+    /// Opens a remote file, with the default options, which have no
+    /// credentials: [`ReadOptions::open_url`] opens it with others. Its
+    /// reads are coalesced ([`Coalesce`](crate::io::Coalesce)) and its
+    /// metadata cached ([`ReadCache`](crate::io::ReadCache)), as remote
+    /// files are best read:
     ///
     /// - `file:` URLs (`file:///p`, `file://localhost/p`, `file:/p`), as
     ///   the local paths they name ([`File::open`]);
@@ -791,13 +794,13 @@ impl File {
     /// - `root://` and `xroot://`, as `root://host[:port]//path` (feature
     ///   `xrootd`), and `roots://` and `xroots://` (feature `xrootd-tls`):
     ///   [`XrootdSource`](crate::io::XrootdSource), with the options of
-    ///   [`ReadOptions::xrootd`]; the default ones have no credentials:
-    ///   give those with `XrootdOptions::from_env`;
+    ///   [`ReadOptions::xrootd`]: give credentials there, such as
+    ///   `XrootdOptions::from_env` finds;
     /// - `dcap://`, as `dcap://host[:port]/path` (feature `dcap`), and
     ///   `gsidcap://` (feature `dcap-gsi`):
     ///   [`DcapSource`](crate::io::DcapSource), with the options of
-    ///   [`ReadOptions::dcap`]. `gsidcap://` needs a proxy, which the
-    ///   default options do not have: give it with `DcapOptions::from_env`.
+    ///   [`ReadOptions::dcap`]. `gsidcap://` needs a proxy: give it there,
+    ///   such as `DcapOptions::from_env` finds.
     ///
     /// # Errors
     ///
@@ -816,7 +819,8 @@ impl File {
     }
 
     /// Opens any [`ReadAt`] source (bytes in memory, a file, a source of
-    /// yours), with `options`.
+    /// yours), with the default options: [`ReadOptions::open_source`] opens
+    /// it with others.
     ///
     /// # Errors
     ///

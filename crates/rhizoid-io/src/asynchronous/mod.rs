@@ -222,7 +222,8 @@ impl<S> fmt::Debug for AsyncFile<S> {
 }
 
 impl File {
-    /// Opens a file from an async source, with `options`.
+    /// Opens a file from an async source, with the default options:
+    /// [`ReadOptions::open_async`] opens it with others.
     ///
     /// The header and the root directory are fetched first, in one request
     /// when they fit in the first 4 KiB, as ROOT writes them.
@@ -235,7 +236,8 @@ impl File {
     }
 
     /// Opens a file from a source whose futures are not `Send` (the
-    /// browser's `fetch`, single-threaded runtimes), with `options`.
+    /// browser's `fetch`, single-threaded runtimes), with the default
+    /// options: [`ReadOptions::open_local_async`] opens it with others.
     ///
     /// # Errors
     ///

@@ -454,40 +454,37 @@ impl FileWriter {
         }
     }
 
-    /// Creates a file, with `options` ([`WriteOptions::new`] for the default
-    /// ones). A file already at `path` is emptied at once, and is lost even
-    /// if the writing then fails; with
-    /// [`WriteOptions::replace_on_finish`], it stays as it is until
-    /// [`finish`](Self::finish) puts the new one in its place.
+    /// Creates a file, with the default options: [`WriteOptions::create`]
+    /// creates it with others, such as a compression or a title. A file
+    /// already at `path` is emptied at once, and is lost even if the writing
+    /// then fails; with [`WriteOptions::replace_on_finish`], it stays as it
+    /// is until [`finish`](Self::finish) puts the new one in its place.
     ///
     /// The file is locked until it is finished, against other writers.
     ///
     /// # Errors
     ///
     /// I/O errors creating or writing the file; `Io` if another writer holds
-    /// it, which is then left as it is. With `replace_on_finish`,
-    /// `InvalidInput` for a path that is not a regular file's (a directory,
-    /// a device, a pipe, a link to a file that is not there).
+    /// it, which is then left as it is.
     pub fn create(path: impl AsRef<Path>) -> Result<Self> {
         WriteOptions::new().create(path)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name,
-    /// with `options`.
+    /// with the default options: [`WriteOptions::create_in`] starts it with
+    /// others.
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink; `Unsupported` with
-    /// [`WriteOptions::replace_on_finish`], which is for files created at a
-    /// path.
+    /// I/O errors of the sink.
     pub fn create_in(sink: impl WriteAt + 'static, name: impl Into<String>) -> Result<Self> {
         WriteOptions::new().create_in(sink, name)
     }
 
-    /// Opens an existing file to add to it, with `options`
-    /// ([`UpdateOptions::new`] for the default ones): objects, directories,
-    /// trees and `RNTuple`s, new or extended
-    /// ([`IfExists::Extend`](crate::IfExists::Extend)).
+    /// Opens an existing file to add to it: objects, directories, trees and
+    /// `RNTuple`s, new or extended
+    /// ([`IfExists::Extend`](crate::IfExists::Extend)). It has the default
+    /// options: [`UpdateOptions::update`] opens it with others.
     ///
     /// **All or nothing**: the file reads as it was until
     /// [`finish`](Self::finish) commits the update. If the commit fails,
@@ -534,7 +531,8 @@ impl FileWriter {
     /// so a sink longer than the source loses its end.
     /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
     /// which gives the file its size back when the update is aborted.
-    /// Nothing is locked, and `copy_on_write` does not apply.
+    /// Nothing is locked. [`UpdateOptions::update_in`] does it with other
+    /// options than the default ones.
     ///
     /// # Errors
     ///
@@ -551,7 +549,8 @@ impl FileWriter {
 
     /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
     /// with the `xrootd-tls` feature) to add to it in place, with `xrootd`'s
-    /// options for the server and `options` for the update. It is read and
+    /// options for the server and the default ones for the update
+    /// ([`UpdateOptions::update_xrootd`] takes others). It is read and
     /// written through one connection, which holds the file open until the
     /// writer is finished or aborted.
     ///
@@ -584,8 +583,8 @@ impl FileWriter {
     /// - That a write of 60 bytes happens whole, or not at all, is the
     ///   server's storage to promise: a disk does; storage that spreads a
     ///   file over several servers may not.
-    /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
-    ///   of a file to make.
+    /// - [`UpdateOptions::copy_on_write`] is refused (`Unsupported`): the
+    ///   server has no copy of a file to make.
     /// - Each read is a round trip. Opening walks the file, which takes about
     ///   one for each record that is large, or far from the one before.
     ///   [`finish`](Self::finish) reads every directory of the file, a level

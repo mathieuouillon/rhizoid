@@ -92,6 +92,11 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! A call that opens or makes a file takes no options. To set something,
+//! start from them: [`ReadOptions::open`], [`WriteOptions::create`],
+//! [`UpdateOptions::update`], [`MergeOptions::merge`],
+//! [`CompactOptions::compact`].
+//!
 //! # Untrusted input
 //!
 //! Decoding never panics and never indexes past a buffer; lengths read from

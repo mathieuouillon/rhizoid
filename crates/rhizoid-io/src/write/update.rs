@@ -45,9 +45,8 @@ use crate::url_hint::{PathUse, hint_url};
 /// inside one.
 const SECTOR: u64 = 512;
 
-/// Options for [`FileWriter::update`],
-/// [`update_in`](FileWriter::update_in) and
-/// [`update_xrootd`](FileWriter::update_xrootd).
+/// Options for adding to a file: set some, then [`update`](Self::update) it
+/// with them. [`FileWriter::update`] and the like use the default ones.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UpdateOptions {
     copy_on_write: bool,
@@ -126,9 +125,9 @@ impl UpdateOptions {
     ///
     /// # Errors
     ///
-    /// As [`FileWriter::update`], but that a file whose layout an update in
-    /// place cannot commit atomically is updated with
-    /// [`copy_on_write`](Self::copy_on_write).
+    /// As [`FileWriter::update`]. With [`copy_on_write`](Self::copy_on_write),
+    /// a file whose layout an update in place cannot commit atomically is
+    /// updated too.
     pub fn update(self, path: impl AsRef<Path>) -> Result<FileWriter> {
         WritableFile::update(path.as_ref(), self).map(FileWriter::from_file)
     }

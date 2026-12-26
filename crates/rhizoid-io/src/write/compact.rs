@@ -31,7 +31,9 @@ use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 /// The member of a branch that names its baskets.
 const BASKET_SEEKS: &str = "fBasketSeek";
 
-/// Options for [`compact`].
+/// Options for compacting a file: set some, then
+/// [`compact`](Self::compact) with them. The function [`compact`] uses the
+/// default ones.
 #[derive(Clone, Debug, Default)]
 pub struct CompactOptions {
     read: ReadOptions,
@@ -82,10 +84,10 @@ impl CompactOptions {
     }
 }
 
-/// Copies the file at `from` to `to` without its free space, with
-/// `options` ([`CompactOptions::new`] for the default ones): the gaps that
-/// removed and replaced objects left, and the records nothing refers to
-/// any more. Returns the length of the new file.
+/// Copies the file at `from` to `to` without its free space, with the
+/// default options ([`CompactOptions::compact`] does it with others): the
+/// gaps that removed and replaced objects left, and the records nothing
+/// refers to any more. Returns the length of the new file.
 ///
 /// Objects, trees and `RNTuple`s (with their attribute sets) keep their
 /// names, cycles, titles, times and bytes: data is not decompressed, so

@@ -168,7 +168,8 @@ impl<H: Part> ChainOf<H> {
     }
 
     /// The tree or `RNTuple` at `name` in each of the local files at
-    /// `paths`, each opened with `options`.
+    /// `paths`, each opened with the default options:
+    /// [`ReadOptions::open_chain`] opens them with others.
     ///
     /// # Errors
     ///
@@ -182,6 +183,7 @@ impl<H: Part> ChainOf<H> {
     /// The same, of the local files whose paths match `pattern`, in the
     /// order of their names: in each part of the path, `*` stands for any
     /// letters and `?` for one. There is nothing else (`**`, `{a,b}`).
+    /// [`ReadOptions::glob_chain`] opens them with other options.
     ///
     /// # Errors
     ///
