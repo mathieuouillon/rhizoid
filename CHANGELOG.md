@@ -17,9 +17,34 @@ All notable changes, per release.
   (`LegendUpROOTIO.jl`) and the bytes of `uproot-issue-607.root`: GERDA's
   tree of `MGTEvent`s reads, its waveforms' samples decoded (`fData`),
   where the branch was refused. Other versions of these are refused.
+- **Project:** the benchmarks read a wide tree, every one of 169 branches
+  shaped like CMS's NanoAOD, with LZMA (`read/wide/lzma`) and Zstandard
+  (`read/wide/zstd`), in rhizoid, uproot and ROOT. The others read one
+  branch of zlib or LZ4, and did not show that ROOT reads such files
+  faster on one thread.
+- `with_entries` on histograms and profiles gives the number of fills as
+  they are built. Without it ROOT says a histogram built from cells has 0
+  entries, mean 0 and standard deviation 0, as it did of the README's; with
+  it, ROOT computes the mean and the standard deviation from the bins
+  (checked with ROOT 6.42 in 1D, 2D and 3D). The examples of the docs use it.
+  The docs of profiles now say to give their sums of squares (`with_sumw2`),
+  without which ROOT 6.42 crashes, and the recipe that merges histograms
+  refuses a pair of which only one has its sums, where its mean was wrong.
 
 ### Changed
 
+- **Zstandard is read by structured-zstd**, which already wrote it, in place
+  of ruzstd: about 1550 MB/s against 345 MB/s on the baskets of a CMS file
+  (one thread of a Ryzen 7 9700X). The price is that a file's bytes reach
+  a decoder with hundreds of `unsafe` blocks, where ruzstd has a few dozen;
+  the safety page says what stands against a mistake there, and a new fuzz target, `zstd_frames`,
+  compares the two decoders. A frame is now decoded straight into its
+  block's room, so the window it claims is never allocated: frames with a
+  window of more than 128 MiB, which were refused, read. A damaged frame
+  that holds another size than it declares, sets a reserved bit, or has
+  Huffman data that do not end where they should, is an error; ruzstd let
+  them pass. One with Huffman codes of 12 bits, which ruzstd refused, can
+  read.
 - Writing a `std::tuple` in an object or in a collection kept whole stays
   refused, now for a measured reason the error gives: without a
   dictionary, ROOT 6.26 to 6.38 on Linux read only the backwards layout
@@ -37,9 +62,56 @@ All notable changes, per release.
   excluded in `.cargo/mutants.toml` with its reason; the item leaves the
   roadmap. The tests need one more ROOT fixture, arrays counted by 64-bit
   leaves (`root_counter_64.root`).
+- **Project:** a pull request no longer waits for its mutants, which took
+  half an hour and up to 75 minutes: they are tested the night after the
+  merge, or by hand on the branch. The suite on macOS and Windows runs in
+  a job of its own (`test`), beside clippy and the builds with fewer
+  features, the longest tests first, and the longest test with ROOT is four
+  that run side by side.
 
 ### Fixed
 
+- Writing a file with the default options works on `wasm32-unknown-unknown`
+  (the browser, Node), where it panicked with "time not implemented on this
+  platform". With the `async` feature, the date and the random UUIDs come
+  from JavaScript (`js-sys`, which that feature's dependencies already
+  use). Without it, there is no clock, and the fixed date and zero UUIDs of
+  `WriteOptions::reproducible` are always written, as its documentation and
+  the WASM guide say. The WASM tests now write files too.
+- A URL given to a call that takes a local path is an error that says so, and
+  what to call instead, with the feature it needs: `File::open` names
+  `File::open_url`; `Chain::open` and `Chain::glob`, `from_fn`;
+  `FileWriter::create`, `HttpSink`, `XrootdSink` or `ObjectStoreSink`; `merge`,
+  `compact` and the command's `new`, a local copy. They said "No such file or
+  directory" alone. A local path with `://` in it still opens.
+- The first example of the README and of the website reads a tree of any
+  length: `read(0..1000)` is an error for one of fewer entries. The install
+  lines of `rhizoid-io`'s and `rhizoid-cli`'s READMEs, and of the API pages of
+  `rhizoid-io` and `rhizoid-source`, give the tag of a release: they named
+  versions on crates.io, where nothing is yet.
+- **A read that fails while a file is opened is returned as its error.**
+  A refused request (403, 412), a server that stays unavailable (503) or a
+  lost connection was taken for a file not closed: `File::open`,
+  `open_url` and `from_source` then gave a file with only the keys that
+  could be reached, and a diagnostic. Only bytes that are there and wrong,
+  or a file that is too short, are recovered from, and a read that fails
+  during the recovery is an error too. Strict reading, and updates, said of
+  an answer cut short (`UnexpectedEof`) that the file was damaged. The
+  async API was right.
+- A read that fails while a file is opened or checked says where in the file
+  it was, and what was read: "cannot read the key list: … (at offset
+  0x1f3a0)".
+- `File::check` returns the errors of the source, as its documentation
+  says: it reported them as damage of the file.
+- `File::references` returns the error of a source that refuses a read as
+  `Unsupported` (a server that ignores byte ranges): it passed over the
+  object, as one of a class it does not know.
+- `merge` returns a read that fails while it compares the attribute sets of
+  the files: if the same read then succeeded, sets that are not alike were
+  copied, not written again.
+- An update returns a read that fails while it looks for the file's gaps,
+  or for the records of an `RNTuple` it removes: it went on without them,
+  and did not use or free their space.
 - `File::check` and `rhizoid check` no longer say that a file is sound when
   it was not closed, is truncated, or has a damaged key list, and opened only
   by recovery: `CheckReport::is_ok` is false, the new field

@@ -56,9 +56,11 @@
 //!
 //! # Usage
 //!
+//! Not on crates.io yet: depend on the tag of a release.
+//!
 //! ```toml
 //! [dependencies]
-//! rhizoid-io = "2.0"
+//! rhizoid-io = { git = "https://github.com/mathieuouillon/rhizoid", tag = "v2.0.0" }
 //! ```
 //!
 //! # Examples
@@ -74,9 +76,9 @@
 //! // Under- and overflow, then 10 bins.
 //! let mut cells = vec![0.0; 12];
 //! cells[3] = 1.0;
-//! let mut h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
-//!     .with_values_flow(cells)?;
-//! h.stats_mut().entries = 1.0;
+//! let h = Hist1::<f64>::new("h", "a histogram", Axis::uniform(10, 0.0, 1.0)?)
+//!     .with_values_flow(cells)?
+//!     .with_entries(1.0);
 //! let f = FileWriter::create(&path, WriteOptions::new())?;
 //! f.put("h", &h)?;
 //! f.finish()?;
@@ -206,6 +208,7 @@ pub mod read;
 mod references;
 pub mod streamer;
 pub mod tree;
+mod url_hint;
 mod write;
 
 #[cfg(feature = "_fuzz")]

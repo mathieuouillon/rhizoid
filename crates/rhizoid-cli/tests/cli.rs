@@ -269,6 +269,35 @@ fn urls_are_told_from_paths_by_their_scheme() {
     }
 }
 
+/// The commands that take local paths alone say so of a URL, and what to do.
+#[test]
+fn a_url_where_a_path_is_taken_says_what_to_do() {
+    let url = "https://host.example/run.root";
+    let here = data("root_dirs.root");
+    let to = std::env::temp_dir().join(format!("rhizoid-cli-url-{}.root", std::process::id()));
+    let to = to.to_string_lossy();
+    let new = fails(&["new", url]);
+    assert!(new.contains("a URL is not a path"), "{new}");
+    assert!(
+        new.ends_with("rhizoid: from the command line, write a local file, then copy it there\n"),
+        "{new}"
+    );
+    for args in [["compact", url, &to], ["merge", &to, url]] {
+        let said = fails(&args);
+        assert!(
+            said.ends_with(
+                "a URL is not a path: `merge` and `compact` read local files: copy it here first\n"
+            ),
+            "{said}"
+        );
+    }
+    for args in [["compact", &here, url], ["merge", url, &here]] {
+        let said = fails(&args);
+        assert!(said.contains("write it here, then copy it there"), "{said}");
+    }
+    assert!(!std::path::Path::new(&*to).exists());
+}
+
 /// A directory that lists itself ends the listing with an error.
 #[test]
 fn directories_inside_themselves_end_the_listing() {

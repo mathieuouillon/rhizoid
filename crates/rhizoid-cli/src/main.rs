@@ -181,6 +181,13 @@ fn main() -> ExitCode {
                      `--other-files DIR_OR_URL`"
                 );
             }
+            // Nor is there a sink here.
+            if text.contains("`FileWriter::create_in`") {
+                let _ = writeln!(
+                    err,
+                    "rhizoid: from the command line, write a local file, then copy it there"
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -356,14 +363,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             writeln!(out, "wrote {}", path.display())?;
         }
         Command::Compact { from, to } => {
-            let before = std::fs::metadata(&from)
-                .with_context(|| format!("cannot open {}", from.display()))?
-                .len();
             let after = rhizoid_io::compact(
                 &from,
                 &to,
                 rhizoid_io::CompactOptions::new().read(read.clone()),
             )?;
+            let before = std::fs::metadata(&from)
+                .with_context(|| format!("cannot open {}", from.display()))?
+                .len();
             writeln!(out, "wrote {}: {after} bytes, from {before}", to.display())?;
         }
         Command::Merge { to, from, repeated } => {

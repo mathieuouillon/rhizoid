@@ -43,6 +43,7 @@ use crate::core::names;
 use crate::core::time::{Datime, Uuid};
 use crate::streamer::{self, DynObject, Encoder, StreamerInfo, StreamerSet, Value};
 use crate::tree::write::BASKET_SIZE;
+use crate::url_hint::{PathUse, hint_url};
 
 /// The basket header after the key: version, `fBufferSize`,
 /// `fNevBufSize`, `fNevBuf`, `fLast`, and a flag byte.
@@ -214,6 +215,10 @@ impl WriteOptions {
 
     /// Writes ROOT's `kReproducible` values (datime 1, zero UUIDs), so that
     /// outputs compare byte for byte. The default is `false`.
+    ///
+    /// On `wasm32-unknown-unknown` without the `async` feature, which has
+    /// neither a clock nor random numbers, these values are always written.
+    /// With it, JavaScript gives the time and the random numbers.
     #[must_use]
     pub fn reproducible(mut self, yes: bool) -> Self {
         self.reproducible = yes;
@@ -461,7 +466,8 @@ fn replace(
     let name = file_name(to);
     let copy = to.with_file_name(format!(".{name}.rhizoid-new"));
     let written = (|| {
-        let copied = update::LockGuard(create_locked(&copy)?);
+        let copied =
+            update::LockGuard(create_locked(&copy).map_err(|e| hint_url(to, PathUse::CopyTo, e))?);
         let f = &copied.0;
         if let Some(lock) = &lock {
             // It is as private, or as shared.
@@ -502,7 +508,8 @@ impl WritableFile {
 
     /// Creates (or truncates) a file.
     pub(crate) fn create(path: &Path, options: WriteOptions) -> Result<Self> {
-        let lock = update::LockGuard(create_locked(path)?);
+        let lock =
+            update::LockGuard(create_locked(path).map_err(|e| hint_url(path, PathUse::Create, e))?);
         let sink = lock.0.try_clone()?;
         let mut file = Self::to_sink(Box::new(sink), file_name(path), options)?;
         file.file = Some(Context::file(path));

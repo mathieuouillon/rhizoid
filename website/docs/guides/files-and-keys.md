@@ -238,7 +238,8 @@ for dir in file.root().walk() {
 
 Two runs of a program normally write different bytes: keys have dates, files
 have UUIDs. `WriteOptions::reproducible(true)` writes ROOT's fixed values
-instead, so that outputs compare byte for byte.
+instead, so that outputs compare byte for byte. In [WebAssembly](wasm.md#writing)
+without the `async` feature, they are always written.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
@@ -301,7 +302,9 @@ the file is sound.
 A job that was killed leaves a file without a key list. Like ROOT, rhizoid
 recovers it by walking the records, and says so. The last record named
 `StreamerInfo` holds the class descriptions, which the header of such a file
-may not name: it is read for them, and is not listed as a key.
+may not name: it is read for them, and is not listed as a key. Only the bytes
+decide: if they cannot be read, as when a server refuses or a connection is lost,
+opening returns that error and recovers nothing.
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

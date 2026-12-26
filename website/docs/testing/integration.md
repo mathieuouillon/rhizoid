@@ -237,6 +237,9 @@ directory handle of one file refused by another.
 - `sources.rs`: every file through every source, HTTP servers with four behaviours;
   injected faults (truncated bodies, wrong ranges, 503, dropped connections, a file that
   changes) are retried or reported, never decoded; the over-read bound holds.
+- `source_errors.rs`: a source that fails at any place, with errors of eight kinds, is the
+  error of what read it, sync and async (opening, recovery, `check`, an update), and never
+  damage; the same file cut short or not closed still recovers.
 - `http_ranges.rs`: the ranges an HTTP source asks for, sync and async: reads that end at
   the end of the file, empty ranges not requested, one range never sent as a multi-range
   request, one part answering several ranges, a connection hung up on retried.
@@ -271,7 +274,7 @@ directory handle of one file refused by another.
 
 ### `fuzz_regressions.rs`, `wasm.rs`, `root.rs`
 
-Replayed findings ([fuzzing](fuzzing.md)); WASM against native; object models against ROOT
+Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files written there; object models against ROOT
 ([cross-checks](cross-checks.md)).
 
 ## The other crates

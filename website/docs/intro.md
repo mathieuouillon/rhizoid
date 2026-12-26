@@ -23,9 +23,9 @@ fn main() -> rhizoid_io::Result<()> {
     let met: Vec<f32> = tree.column::<f32>("MET_pt")?.read(..)?;
     println!("{} events, the first with MET {:?}", met.len(), met.first());
 
-    // One slice of muons per event, for the first thousand.
-    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(0..1000)?;
-    for pts in &muons {
+    // One slice of muons per event; the first ten are printed.
+    let muons = tree.column::<Jagged<f32>>("Muon_pt")?.read(..)?;
+    for pts in muons.iter().take(10) {
         println!("{pts:?}");
     }
     Ok(())
@@ -78,7 +78,7 @@ that a change is done when the other implementations agree:
 - rhizoid reads what those ROOT versions write, as they write it, and agrees
   with ROOT 6.42 on 2130 branches and with uproot on 4178 branches and 1938
   `RNTuple` fields of real files, from ROOT 5.23 on (December 2026).
-- No `unsafe` code. 20 fuzz targets run every night, and every input that
+- No `unsafe` code of its own. 21 fuzz targets run every night, and every input that
   ever broke a decoder is replayed on every push.
 
 [Testing](testing/overview.md) describes every test, and
