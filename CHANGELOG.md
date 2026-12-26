@@ -22,6 +22,14 @@ All notable changes, per release.
   (`read/wide/zstd`), in rhizoid, uproot and ROOT. The others read one
   branch of zlib or LZ4, and did not show that ROOT reads such files
   faster on one thread.
+- `with_entries` on histograms and profiles gives the number of fills as
+  they are built. Without it ROOT says a histogram built from cells has 0
+  entries, mean 0 and standard deviation 0, as it did of the README's; with
+  it, ROOT computes the mean and the standard deviation from the bins
+  (checked with ROOT 6.42 in 1D, 2D and 3D). The examples of the docs use it.
+  The docs of profiles now say to give their sums of squares (`with_sumw2`),
+  without which ROOT 6.42 crashes, and the recipe that merges histograms
+  refuses a pair of which only one has its sums, where its mean was wrong.
 
 ### Changed
 

@@ -21,9 +21,9 @@
 //! ```
 //! use rhizoid_io::objects::{Axis, Hist1};
 //!
-//! let mut h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(4, 0.0, 200.0)?)
-//!     .with_values_flow(vec![0.0, 2.0, 5.0, 1.0, 0.0, 1.0])?; // under, 4 bins, over
-//! h.stats_mut().entries = 9.0;
+//! let h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(4, 0.0, 200.0)?)
+//!     .with_values_flow(vec![0.0, 2.0, 5.0, 1.0, 0.0, 1.0])? // under, 4 bins, over
+//!     .with_entries(9.0);
 //! assert_eq!(h.values(), [2.0, 5.0, 1.0, 0.0]);
 //! assert_eq!(h.values_flow().last(), Some(&1.0)); // overflow
 //! # Ok::<(), rhizoid_io::Error>(())

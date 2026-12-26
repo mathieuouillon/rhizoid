@@ -154,7 +154,8 @@ use rhizoid_io::objects::{Axis, Hist1};
 
 fn main() -> rhizoid_io::Result<()> {
     let h = Hist1::<f64>::new("h_pt", "p_{T}", Axis::uniform(4, 0.0, 200.0)?)
-        .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])?;
+        .with_values_flow(vec![0.0, 3.0, 9.0, 4.0, 1.0, 2.0])? // under, 4 bins, over
+        .with_entries(19.0);
     let f = FileWriter::create("out.root", WriteOptions::new())?;
     f.put("h_pt", &h)?;
     f.finish()?;
