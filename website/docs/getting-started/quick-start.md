@@ -61,7 +61,8 @@ use rhizoid_io::{FileWriter, WriteOptions};
 let options = WriteOptions::new().replace_on_finish(true);
 let f = FileWriter::create("events.root", options)?;   // the old file is untouched
 f.put("note", &Named::new("note", "second run"))?;     // if this fails, it still is
-# assert!(File::open("events.root", ReadOptions::new())?.contains("old"));
+# // On Windows, the lock keeps readers out until `finish`.
+# assert!(cfg!(windows) || File::open("events.root", ReadOptions::new())?.contains("old"));
 f.finish()?;                                           // replaced here
 # assert!(!File::open("events.root", ReadOptions::new())?.contains("old"));
 # std::env::set_current_dir(std::env::temp_dir())?;
