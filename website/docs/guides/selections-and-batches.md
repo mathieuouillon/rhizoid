@@ -210,9 +210,17 @@ It runs on the rayon pool you are in, so `ThreadPool::install` chooses how many
 threads are used. Batches keep their order: `collect` gives them as `build`
 would.
 
-With the feature, every read also decompresses and decodes its baskets and pages on
-that pool, a few per thread at a time, `column` and `read` included; baskets stored
-uncompressed are read as without it.
+With the feature, every read also uses that pool. `reader().build()`, `rows` and
+`read_columns` read the columns of a batch in parallel, one on each thread; a column of
+many baskets that is a large part of the batch is read on its own, its baskets
+decompressed in parallel, as `column` and `read` do, a few per thread at a time. The
+values are the same, and so is the error when several columns have one: that of the
+first of them.
+
+Reading 200 branches of 32,000 events of a CMS file takes 0.19 s with `build` on 8
+threads, and 1.0 s on one (Ryzen 7 9700X, December 2026). More is in memory meanwhile:
+each thread holds the compressed bytes of its column and one unpacked basket, or its
+unpacked pages. `par_batches` holds whole batches, about one for each thread.
 
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.

@@ -768,8 +768,14 @@ impl SyncReadable for RNTuple {
     fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
         self.file.batch_source()
     }
-    fn file_len(&self) -> u64 {
-        self.file.len()
+    fn file_(&self) -> &File {
+        &self.file
+    }
+    fn apart(&self, one_thread: bool) -> Self {
+        Self {
+            file: self.file.apart(one_thread),
+            ..self.clone()
+        }
     }
 }
 
@@ -1901,7 +1907,9 @@ impl Reading<'_> {
             };
             jobs.push((at, page, rec.kind, left, work));
         }
-        let decoded = crate::par_map(&jobs, |(_, page, .., work)| decode_page(page, work));
+        let decoded = self
+            .file
+            .par_map(&jobs, |(_, page, .., work)| decode_page(page, work));
         let mut out = Vec::with_capacity(jobs.len());
         let mut last = None;
         for ((at, page, kind, left, _), data) in jobs.into_iter().zip(decoded) {

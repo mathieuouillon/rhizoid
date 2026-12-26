@@ -486,6 +486,20 @@ pub struct File {
     /// same bytes ([`File::with_source`]).
     source: Arc<dyn ReadAt>,
     kind: SourceKind,
+    /// Of a handle that reads one of the columns of a batch.
+    apart: Option<Arc<Apart>>,
+}
+
+/// How one of several columns is read, so that all are what they are when
+/// read one after the other.
+struct Apart {
+    /// Whether others are read at the same time, each on a thread: it then
+    /// stays on its own. One that waited there for others to unpack its
+    /// baskets might be given a whole column to read meanwhile, and in that
+    /// one another, with no bound but the stack's end.
+    one_thread: bool,
+    /// What was tolerated in it, to be recorded in the columns' order.
+    diagnostics: Mutex<Vec<Diagnostic>>,
 }
 
 /// What a file's source is, for how a batch asks it for bytes.
@@ -841,6 +855,7 @@ impl File {
         Ok(Self {
             source,
             kind: SourceKind::Any,
+            apart: None,
             inner: Arc::new(Inner {
                 len,
                 header,
@@ -939,7 +954,69 @@ impl File {
             inner: Arc::clone(&self.inner),
             source,
             kind: SourceKind::Prefetched,
+            apart: self.apart.clone(),
         }
+    }
+
+    /// The same file, taken for one on a local disk.
+    #[cfg(all(test, feature = "rayon"))]
+    pub(crate) fn on_disk(self) -> Self {
+        Self {
+            kind: SourceKind::Disk,
+            ..self
+        }
+    }
+
+    /// The same file, to read one of several columns with, on one thread or
+    /// not: what is tolerated in it is given by [`told`](Self::told), and
+    /// not recorded.
+    pub(crate) fn apart(&self, one_thread: bool) -> Self {
+        Self {
+            apart: Some(Arc::new(Apart {
+                one_thread,
+                diagnostics: Mutex::default(),
+            })),
+            ..self.clone()
+        }
+    }
+
+    /// What was tolerated through this handle of [`apart`](Self::apart).
+    #[cfg(feature = "rayon")]
+    pub(crate) fn told(&self) -> Vec<Diagnostic> {
+        self.apart.as_ref().map_or_else(Vec::new, |apart| {
+            let mut told = apart
+                .diagnostics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            core::mem::take(&mut *told)
+        })
+    }
+
+    /// `f` of each of `items`: as [`par_map`](crate::par_map), but on this
+    /// thread when others read other columns.
+    pub(crate) fn par_map<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        f: impl Fn(&T) -> R + Sync + Send,
+    ) -> Vec<R> {
+        if self.one_thread() {
+            return items.iter().map(f).collect();
+        }
+        crate::par_map(items, f)
+    }
+
+    /// How many baskets are unpacked at once: as
+    /// [`par_window`](crate::par_window), but one when other threads read
+    /// other columns.
+    pub(crate) fn par_window(&self) -> usize {
+        if self.one_thread() {
+            return 1;
+        }
+        crate::par_window()
+    }
+
+    fn one_thread(&self) -> bool {
+        self.apart.as_ref().is_some_and(|apart| apart.one_thread)
     }
 
     /// The same file, noted as opened from `location`.
@@ -1010,12 +1087,13 @@ impl File {
     /// Records diagnostics, once each: reading the same thing again (or an
     /// async read retried after fetching more bytes) does not repeat them.
     pub(crate) fn add_diagnostics(&self, more: Vec<Diagnostic>) {
+        let apart = self.apart.as_ref().map(|apart| &apart.diagnostics);
+        Self::add_to(apart.unwrap_or(&self.inner.diagnostics), more);
+    }
+
+    fn add_to(all: &Mutex<Vec<Diagnostic>>, more: Vec<Diagnostic>) {
         if !more.is_empty() {
-            let mut all = self
-                .inner
-                .diagnostics
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
             for d in more {
                 if all.len() >= streamer::MAX_DIAGNOSTICS {
                     break;
@@ -1118,7 +1196,8 @@ impl File {
             let data = self.read_object(&key, "StreamerInfo")?;
             let (infos, diagnostics) = streamer::decode_list(&data, u32::from(key.key_len))
                 .context(Context::Key("StreamerInfo".to_owned()))?;
-            self.add_diagnostics(diagnostics);
+            // Of the file, whichever column is the first to need it.
+            Self::add_to(&self.inner.diagnostics, diagnostics);
             StreamerSet::new(infos)
         };
         Ok(Arc::clone(

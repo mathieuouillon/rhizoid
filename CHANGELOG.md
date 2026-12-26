@@ -47,6 +47,15 @@ All notable changes, per release.
 
 ### Changed
 
+- **The columns of a batch are read in parallel** with the `rayon` feature:
+  by `reader().build()`, `rows`, `read_columns` and the async streams, of
+  trees, `RNTuple`s and chains. Only the baskets of one branch were
+  unpacked together, which is of no use in files that have one for each
+  branch and cluster, as CMS's. On 8 threads of a Ryzen 7 9700X, 200
+  branches of 32,000 events of a CMS file take 0.19 s instead of 0.69 s,
+  and 26 of 1.2 million of an LHCb file 77 ms instead of 350 ms. Values and
+  errors are the same. Each thread holds the stored bytes and an unpacked
+  basket of its column. `par_batches` does so when there are fewer batches than threads.
 - **Small batches of a tree read each basket once.** A reader of a tree
   (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
   the basket of each branch that a batch ends inside of for the next one,

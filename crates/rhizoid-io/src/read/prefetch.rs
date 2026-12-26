@@ -296,7 +296,7 @@ pub(super) fn at_once<H: SyncReadable, T>(
         if plans.is_empty() {
             break;
         }
-        let mut ranges = within(plans.concat(), handle.file_len());
+        let mut ranges = within(plans.concat(), handle.file_().len());
         ranges.retain(|r| store.find(r).is_none());
         let ranges = normalize(ranges);
         if !ranges.is_empty() {

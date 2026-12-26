@@ -1,0 +1,383 @@
+//! The columns of a batch read several at once, with the `rayon` feature.
+//!
+//! Work is shared between threads in one of two ways, never both: columns of
+//! many baskets (or pages) are read one after the other, their baskets
+//! unpacked in parallel; the others are read in parallel, each on one
+//! thread. A thread that waited inside a column for its baskets could be
+//! given another column to read meanwhile, on the same stack, and so on.
+
+use core::ops::Range;
+
+use rhizoid_source::FileOffset;
+
+use super::prefetch::within;
+use super::{Request, SyncReadable};
+use crate::columnar::Column;
+use crate::core::error::Result;
+
+/// The fewest stored bytes worth waking threads for: less is read in tens
+/// of microseconds.
+const WORTH: u64 = 64 << 10;
+
+/// Whether a file of `file_len` bytes stores so little for `read` of its
+/// `entries`, all columns together, that finding what each takes is longer
+/// than reading it: batches of a few narrow entries.
+fn is_small(file_len: u64, read: u64, entries: u64) -> bool {
+    let stored = u128::from(file_len) * u128::from(read);
+    stored < u128::from(WORTH / 8) * u128::from(entries)
+}
+
+/// What reading a column takes: the bytes stored, in so many baskets or
+/// pages.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    bytes: u64,
+    pieces: usize,
+}
+
+/// What reading a column of these `plan`ned ranges takes. Those that a
+/// damaged file says are past its `len` bytes count for nothing: they are
+/// not read.
+fn cost_of(plan: Vec<Range<FileOffset>>, len: u64) -> Cost {
+    let plan = within(plan, len);
+    let size = |r: &Range<FileOffset>| r.end.get().saturating_sub(r.start.get());
+    Cost {
+        bytes: plan.iter().map(size).fold(0, u64::saturating_add),
+        pieces: plan.len(),
+    }
+}
+
+/// Which columns are read each on one thread, by what they cost: those that
+/// are not a large part of the whole, or that several threads could not
+/// share. `None` if that is of no use: all are then read in turn.
+fn on_one_thread(costs: &[Cost], threads: usize) -> Option<Vec<bool>> {
+    let total = costs.iter().fold(0_u64, |n, c| n.saturating_add(c.bytes));
+    if threads < 2 || total < WORTH {
+        return None;
+    }
+    let share = total / u64::try_from(threads).unwrap_or(u64::MAX) / 2;
+    let one = |c: &Cost| c.pieces < threads || c.bytes <= share;
+    let ones: Vec<bool> = costs.iter().map(one).collect();
+    let several = costs.iter().filter(|c| c.bytes > 0 && one(c)).count() > 1;
+    several.then_some(ones)
+}
+
+/// Each of `columns` over `runs`, several at once: the same values, the same
+/// error and the same diagnostics as in turn. `None` if that is of no use.
+pub(super) fn read_each<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: &[Range<u64>],
+) -> Option<Result<Vec<Column>>> {
+    let threads = rayon::current_num_threads();
+    if threads < 2 || columns.len() < 2 {
+        return None;
+    }
+    let read = runs.iter().map(|r| r.end - r.start).sum();
+    if is_small(handle.file_().len(), read, handle.num_entries_()) {
+        return None;
+    }
+    let len = handle.file_().len();
+    let cost = |c: &Request| cost_of(handle.plan(&c.name, c.wanted, runs), len);
+    let costs: Vec<_> = columns.iter().map(cost).collect();
+    let ones = on_one_thread(&costs, threads)?;
+    Some(read_shared(handle, columns, runs, &ones))
+}
+
+/// Each of `columns` over `runs`: together, those `on_one_thread`, after the
+/// others in turn.
+fn read_shared<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: &[Range<u64>],
+    on_one_thread: &[bool],
+) -> Result<Vec<Column>> {
+    let read = |(column, one_thread): (&Request, bool)| {
+        let handle = handle.apart(one_thread);
+        let read = handle.read_column(&column.name, column.wanted, runs);
+        (read, handle.file_().told())
+    };
+    let columns: Vec<_> = columns.iter().zip(on_one_thread.iter().copied()).collect();
+    let (ones, others): (Vec<_>, Vec<_>) = columns.iter().copied().partition(|(_, one)| *one);
+    let mut others = others.into_iter().map(read).collect::<Vec<_>>().into_iter();
+    let mut ones = crate::par_map(&ones, |&c| read(c)).into_iter();
+    let in_order = columns
+        .iter()
+        .filter_map(|(_, one)| if *one { ones.next() } else { others.next() });
+    // Up to the first that failed, as in turn.
+    let mut out = Vec::with_capacity(columns.len());
+    for (read, told) in in_order {
+        handle.file_().add_diagnostics(told);
+        out.push(read?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use rhizoid_source::ReadAt;
+
+    use super::*;
+    use crate::core::error::{Diagnostic, DiagnosticKind};
+    use crate::read::{ReaderBuilder, read_in_turn, threads_left};
+    use crate::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+
+    fn pool(threads: usize) -> rayon::ThreadPool {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        pool.build().expect("a pool")
+    }
+
+    /// What each batch of a reader's columns is, its errors and what was
+    /// tolerated in it, as text.
+    fn read_all<H: SyncReadable>(
+        reader: ReaderBuilder<H>,
+        read: impl Fn(&H, &[Request], &[Range<u64>]) -> Result<Vec<Column>>,
+    ) -> Vec<String> {
+        let (handle, columns, plan) = reader.into_plan();
+        let batches = plan.iter().map(|runs| {
+            let read = match read(&handle, &columns, runs) {
+                Ok(columns) => format!("{columns:?}"),
+                Err(e) => format!("{e}, {e:?}"),
+            };
+            format!("{read} {:?}", handle.file_().diagnostics())
+        });
+        batches.collect()
+    }
+
+    /// Of every tree and `RNTuple` of the test data, the damaged ones too:
+    /// the columns read at once are what they are in turn, with the same
+    /// error, that of the first column that has one, and the same
+    /// diagnostics in the same order.
+    #[test]
+    fn columns_read_at_once_are_those_read_in_turn() {
+        fn compare<H: SyncReadable>(open: impl Fn() -> Option<ReaderBuilder<H>>, at: &str) -> bool {
+            // Too many entries to compare as text, unoptimized.
+            let Some(first) = open().filter(|r| r.handle().num_entries_() < 3000) else {
+                return false;
+            };
+            let wanted = read_all(first, read_in_turn);
+            // All of them at once; or two of three.
+            for left_out in [usize::MAX, 0] {
+                let got = read_all(open().expect("again"), |handle, columns, runs| {
+                    let ones = (0..columns.len()).map(|i| i % 3 != left_out);
+                    read_shared(handle, columns, runs, &ones.collect::<Vec<_>>())
+                });
+                assert_eq!(got, wanted, "{at}");
+            }
+            true
+        }
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let mut compared = 0;
+        pool(8).install(|| {
+            for entry in std::fs::read_dir(data).expect("fixtures") {
+                let path = entry.expect("an entry").path();
+                // Each its own diagnostics.
+                let open = || File::open(&path, ReadOptions::new()).ok();
+                let Some(file) = open() else { continue };
+                for key in file.keys() {
+                    let key = format!("{};{}", key.name(), key.cycle());
+                    let at = format!("{} {key}", path.display());
+                    let tree = || Some(open()?.tree(&key).ok()?.reader());
+                    let ntuple = || Some(open()?.rntuple(&key).ok()?.reader());
+                    compared += usize::from(compare(tree, &at) || compare(ntuple, &at));
+                }
+            }
+        });
+        assert!(compared > 100, "{compared}");
+    }
+
+    #[test]
+    fn damaged_sizes_do_not_overflow() {
+        let range = |a, b| FileOffset::new(a)..FileOffset::new(b);
+        let cost = |plan, len| {
+            let cost = cost_of(plan, len);
+            (cost.bytes, cost.pieces)
+        };
+        assert_eq!(cost(vec![range(10, 30), range(40, 45)], 45), (25, 2));
+        assert_eq!(cost(vec![range(10, 30), range(40, 46)], 45), (20, 1));
+        assert_eq!(cost(vec![range(30, 10)], 45), (0, 1));
+        let all = range(0, u64::MAX);
+        assert_eq!(cost(vec![all.clone(), all], u64::MAX), (u64::MAX, 2));
+    }
+
+    #[test]
+    fn a_few_narrow_entries_are_small() {
+        // 8 KiB of a file of 8 MiB is a thousandth of its entries.
+        assert!(is_small(8 << 20, 1023, 1 << 20));
+        assert!(!is_small(8 << 20, 1024, 1 << 20));
+        assert!(!is_small(u64::MAX, u64::MAX, u64::MAX));
+        assert!(!is_small(1 << 20, 1, 1));
+    }
+
+    /// A source on which a read of a column waits for that of another.
+    struct Meeting {
+        bytes: Vec<u8>,
+        /// How many calls are waited for, and have come.
+        calls: Mutex<(usize, usize)>,
+        came: Condvar,
+    }
+
+    impl ReadAt for &'static Meeting {
+        fn len(&self) -> std::io::Result<u64> {
+            ReadAt::len(&self.bytes)
+        }
+        fn read_at(&self, range: Range<FileOffset>) -> std::io::Result<Bytes> {
+            self.bytes.read_at(range)
+        }
+        fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> std::io::Result<Vec<Bytes>> {
+            let mut calls = self.calls.lock().expect("lock");
+            calls.1 += 1;
+            self.came.notify_all();
+            let (_calls, waited) = self
+                .came
+                .wait_timeout_while(calls, Duration::from_secs(20), |c| c.1 < c.0)
+                .expect("lock");
+            if waited.timed_out() {
+                return Err(std::io::Error::other("no other column was read"));
+            }
+            self.bytes.read_ranges(ranges)
+        }
+    }
+
+    /// The bytes of a file that `write` writes a tree to, uncompressed.
+    fn written(name: &str, write: impl FnOnce(&FileWriter) -> Result<()>) -> Vec<u8> {
+        let name = format!("rhizoid-{name}-{}.root", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let options = WriteOptions::new().compression(crate::Compression::NONE);
+        let f = FileWriter::create(&path, options).expect("create");
+        write(&f).expect("write");
+        f.finish().expect("write");
+        let bytes = std::fs::read(&path).expect("read");
+        std::fs::remove_file(&path).ok();
+        bytes
+    }
+
+    /// Of several damaged columns, the error is that of the first, whichever
+    /// is read first.
+    #[test]
+    fn the_first_column_that_fails_is_the_error() {
+        type Three = (String, String, String);
+        let options = TreeOptions::new().column_names(["a", "b", "c"]);
+        let mut bytes = written("fails", |f| {
+            let mut t = f.tree::<Three>("t", options)?;
+            let text = |c: char, i: u32| format!("{c}{i:05}");
+            t.extend((0..12_000).map(|i| (text('a', i), text('b', i), text('c', i))))?;
+            t.finish()
+        });
+        // The lengths of two strings: past the end of their entries. That
+        // of `c` is found sooner.
+        for string in [b"\x06b09000", b"\x06c00001"] {
+            let at = bytes.windows(7).position(|w| w == string);
+            bytes[at.expect("the string")] = 200;
+        }
+        let file = File::from_source(bytes, ReadOptions::new()).expect("open");
+        let tree = file.tree("t").expect("tree");
+        let wanted = tree.read("b", ..).expect_err("damaged").to_string();
+        assert_ne!(tree.read("c", ..).expect_err("damaged").to_string(), wanted);
+        pool(8).install(|| {
+            for _ in 0..50 {
+                let e = tree
+                    .read_columns::<Three>(["a", "b", "c"], ..)
+                    .expect_err("damaged");
+                assert_eq!(e.to_string(), wanted);
+            }
+        });
+    }
+
+    /// The columns of a batch are read on several threads: two that wait for
+    /// one another are both read.
+    #[test]
+    fn columns_are_read_at_the_same_time() {
+        let options = TreeOptions::new().column_names(["a", "b"]);
+        let bytes = written("meet", |f| {
+            let mut t = f.tree::<(u64, u64)>("t", options)?;
+            t.extend((0..20_000).map(|i| (i, i + 1)))?;
+            t.finish()
+        });
+        let meeting: &'static Meeting = Box::leak(Box::new(Meeting {
+            bytes,
+            calls: Mutex::new((0, 0)),
+            came: Condvar::new(),
+        }));
+        // As from a disk: each column asks for its bytes.
+        let file = File::from_source(meeting, ReadOptions::new()).expect("open");
+        let tree = file.on_disk().tree("t").expect("tree");
+        *meeting.calls.lock().expect("lock") = (2, 0);
+        let batch = pool(2).install(|| {
+            let mut batches = tree.reader().limit(6000).build().expect("reader");
+            batches.next().expect("a batch")
+        });
+        let b: Vec<u64> = batch.expect("both at once").get::<u64>("b").expect("b");
+        assert_eq!(b.first(), Some(&1));
+    }
+
+    /// Read beside others, a column keeps to its thread, and holds one
+    /// basket at a time.
+    #[test]
+    fn a_column_beside_others_stays_on_its_thread() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+        let file = File::open(data, ReadOptions::new()).expect("open");
+        pool(4).install(|| {
+            let thread = || rayon::current_thread_index();
+            let on = |file: &File| file.par_map(&[(); 200], |()| thread());
+            let one = file.apart(true);
+            assert_eq!(on(&one), [thread(); 200]);
+            assert_eq!(one.par_window(), 1);
+            assert_eq!(file.apart(false).par_window(), 8);
+            assert_eq!(file.par_window(), 8);
+            // Batches in parallel read their columns so only if fewer.
+            assert!(threads_left(3));
+            assert!(!threads_left(4));
+        });
+    }
+
+    /// What is tolerated in a column is not in the file's diagnostics until
+    /// it is its turn.
+    #[test]
+    fn a_column_keeps_its_diagnostics() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+        let file = File::open(data, ReadOptions::new()).expect("open");
+        let one = file.apart(true);
+        let d = Diagnostic::new(DiagnosticKind::Irregular, "odd", None);
+        one.add_diagnostics(vec![d.clone()]);
+        assert_eq!(file.diagnostics(), []);
+        assert_eq!(one.told(), [d]);
+        assert_eq!(one.told(), []);
+    }
+
+    fn ones(costs: &[(u64, usize)], threads: usize) -> Option<Vec<bool>> {
+        let cost = |&(kib, pieces): &(u64, usize)| Cost {
+            bytes: kib << 10,
+            pieces,
+        };
+        on_one_thread(&costs.iter().map(cost).collect::<Vec<_>>(), threads)
+    }
+
+    #[test]
+    fn columns_are_shared_out_by_what_they_cost() {
+        // A basket each: together, however large one is.
+        assert_eq!(ones(&[(100, 1); 3], 8), Some(vec![true; 3]));
+        assert_eq!(ones(&[(900, 1), (1, 1)], 8), Some(vec![true; 2]));
+        // One with baskets for every thread, and most of the bytes, alone.
+        assert_eq!(
+            ones(&[(10, 1), (900, 8), (10, 1)], 8),
+            Some(vec![true, false, true])
+        );
+        assert_eq!(ones(&[(10, 1), (900, 7)], 8), Some(vec![true; 2]));
+        // Many columns of many baskets, none a large part: together.
+        assert_eq!(ones(&[(100, 50); 16], 8), Some(vec![true; 16]));
+        // A few of them: each alone.
+        assert_eq!(ones(&[(100, 50); 15], 8), None);
+        // Nothing to share: one thread, few bytes, or one column that has any.
+        assert_eq!(ones(&[(100, 1); 3], 1), None);
+        assert_eq!(ones(&[(100, 1); 3], 2), Some(vec![true; 3]));
+        assert_eq!(ones(&[(31, 1); 2], 8), None);
+        assert_eq!(ones(&[(32, 1); 2], 8), Some(vec![true; 2]));
+        assert_eq!(ones(&[(100, 1), (0, 0)], 8), None);
+    }
+}

@@ -57,7 +57,7 @@ assert_eq!(nt.len(), 1000);
 | `float_precision` | none | a `float` field in fewer bits: half precision, truncated or quantized (`FloatPrecision`), as ROOT's `SetHalfPrecision`, `SetTruncated` and `SetQuantized`; a quantized range's bounds are finite floats, the first below the second |
 | `max_key_size` | 1 GiB | most bytes a key holds; larger blobs are in several keys |
 
-With the `rayon` feature, pages are compressed in parallel when written, and decompressed and decoded in parallel when read, on the rayon pool the call runs in.
+With the `rayon` feature, pages are compressed in parallel when written, and decompressed and decoded in parallel when read, several fields at once in a batch, on the rayon pool the call runs in.
 
 An `RNTuple` describes its fields itself, so its records may be of classes that the rest
 of the file has [in another layout](user-classes.md#one-layout-a-version). To continue

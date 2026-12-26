@@ -134,6 +134,12 @@ an update. The error names the option of the operation the caller called:
   started count against the limit below. A reader's own `Decoders` may
   run on such a thread, so they should keep no state in thread-locals.
 
+With the `rayon` feature, a batch's columns may be read on the threads of the pool the
+call runs in: the stack measured is then that of the pool's thread, and a pool made
+with a `stack_size` under 512 KiB should ask for threads too. A thread that reads one
+column of several unpacks its baskets itself, and is never given another column to
+read inside it.
+
 A thread is started for a step, not for a depth: each value of a
 collection at the depth where threads start starts one, and ends it. A
 file has as many values as its bytes allow: 14 bytes of the fuzz target

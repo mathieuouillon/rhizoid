@@ -1518,6 +1518,15 @@ impl Tree {
         }
     }
 
+    /// The same tree, to read one of several branches with
+    /// (see `File::apart`).
+    pub(crate) fn apart(&self, one_thread: bool) -> Self {
+        Self {
+            file: self.file.apart(one_thread),
+            ..self.clone()
+        }
+    }
+
     /// The same tree, for a reader: what it reads keeps the baskets that
     /// [`next_batch`](Self::next_batch) begins in.
     pub(crate) fn keeping(&self) -> Self {
@@ -2465,7 +2474,7 @@ impl Tree {
     }
 
     /// Decodes the next baskets of `rest`: as many as
-    /// [`par_window`](crate::par_window) says, of no more than the largest
+    /// [`par_window`](File::par_window) says, of no more than the largest
     /// object together (but always one), so that no more is held
     /// decompressed than one basket could be. In parallel with the `rayon`
     /// feature, if any is compressed (those stored as they are only take a
@@ -2474,7 +2483,7 @@ impl Tree {
         &self,
         rest: &mut Peekable<impl Iterator<Item = (&'b BasketRef, Stored)>>,
     ) -> Vec<(&'b BasketRef, Result<DecodedBasket>)> {
-        let (most, limit) = (crate::par_window(), self.file.max_object_bytes());
+        let (most, limit) = (self.file.par_window(), self.file.max_object_bytes());
         let mut held = 0_u64;
         let mut jobs = Vec::new();
         while jobs.len() < most {
@@ -2502,7 +2511,7 @@ impl Tree {
             }
         };
         let decoded = if jobs.iter().any(|(_, stored)| compressed(stored)) {
-            crate::par_map(&jobs, decode)
+            self.file.par_map(&jobs, decode)
         } else {
             jobs.iter().map(decode).collect()
         };
