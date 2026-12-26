@@ -78,3 +78,13 @@ module_name_repetitions = "allow" # `key::KeyHeader` reads better than `key::Hea
 
 [profile.release]
 debug = "line-tables-only"
+
+# The Zstandard codecs are optimised in test builds too: their tests took
+# more than a quarter of the time (ruzstd is there to check structured-zstd
+# against). Both keep their overflow checks, and rhizoid's own code stays
+# unoptimised.
+[profile.dev.package.structured-zstd]
+opt-level = 3
+
+[profile.dev.package.ruzstd]
+opt-level = 3
