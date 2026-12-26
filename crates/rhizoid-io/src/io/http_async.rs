@@ -20,7 +20,7 @@ use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 use super::http_common::{
     Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
     invalid, most_of_several, range_spec, refuses_head, refuses_multi_range, several, transport,
-    validator, version, whole,
+    validator, version_at_open, whole,
 };
 
 /// A file served over HTTP(S), read with `Range` requests from async code:
@@ -230,7 +230,7 @@ impl AsyncHttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
-        self.version = version(&headers);
+        self.version = version_at_open(&headers);
         Ok(())
     }
 

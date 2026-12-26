@@ -85,6 +85,7 @@ use std::future::Future;
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -264,12 +265,14 @@ impl Object {
     /// The object's metadata, read now.
     async fn head(store: Arc<dyn ObjectStore>, path: Path) -> io::Result<Self> {
         let meta = store.head(&path).await.map_err(|e| store_error(&e))?;
+        // By this machine's clock: the store's is not in the metadata.
+        let age = SystemTime::now().duration_since(meta.last_modified.into());
         Ok(Self {
             store,
             path,
             len: meta.size,
             pinned: pinned(&meta),
-            version: version(&meta),
+            version: version(&meta).at_open(age.ok()),
         })
     }
 

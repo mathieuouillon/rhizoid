@@ -3,15 +3,17 @@
 
 use std::io;
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::header::{
-    CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderMap, HeaderName, IF_MATCH, IF_UNMODIFIED_SINCE,
+    CONTENT_RANGE, CONTENT_TYPE, DATE, ETAG, HeaderMap, HeaderName, IF_MATCH, IF_UNMODIFIED_SINCE,
     LAST_MODIFIED, RETRY_AFTER,
 };
 use rhizoid_source::requests::{MAX_REQUEST, Version};
+
+use crate::core::time::system_time;
 
 /// How an HTTP source retries and splits its requests.
 ///
@@ -325,6 +327,41 @@ pub(super) fn version(headers: &HeaderMap) -> Version {
     }
 }
 
+/// The version of the file that the answer read at open says it is of. The
+/// age of its date is by the server's clock, or by this machine's if the
+/// answer has no `Date` (RFC 9110, 6.6.1), which a browser may hide.
+pub(super) fn version_at_open(headers: &HeaderMap) -> Version {
+    let date = |name| http_date(&header(headers, name)?);
+    let now = date(&DATE).or_else(|| system_time()?.duration_since(UNIX_EPOCH).ok());
+    let age = now
+        .zip(date(&LAST_MODIFIED))
+        .and_then(|(now, changed)| now.checked_sub(changed));
+    version(headers).at_open(age)
+}
+
+/// The time since 1970 of a date as HTTP servers write it, such as `Sun, 06
+/// Nov 1994 08:49:37 GMT`; `None` for one in another form, or before 1970.
+fn http_date(v: &str) -> Option<Duration> {
+    const MONTHS: [&str; 12] = [
+        "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb",
+    ];
+    let mut words = v.trim().split([' ', ':']).skip(1);
+    // In 32 bits, so that nothing below is too large for 64.
+    let number = |word: Option<&str>| word?.parse::<u32>().ok().map(u64::from);
+    let day = number(words.next())?;
+    // Years start in March, so that a leap day is the last.
+    let month = words.next()?;
+    let month = (0_u64..).zip(MONTHS).find(|(_, m)| *m == month)?.0;
+    let year = number(words.next())?.checked_sub(u64::from(month >= 10))?;
+    let days = (365 * year + year / 4 + year / 400 + (153 * month + 2) / 5 + day)
+        .checked_sub(year / 100 + 719_469)?;
+    let (hour, minute) = (number(words.next())?, number(words.next())?);
+    let second = number(words.next())?;
+    Some(Duration::from_secs(
+        days * 86_400 + hour * 3600 + minute * 60 + second,
+    ))
+}
+
 /// Refuses an answer of another version than the one `opened`: a server may
 /// ignore the precondition. Asked again, as mirrors that answer in turn may
 /// give the first one's next.
@@ -530,6 +567,30 @@ mod tests {
             let code = StatusCode::from_u16(status).expect("a status");
             assert_eq!(refuses_head(code), refuses, "{status}");
         }
+    }
+
+    /// Dates against those of `date -u -d @SECONDS`.
+    #[test]
+    fn dates_of_servers_are_read() {
+        for (date, secs) in [
+            ("Thu, 01 Jan 1970 00:00:00 GMT", Some(0)),
+            ("Sun, 06 Nov 1994 08:49:37 GMT", Some(784_111_777)),
+            ("Tue, 29 Feb 2000 23:59:59 GMT", Some(951_868_799)),
+            ("Wed, 01 Mar 2000 00:00:00 GMT", Some(951_868_800)),
+            ("Thu, 31 Dec 2026 12:00:00 GMT", Some(1_798_718_400)),
+            ("Mon, 01 Mar 2100 00:00:00 GMT", Some(4_107_542_400)),
+            ("Wed, 31 Dec 1969 23:59:59 GMT", None),
+            ("Sunday, 06-Nov-94 08:49:37 GMT", None),
+            ("Sun Nov  6 08:49:37 1994", None),
+            ("Sun, 06 Nov 0 08:49:37 GMT", None),
+            ("Sun, 06 Jan 0 08:49:37 GMT", None),
+            ("Sun, 06 Nov 1994", None),
+            ("", None),
+        ] {
+            assert_eq!(http_date(date).map(|d| d.as_secs()), secs, "{date}");
+        }
+        let most = u32::MAX;
+        assert!(http_date(&format!("x, {most} Feb {most} {most}:{most}:{most} GMT")).is_some());
     }
 
     fn outcome(r: Result<(), Failure>) -> Option<String> {

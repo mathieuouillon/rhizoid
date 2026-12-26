@@ -85,15 +85,18 @@ what to use instead.
 A read asks for at most 8 MiB at a time, in one multi-range request or in single ranges
 made together, and goes on when they are answered, so that little is made again when one
 fails. The timeout is for silence, not for a whole answer: reqwest's `read_timeout` for
-the async client, and a body read piece by piece for the blocking one, whose `timeout` is
-then for each. So that a server cannot fill the memory in the meantime, no more is kept of
-an answer than was asked for, with some room for one part that spans several ranges. A
-longer range is cut, and its pieces joined, the only bytes copied; `Coalesce` stops at the
-same size so that it is rare. Each request carries the validator seen at open and is
-retried alone. As a server may ignore the validator, the `ETag` and date of each answer
-are compared with those seen at open: `ETag`s that agree but for `W/`, or else the same
-date, are the same version, and what is missing on either side is not compared. Object
-stores cut ranges at the same size, and make 10 requests at a time.
+the async client, and a body read piece by piece for the blocking one, whose `timeout`
+is then for each. So that a server cannot fill the memory in the meantime, no more is
+kept of an answer than was asked for, with some room for one part that spans several
+ranges. A longer range is cut, and its pieces joined, the only bytes copied; `Coalesce`
+stops at the same size so that it is rare. Each request carries the validator seen at
+open and is retried alone. As a server may ignore the validator, the `ETag` and date of
+each answer are compared with those seen at open: `ETag`s that agree but for `W/`, or
+else the same date, are the same version, and what is missing on either side is not
+compared. A date less than a minute old at open (by the server's `Date`, or by the local
+clock where there is none and for object stores) is left out: the server may make it
+anew for each answer. Object stores cut ranges at the same size, and make 10 requests at
+a time.
 
 ## XRootD
 

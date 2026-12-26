@@ -4,6 +4,7 @@
 
 use std::io;
 use std::ops::Range;
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -101,7 +102,23 @@ pub struct Version {
     pub date: Option<String>,
 }
 
+/// How old the date of a file must be to tell a version by (RFC 7232, 2.2.2,
+/// had the same minute).
+const SETTLED: Duration = Duration::from_secs(60);
+
 impl Version {
+    /// This version, as seen at open in an answer made `age` after its date,
+    /// if that is known. A date of less than a minute is left out, as is one
+    /// of unknown age: the server may give the present one in every answer,
+    /// and another would then not say that the file changed.
+    #[must_use]
+    pub fn at_open(mut self, age: Option<Duration>) -> Self {
+        if age.is_none_or(|age| age < SETTLED) {
+            self.date = None;
+        }
+        self
+    }
+
     /// Why an answer that says `now` is of another version than this one, or
     /// `None` if it may be of the same.
     ///
@@ -153,6 +170,23 @@ mod tests {
             None
         );
         assert_eq!(differs(version("\"a\"", ""), version("", "2")), None);
+    }
+
+    /// Only a date a minute old is one to compare with; the `ETag` is kept.
+    #[test]
+    fn a_recent_date_is_left_out() {
+        let kept = |age| {
+            let version = Version {
+                e_tag: Some("\"a\"".to_owned()),
+                date: Some("1".to_owned()),
+            }
+            .at_open(age);
+            assert_eq!(version.e_tag.as_deref(), Some("\"a\""));
+            version.date.is_some()
+        };
+        assert!(!kept(None));
+        assert!(!kept(Some(Duration::from_millis(59_999))));
+        assert!(kept(Some(Duration::from_secs(60))));
     }
 
     /// A range of the largest size is one piece, not copied; one byte more is

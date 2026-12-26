@@ -36,7 +36,7 @@ use rhizoid_source::{FileOffset, ReadAt};
 use super::http_common::{
     Failure, HttpOptions, check_part, check_status, check_version, content_range, header, in_file,
     invalid, most_of_several, range_spec, refuses_head, refuses_multi_range, several, transport,
-    validator, version, whole,
+    validator, version_at_open, whole,
 };
 
 /// An HTTP client shared by many sources, with a cap on requests in flight.
@@ -351,7 +351,7 @@ impl HttpSource {
         };
         self.len = len;
         self.validator = validator(&headers);
-        self.version = version(&headers);
+        self.version = version_at_open(&headers);
         Ok(())
     }
 

@@ -262,7 +262,12 @@ fn an_answer_of_another_version_is_an_error() {
     const WEAK_1: (&str, &str) = ("ETag", "W/\"v1\"");
     const WEAK_2: (&str, &str) = ("ETag", "W/\"v2\"");
     type Headers = &'static [(&'static str, &'static str)];
-    let cases: [(Headers, Headers, bool); 14] = [
+    // The server's clock, and dates a minute and 59 s before it.
+    const NOW: (&str, &str) = ("Date", "Tue, 01 Dec 2026 00:00:30 GMT");
+    const MINUTE: (&str, &str) = ("Last-Modified", "Mon, 30 Nov 2026 23:59:30 GMT");
+    const RECENT: (&str, &str) = ("Last-Modified", "Mon, 30 Nov 2026 23:59:31 GMT");
+    const FUTURE: (&str, &str) = ("Last-Modified", "Tue, 01 Dec 2999 10:00:00 GMT");
+    let cases: [(Headers, Headers, bool); 20] = [
         (&[], &[], true),
         (&[V1], &[V1], true),
         (&[V1], &[V2], false),
@@ -280,6 +285,15 @@ fn an_answer_of_another_version_is_an_error() {
         (&[V1, DAY_1], &[V2, DAY_1], true),
         (&[V1, DAY_1], &[V1, DAY_2], true),
         (&[V1, DAY_1], &[V2, DAY_2], false),
+        // A date of less than a minute may be made for each answer; without
+        // the server's clock, it is ours that tells.
+        (&[NOW, MINUTE], &[DAY_1], false),
+        (&[NOW, RECENT], &[DAY_1], true),
+        (&[NOW, DAY_1], &[DAY_2], true),
+        (&[FUTURE], &[DAY_1], true),
+        (&[NOW, RECENT, V1], &[DAY_1, V2], false),
+        // One in no form known.
+        (&[("Last-Modified", "today")], &[DAY_1], true),
     ];
     for (opened, read, same) in cases {
         let url = server(move |asked, out| {

@@ -986,6 +986,50 @@ mod tests {
         );
     }
 
+    /// Without an `ETag`, an answer of another date is of another version,
+    /// unless the date seen at open may be that of the answer: some servers
+    /// give the present one.
+    #[cfg(feature = "http")]
+    #[test]
+    fn a_date_of_the_answer_is_no_version() {
+        use rhizoid_source::{FileOffset, ReadAt as _};
+        let files = vec![("f".to_owned(), b"0123456789".to_vec())];
+        let server = crate::test_server::Server::start(files);
+        server.behaviour.etag.lock().expect("lock").clear();
+        let runtime = crate::Runtime::start().expect("runtime");
+        let read = |ago: u64, then: u64| {
+            let give = |ago| {
+                let date = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+                *server.behaviour.modified.lock().expect("lock") = http_date(date);
+            };
+            give(ago);
+            let (store, path) =
+                store_for(&server.url("f"), [("allow_http", "true")]).expect("store");
+            let source = crate::ObjectStoreSource::new(&runtime, store, path).expect("source");
+            give(then);
+            source.read_at(FileOffset::new(2)..FileOffset::new(5))
+        };
+        assert_eq!(read(10, 0).expect("the present")[..], b"234"[..]);
+        let e = read(3600, 0).expect_err("replaced");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let said = "the object changed in the store while it was read: its date is ";
+        assert!(e.to_string().starts_with(said), "{e}");
+    }
+
+    /// `at` as an HTTP server writes it, by the dates of `object_store`.
+    #[cfg(feature = "http")]
+    fn http_date(at: std::time::SystemTime) -> String {
+        let date = object_store::ObjectMeta {
+            location: Path::default(),
+            last_modified: at.into(),
+            size: 0,
+            e_tag: None,
+            version: None,
+        }
+        .last_modified;
+        date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    }
+
     /// The options of `from_url` are the environment's variables of
     /// Unicode name and value, all of them, each with its value. Failures
     /// name keys and counts only: values may be secrets.

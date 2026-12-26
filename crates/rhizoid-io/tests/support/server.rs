@@ -37,7 +37,7 @@ pub(crate) struct Behaviour {
     pub(crate) truncate_next: AtomicUsize,
     /// Shift the `Content-Range` of the next N range responses.
     pub(crate) wrong_range_next: AtomicUsize,
-    /// The current `ETag`.
+    /// The current `ETag`; none when empty.
     pub(crate) etag: Mutex<String>,
     /// The `Last-Modified` date; none when empty.
     pub(crate) modified: Mutex<String>,
@@ -165,7 +165,10 @@ fn serve(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let mut validators = format!("ETag: {etag}\r\n");
+        let mut validators = String::new();
+        if !etag.is_empty() {
+            let _ = write!(validators, "ETag: {etag}\r\n");
+        }
         let modified = b.modified.lock().unwrap_or_else(PoisonError::into_inner);
         if !modified.is_empty() {
             let _ = write!(validators, "Last-Modified: {modified}\r\n");
