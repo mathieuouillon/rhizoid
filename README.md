@@ -250,8 +250,10 @@ tests:
 The same files, read and written one after the other on one machine, one
 thread each (an AMD Ryzen 5 2600, 29 November 2026). rhizoid opens a file in
 7 µs and reads a million floats in 1.3 ms; uproot writes LZ4 trees in 0.9 times rhizoid's time, as it receives whole
-columns where rhizoid is filled row by row. The
-[full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
+columns where rhizoid is filled row by row. To read many branches compressed
+with LZMA, as in CMS's NanoAOD,
+[ROOT is faster](https://mathieuouillon.github.io/rhizoid/benchmarks/results/#wide-files).
+The [full results](https://mathieuouillon.github.io/rhizoid/benchmarks/results/)
 give the times, the machine, and what to read before quoting them.
 
 ## Documentation

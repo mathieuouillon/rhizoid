@@ -45,7 +45,7 @@ flowchart TB
 | [Coverage](mutation-and-coverage.md#coverage) | that lines run | floor of 88 % | every push |
 | WASM | the same values as native, its depth limit, and writing | 7 tests, under Node | every push |
 | [Real servers](continuous-integration.md#every-week) | dCache's dcap, GSI dcap and xrootd doors; XRootD's GSI | 2 jobs | every week |
-| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 17 operations | every night |
+| [Benchmarks](../benchmarks/results.mdx) | nothing got slower | 19 operations | every night |
 
 ## Principles
 
