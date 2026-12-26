@@ -33,8 +33,7 @@ async fn sum(url: &str, tree: &str, branch: &str) -> Result<f64, Box<dyn std::er
 ```
 
 For a file the user picked, read it into bytes and open those:
-`options.open_source(bytes)` is synchronous and needs no
-feature at all.
+`File::from_source(bytes)` is synchronous and needs no feature at all.
 
 ## Writing
 

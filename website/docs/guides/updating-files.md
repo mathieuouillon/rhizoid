@@ -73,8 +73,8 @@ and `abort` on `Err`:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::objects::Named;
 use rhizoid_io::FileWriter;
+use rhizoid_io::objects::Named;
 
 # let f = FileWriter::create("f.root")?;
 # f.finish()?;
@@ -268,9 +268,9 @@ commit:
 ```rust,no_run
 # #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
+use rhizoid_io::FileWriter;
 use rhizoid_io::io::XrootdOptions;
 use rhizoid_io::objects::Named;
-use rhizoid_io::FileWriter;
 
 let url = "root://storage.example.org//store/user/run.root";
 // The XRootD options carry a token or a proxy, and TLS.
@@ -383,8 +383,8 @@ space, which later updates fill. `compact` writes the file again without it:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::objects::Named;
 use rhizoid_io::FileWriter;
+use rhizoid_io::objects::Named;
 
 let f = FileWriter::create("run.root")?;
 f.put("status", &Named::new("status", "started"))?;

@@ -163,8 +163,8 @@ The mean and standard deviation ROOT prints:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::objects::Hist1;
 use rhizoid_io::File;
+use rhizoid_io::objects::Hist1;
 
 let h: Hist1<f64> = File::open("hists.root")?.get("h1d")?;
 let s = h.stats();

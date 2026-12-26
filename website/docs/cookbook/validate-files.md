@@ -24,7 +24,9 @@ use rhizoid_io::{ReadOptions, Result, Strictness};
 fn problem(path: &Path) -> Result<Option<String>> {
     // Strict: an unclosed file is an error here, not recovered (which
     // `check` would say in `report.recovered`).
-    let file = ReadOptions::new().strictness(Strictness::Strict).open(path)?;
+    let file = ReadOptions::new()
+        .strictness(Strictness::Strict)
+        .open(path)?;
     let report = file.check()?;
     if let Some((offset, error)) = report.errors.first() {
         return Ok(Some(format!("at {offset}: {error}")));

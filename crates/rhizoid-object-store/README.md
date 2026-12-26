@@ -10,8 +10,8 @@ together.
 use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
-use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_io::File;
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 // The threads of the sync API. Start one per process, and share it

@@ -22,8 +22,8 @@ Every read takes a selection. Ranges convert to one:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::read::EntrySelection;
 use rhizoid_io::File;
+use rhizoid_io::read::EntrySelection;
 
 let tree = File::open("events.root")?.tree("events")?;
 let x = tree.column::<f32>("f32")?;
@@ -71,8 +71,8 @@ entries that pass. Baskets without any such entry are never fetched:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::read::EntrySelection;
 use rhizoid_io::File;
+use rhizoid_io::read::EntrySelection;
 
 let tree = File::open("events.root")?.tree("events")?;
 
@@ -138,8 +138,8 @@ reader is built (`build`, `rows`, `par_batches`), before anything is read.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::read::{BatchSize, EntrySelection};
 use rhizoid_io::File;
+use rhizoid_io::read::{BatchSize, EntrySelection};
 
 let tree = File::open("events.root")?.tree("events")?;
 let sizes: Vec<usize> = tree

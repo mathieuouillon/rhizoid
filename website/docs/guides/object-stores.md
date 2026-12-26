@@ -19,8 +19,8 @@ none (see [Async](#async)).
 use std::sync::Arc;
 
 use object_store::local::LocalFileSystem;
-use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_io::File;
+use rhizoid_io::io::{Coalesce, CoalesceOptions, ReadCache};
 use rhizoid_object_store::{ObjectStoreSource, Runtime};
 
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
@@ -155,8 +155,8 @@ place: read it, and write another.
 # use object_store::local::LocalFileSystem;
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 use rhizoid_object_store::AsyncObjectStoreSource;
-use rhizoid_io::io::{Coalesce, CoalesceOptions};
 use rhizoid_io::File;
+use rhizoid_io::io::{Coalesce, CoalesceOptions};
 
 # let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../rhizoid-io/tests/data");
 let store = Arc::new(LocalFileSystem::new_with_prefix(dir)?);

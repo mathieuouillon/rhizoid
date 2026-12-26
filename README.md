@@ -207,7 +207,9 @@ use rhizoid_io::ReadOptions;
 
 fn main() -> rhizoid_io::Result<()> {
     // A geometry nests hundreds deep: read it on threads of rhizoid's own.
-    let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open("geometry.root")?;
     let geometry = file.get_dyn("geometry")?;
     let index = geometry.index();
 

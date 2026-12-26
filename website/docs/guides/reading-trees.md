@@ -137,8 +137,8 @@ tools (a converter, a viewer) use:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::columnar::Column;
 use rhizoid_io::File;
+use rhizoid_io::columnar::Column;
 
 let tree = File::open("events.root")?.tree("events")?;
 for name in ["f32", "xyz", "jet_pt"] {
@@ -342,9 +342,10 @@ for batch in chain.reader().projection(["run"]).build()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Chain::glob("run*.root", "Events")` finds the files by a pattern.
-Each file is opened with the `ReadOptions` given (its strictness, limits and
-decoders); the first is opened when the chain is made, and names the branches and their types; the others as
+`Chain::glob("run*.root", "Events")` finds the files by a pattern. To open each file with
+options (its strictness, limits and decoders), start from them, and name the type:
+`let chain: Chain = options.open_chain(paths, "Events")?`, or `options.glob_chain(pattern, "Events")?`.
+The first file is opened when the chain is made, and names the branches and their types; the others as
 they are reached, and few are kept open. What needs to know how many entries there are,
 such as `num_entries`, opens each once. A file that holds a branch with another type is
 an error when its entries are read; a field of a row with `#[root(default)]` may be in

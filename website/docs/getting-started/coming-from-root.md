@@ -13,6 +13,7 @@ files are unchanged (`TH1D`, `fEntries`).
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
 | Open | `TFile f("a.root")` | `f = uproot.open("a.root")` | `let f = File::open("a.root")?` |
+| Open, with options | – | `uproot.open("a.root", …)` | `ReadOptions::new().limits(ReadLimits::untrusted()).open("a.root")?` |
 | List keys | `f.ls()` | `f.keys()` | `f.keys()` |
 | Directory | `f.GetDirectory("a/b")` | `f["a/b"]` | `f.root().subdir("a/b")?` |
 | Histogram | `f.Get<TH1D>("h")` | `f["h"]` | `f.get::<Hist1<f64>>("h")?` |
@@ -38,16 +39,16 @@ files are unchanged (`TH1D`, `fEntries`).
 
 | Task | ROOT (C++) | uproot (Python) | rhizoid (Rust) |
 |---|---|---|---|
-| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root")` |
-| New file, the old one kept until it is complete | – | – | `WriteOptions::new().replace_on_finish(true).create("a.root")` |
-| Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root")` |
+| New file | `TFile f("a.root", "RECREATE")` | `uproot.recreate("a.root")` | `FileWriter::create("a.root")?` |
+| New file, the old one kept until it is complete | – | – | `WriteOptions::new().replace_on_finish(true).create("a.root")?` |
+| Add to a file | `"UPDATE"` | `uproot.update` | `FileWriter::update("a.root")?` |
 | Object | `h.Write()` | `f["h"] = h` | `f.put("h", &h)?` |
 | Directory | `f.mkdir("a/b")` | `f.mkdir("a/b")` | `f.mkdir("a/b")?` |
 | Tree | `TTree`, `Branch`, `Fill` | `f.mktree` | `f.tree::<Event>("t", TreeOptions::new())?` |
 | RNTuple | `RNTupleWriter` | `f.mkrntuple` | `f.rntuple::<Event>("nt", RNTupleOptions::new())?` |
 | Columns at hand | – | `f["t"] = {"x": x}` | `f.put_tree("t", [("x", x.into())], TreeOptions::new())?` |
 | Add a branch | `t->Branch(…)`, `b->Fill()` | `f.add_branches("t", {…})` | `IfExists::AddBranches` |
-| Compression | `SetCompressionSettings(505)` | `compression=uproot.ZSTD(5)` | `Compression::zstd::<5>()` |
+| Compression | `SetCompressionSettings(505)` | `compression=uproot.ZSTD(5)` | `WriteOptions::new().compression(Compression::zstd::<5>()).create("a.root")?` |
 
 ## Types
 

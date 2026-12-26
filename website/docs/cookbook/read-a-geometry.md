@@ -30,7 +30,9 @@ fn walk(index: &ObjectIndex<'_>, volume: &DynObject, depth: usize) -> Result<()>
     Ok(())
 }
 
-let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
+let file = ReadOptions::new()
+    .deep_threads(true)
+    .open("geometry.root")?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

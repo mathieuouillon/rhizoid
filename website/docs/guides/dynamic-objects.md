@@ -370,7 +370,9 @@ node points to the volume it is in, a `TPieSlice` to its `TPie`. An
 ```rust,no_run
 use rhizoid_io::ReadOptions;
 
-let file = ReadOptions::new().deep_threads(true).open("geometry.root")?;
+let file = ReadOptions::new()
+    .deep_threads(true)
+    .open("geometry.root")?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

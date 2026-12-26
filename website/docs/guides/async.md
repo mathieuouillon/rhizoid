@@ -35,9 +35,9 @@ never waits, and send the bytes with your client's own `.await`:
 
 ```rust
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
+use rhizoid_io::FileWriter;
 use rhizoid_io::io::MemorySink;
 use rhizoid_io::objects::Named;
-use rhizoid_io::FileWriter;
 
 let sink = MemorySink::new();
 let file = FileWriter::create_in(sink.clone(), "run.root")?;

@@ -27,14 +27,37 @@ A `File` is cheap to clone (it is an `Arc` inside), `Send` and `Sync`, and
 every read takes `&self`. Share one between threads instead of opening it
 several times.
 
-| To open | Use |
-|---|---|
-| a local path | `options.open(path)` |
-| a URL (`https://`, `root://`, `dcap://`, …) | `options.open_url(url)`, [remote files](remote-files.md) |
-| bytes, or your own source | `options.open_source(source)` |
-| asynchronously | `options.open_async(source)`, [async](async.md) |
+| To open | Use | With options |
+|---|---|---|
+| a local path | `File::open(path)` | `options.open(path)` |
+| a URL (`https://`, `root://`, `dcap://`, …), see [remote files](remote-files.md) | `File::open_url(url)` | `options.open_url(url)` |
+| bytes, or your own source | `File::from_source(source)` | `options.open_source(source)` |
+| asynchronously, see [async](async.md) | `File::open_async(source)` | `options.open_async(source)` |
+| several files as one, see [chains](reading-trees.md#chains) | `Chain::open(paths, name)` | `options.open_chain(paths, name)` |
 
-The options are a `ReadOptions`; `ReadOptions::new()` gives the defaults.
+To set something, start from the options:
+
+```rust
+# let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
+# std::fs::create_dir_all(&dir)?;
+# std::env::set_current_dir(&dir)?;
+# std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_dirs.root"), "run.root")?;
+use rhizoid_io::{ReadLimits, ReadOptions, Strictness};
+
+let file = ReadOptions::new()
+    .limits(ReadLimits::untrusted())      // a file from a stranger
+    .strictness(Strictness::Strict)       // one that was not closed is an error
+    .open("run.root")?;
+# drop(file);
+# std::env::set_current_dir(std::env::temp_dir())?;
+# std::fs::remove_dir_all(&dir).ok();
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+It is the same for the other calls that open or make a file: `FileWriter::create` and
+`WriteOptions`, `FileWriter::update` and `UpdateOptions`, `merge` and `MergeOptions`,
+`compact` and `CompactOptions`. A call uses its options up: `clone` them to open
+several files.
 
 Bytes in memory are a source, so a file that arrived in a message needs no
 temporary file:
@@ -301,8 +324,8 @@ without the `async` feature, they are always written.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::objects::Named;
 use rhizoid_io::WriteOptions;
+use rhizoid_io::objects::Named;
 
 for name in ["one.root", "two.root"] {
     let f = WriteOptions::new().reproducible(true).create(name)?;
