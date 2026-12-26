@@ -81,9 +81,15 @@ fn batches_hold_what_the_limits_say() {
     };
     // What the first read sets up once is not counted.
     read(1, 1 << 30, 1);
-    // Columns read together keep to the limit of one: an unpacked basket is
-    // 4 MiB, and the batch 4 MiB of values.
+    // A batch is 4 MiB of values, an unpacked basket 4 MiB.
+    let one = peak(|| read(1, 1 << 30, 1));
+    assert!(one < 16 * MIB, "{one}: baskets were kept for no batch");
+    // Columns read together keep to the limit of one.
     let together = peak(|| read(8, 5 * MIB, 1));
     assert!(together < 20 * MIB, "{together}: the limit is 5 MiB");
+    // Baskets kept from the batch before are 32 MiB, and those for the next
+    // as many: together within the limit.
+    let kept = peak(|| read(1, 36 * MIB, 3));
+    assert!(kept < 52 * MIB, "{kept}: the limit is 36 MiB");
     std::fs::remove_file(&path).ok();
 }

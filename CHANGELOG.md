@@ -71,8 +71,9 @@ All notable changes, per release.
   fetched it again, for each batch that held part of it. 200 branches of
   32,000 events of a CMS file, in batches of 1,000, take 1.2 s instead of
   3.4 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
-  The cost is the memory of one unpacked basket for each branch read, of no more than
-  `ReadLimits::max_object_bytes` together, until the reader is dropped.
+  The cost is the memory of one unpacked basket for each branch read, and
+  two while a batch goes from one to the next, of no more than
+  `ReadLimits::max_object_bytes` together, until the last batch.
   `par_batches` and `par_rows` keep none. The async streams of an `RNTuple`,
   and the readers of a chain of them, now keep their pages too.
 - **A column of lists is a `Vec<T>`**, as in a row:

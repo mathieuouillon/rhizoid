@@ -76,31 +76,71 @@ pub struct Tree {
 struct Kept {
     /// Those the batch before ended in. The same for the plan of a batch and
     /// for all its reads: what the one leaves out, the others find.
-    before: Arc<KeptBaskets>,
-    /// Those this batch ends in.
-    next: Arc<Mutex<KeptBaskets>>,
+    before: Arc<HashMap<Vec<usize>, KeptBasket>>,
+    /// Those this batch ends in; `None` for what none follows.
+    next: Option<Arc<Mutex<KeptBaskets>>>,
 }
 
 /// A basket of each branch, by the branch's place in the tree.
 #[derive(Default)]
 struct KeptBaskets {
-    baskets: HashMap<Vec<usize>, (BasketRef, Arc<basket::Basket>)>,
-    /// What they take in memory.
+    baskets: HashMap<Vec<usize>, KeptBasket>,
+    /// What they take in memory, with those of the batch before: these are
+    /// held until the batch ends.
     bytes: u64,
 }
 
-impl KeptBaskets {
+struct KeptBasket {
+    at: BasketRef,
+    basket: Arc<basket::Basket>,
+    /// What it adds to the bytes held.
+    adds: u64,
+}
+
+impl Kept {
+    /// For the batch that begins, and may be the `last`.
+    fn begin(&self, last: bool) -> Self {
+        let before = self.next.as_ref().map(|next| {
+            let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = core::mem::take(&mut next.baskets);
+            next.bytes = before.values().map(|k| k.basket.held_bytes()).sum();
+            Arc::new(before)
+        });
+        Self {
+            before: before.unwrap_or_default(),
+            next: self.next.clone().filter(|_| !last),
+        }
+    }
+
+    /// To read a counter with, over other entries than the batch's, where
+    /// the next one does not begin: what is kept of it is not this.
+    fn aside(&self) -> Self {
+        Self {
+            before: Arc::clone(&self.before),
+            next: None,
+        }
+    }
+
     /// Keeps `basket` for the branch at `branch`, in place of the one it
     /// had; unless all take more than `most` bytes with it: it is then read
     /// again when it is needed.
-    fn insert(&mut self, branch: &[usize], at: &BasketRef, basket: Arc<basket::Basket>, most: u64) {
-        if let Some((_, old)) = self.baskets.remove(branch) {
-            self.bytes = self.bytes.saturating_sub(old.held_bytes());
+    fn keep(&self, branch: &[usize], at: &BasketRef, basket: Arc<basket::Basket>, most: u64) {
+        let Some(next) = &self.next else { return };
+        let mut next = next.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(old) = next.baskets.remove(branch) {
+            next.bytes = next.bytes.saturating_sub(old.adds);
         }
-        let bytes = self.bytes.saturating_add(basket.held_bytes());
+        let before = self.before.get(branch);
+        let adds = match before {
+            Some(before) if Arc::ptr_eq(&before.basket, &basket) => 0,
+            _ => basket.held_bytes(),
+        };
+        let bytes = next.bytes.saturating_add(adds);
         if bytes <= most {
-            self.bytes = bytes;
-            self.baskets.insert(branch.to_vec(), (at.clone(), basket));
+            next.bytes = bytes;
+            let at = at.clone();
+            let kept = KeptBasket { at, basket, adds };
+            next.baskets.insert(branch.to_vec(), kept);
         }
     }
 }
@@ -1533,40 +1573,37 @@ impl Tree {
     /// [`next_batch`](Self::next_batch) begins in.
     pub(crate) fn keeping(&self) -> Self {
         Self {
-            kept: Some(Kept::default()),
+            kept: Some(Kept {
+                before: Arc::default(),
+                next: Some(Arc::default()),
+            }),
             ..self.clone()
         }
     }
 
     /// The same tree, for a batch that begins: with the baskets kept since
-    /// the one before began.
-    pub(crate) fn next_batch(&self) -> Self {
-        let begin = |kept: &Kept| {
-            let mut next = kept.next.lock().unwrap_or_else(PoisonError::into_inner);
-            Kept {
-                before: Arc::new(core::mem::take(&mut *next)),
-                next: Arc::clone(&kept.next),
-            }
-        };
+    /// the one before began. The `last` keeps none.
+    pub(crate) fn next_batch(&self, last: bool) -> Self {
         Self {
-            kept: self.kept.as_ref().map(begin),
+            kept: self.kept.as_ref().map(|kept| kept.begin(last)),
             ..self.clone()
         }
     }
 
     /// Basket `b` of `branch`, if the batch before ended in it.
     fn kept_basket(&self, branch: &Branch, b: &BasketRef) -> Option<Arc<basket::Basket>> {
-        let (at, basket) = self.kept.as_ref()?.before.baskets.get(&branch.index)?;
-        (at == b).then(|| Arc::clone(basket))
+        let kept = self.kept.as_ref()?.before.get(&branch.index)?;
+        (kept.at == *b).then(|| Arc::clone(&kept.basket))
     }
 
-    /// Keeps basket `b` of `branch` for the next batch, if this is of a
-    /// reader. One in the tree object is in memory already.
-    fn keep(&self, branch: &Branch, b: &BasketRef, basket: Arc<basket::Basket>) {
-        if let (Some(kept), Loc::Disk { .. }) = (&self.kept, &b.loc) {
-            let mut next = kept.next.lock().unwrap_or_else(PoisonError::into_inner);
-            next.insert(&branch.index, b, basket, self.file.max_object_bytes());
-        }
+    /// What keeps basket `b` for the next batch, if there is one, and this
+    /// batch ends at entry `end`, inside of it. One in the tree object is
+    /// in memory already.
+    fn keeper(&self, b: &BasketRef, end: u64) -> Option<&Kept> {
+        let more = b.entries.end > end && matches!(b.loc, Loc::Disk { .. });
+        self.kept
+            .as_ref()
+            .filter(|kept| more && kept.next.is_some())
     }
 
     /// The tree's aliases (`TTree::SetAlias`): names, and the formulas they
@@ -1620,8 +1657,8 @@ impl Tree {
 
     /// The byte ranges reading `branch` over `runs` fetches: the baskets
     /// that some run touches, its own and those of the branches its reading
-    /// reads, but those kept from the batch before. With `whole`, it is read as the objects its sub-branches make.
-    /// None, when that is refused.
+    /// reads, but those kept from the batch before. With `whole`, it is read
+    /// as the objects its sub-branches make. None, when that is refused.
     pub(crate) fn plan(
         &self,
         branch: &Branch,
@@ -2130,16 +2167,16 @@ impl Tree {
             while rest.peek().is_some() {
                 let (window, _room) = self.decode_window(&mut rest)?;
                 for (b, decoded) in window {
-                    // The next batch may need the rest of it.
-                    let more = b.entries.end > end && self.kept.is_some();
-                    let basket = self.whole_basket(branch, &interp, b, decoded?, more)?;
+                    let keeper = self.keeper(b, end);
+                    let kept = keeper.is_some();
+                    let basket = self.whole_basket(branch, &interp, b, decoded?, kept)?;
                     let pushed = out.push(&basket, &b.entries, runs);
                     match b.loc {
                         Loc::Disk { seek, .. } => pushed.context(Context::Offset(seek))?,
                         Loc::Embedded(_) => pushed?,
                     }
-                    if more {
-                        self.keep(branch, b, basket);
+                    if let Some(keeper) = keeper {
+                        keeper.keep(&branch.index, b, basket, self.file.max_object_bytes());
                     }
                 }
             }
@@ -2606,14 +2643,8 @@ impl Tree {
             return Ok(());
         };
         let count = counter.unique_name();
-        // Read here over other entries than the batch's, where the next one
-        // does not begin: what it keeps of the counter is not this.
-        let aside = |kept: &Kept| Kept {
-            before: Arc::clone(&kept.before),
-            next: Arc::default(),
-        };
         let aside = Self {
-            kept: self.kept.as_ref().map(aside),
+            kept: self.kept.as_ref().map(Kept::aside),
             ..self.clone()
         };
         let Column::Values(counts) = aside.read_runs(counter, core::slice::from_ref(entries))?
@@ -4241,6 +4272,112 @@ fn nearest<'b>(
 mod tests {
     use super::*;
     use crate::ReadOptions;
+
+    /// A basket of 8 entries from `start`, of `data` bytes and offsets.
+    fn held(start: u64, data: usize) -> (BasketRef, Arc<basket::Basket>) {
+        let basket = basket::Basket {
+            data: vec![0; data].into(),
+            offsets: Some(vec![0; 9]),
+            entries: 8,
+            entry_size: 0,
+            uncompressed: data,
+            key_len: 0,
+            displacements: None,
+            key: None,
+            io_bits: None,
+        };
+        let at = BasketRef {
+            entries: start..start + 8,
+            loc: Loc::Disk {
+                seek: FileOffset::new(start),
+                bytes: 1,
+            },
+        };
+        (at, Arc::new(basket))
+    }
+
+    fn kept(kept: &Kept) -> (Vec<u64>, u64) {
+        let next = kept.next.as_ref().expect("a batch follows");
+        let next = next.lock().expect("lock");
+        let starts = next.baskets.values().map(|k| k.at.entries.start);
+        let mut starts: Vec<u64> = starts.collect();
+        starts.sort_unstable();
+        (starts, next.bytes)
+    }
+
+    /// What is kept is counted, offsets included, with what the batch before
+    /// kept and is still held; one in both, once.
+    #[test]
+    fn baskets_kept_are_counted_with_those_of_the_batch_before() {
+        // With its offsets, 8 bytes each.
+        const ONE: u64 = 100 + 9 * 8;
+        let reader = Kept {
+            before: Arc::default(),
+            next: Some(Arc::default()),
+        };
+        let first = reader.begin(false);
+        let [a, b, c] = [0, 8, 16].map(|start| held(start, 100));
+        let most = 2 * ONE;
+        let keep = |kept: &Kept, branch: usize, (at, basket): &(BasketRef, Arc<_>)| {
+            kept.keep(&[branch], at, Arc::clone(basket), most);
+        };
+        keep(&first, 0, &a);
+        keep(&first, 0, &a);
+        assert_eq!(kept(&first), (vec![0], ONE));
+        keep(&first, 1, &b);
+        // No room for a third.
+        keep(&first, 2, &c);
+        assert_eq!(kept(&first), (vec![0, 8], most));
+
+        // What is read aside is not kept.
+        let aside = first.aside();
+        keep(&aside, 0, &c);
+        assert_eq!(aside.before.len(), 0);
+        assert_eq!(kept(&first), (vec![0, 8], most));
+
+        // The same again, and none beside them while they are held.
+        let second = first.begin(false);
+        assert_eq!(kept(&second), (vec![], most));
+        assert_eq!(second.before.len(), 2);
+        keep(&second, 0, &a);
+        keep(&second, 0, &a);
+        keep(&second, 1, &c);
+        assert_eq!(kept(&second), (vec![0], most));
+
+        // What no batch ends in any more is not held.
+        let third = second.begin(false);
+        assert_eq!(third.before.len(), 1);
+        keep(&third, 1, &c);
+        assert_eq!(kept(&third), (vec![16], most));
+        // Nothing is kept by the last, which has what was.
+        let last = third.begin(true);
+        assert_eq!(last.before.len(), 1);
+        assert!(last.next.is_none());
+        keep(&last, 0, &a);
+        assert_eq!(kept(&third), (vec![], ONE));
+    }
+
+    /// Only a basket on disk that holds more than the batch is kept, and
+    /// only for a batch that follows.
+    #[test]
+    fn a_basket_is_kept_if_the_next_batch_may_need_it() {
+        let data =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+        let file = File::open(data, ReadOptions::new()).expect("open");
+        let tree = file.tree("events").expect("tree");
+        let (at, one) = held(0, 1);
+        let embedded = BasketRef {
+            entries: 0..8,
+            loc: Loc::Embedded(one),
+        };
+        assert!(tree.keeper(&at, 7).is_none());
+        let reader = tree.keeping();
+        let batch = reader.next_batch(false);
+        assert!(batch.keeper(&at, 7).is_some());
+        assert!(batch.keeper(&at, 8).is_none());
+        assert!(batch.keeper(&embedded, 7).is_none());
+        assert!(reader.next_batch(true).keeper(&at, 7).is_none());
+    }
 
     /// A branch of nothing: no leaves, sub-branches, baskets or element.
     pub(crate) fn bare(name: &str, class: &str) -> Branch {

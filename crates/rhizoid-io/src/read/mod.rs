@@ -670,10 +670,10 @@ pub trait SyncReadable: Readable + Sync {
     #[must_use]
     fn keeping(&self) -> Self;
     /// The handle a batch is planned and read with, of one that is
-    /// [`keeping`](Self::keeping).
+    /// [`keeping`](Self::keeping). No batch follows the `last`.
     #[doc(hidden)]
     #[must_use]
-    fn next_batch(&self) -> Self {
+    fn next_batch(&self, _last: bool) -> Self {
         self.clone()
     }
     /// The runs of entries of a column that a selection holds.
@@ -790,8 +790,8 @@ impl SyncReadable for Tree {
     fn keeping(&self) -> Self {
         Tree::keeping(self)
     }
-    fn next_batch(&self) -> Self {
-        Tree::next_batch(self)
+    fn next_batch(&self, last: bool) -> Self {
+        Tree::next_batch(self, last)
     }
     fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         // As `read_column` reads it.
@@ -1142,10 +1142,12 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// one more request for each level of collections or strings.
     ///
     /// The basket (or page) of each column that a batch ends inside of is
-    /// kept, unpacked, for the next batch, until the reader is dropped: at
-    /// most one for each branch or `RNTuple` column read; the baskets, of no
-    /// more than [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes)
-    /// together.
+    /// kept, unpacked, for the next batch: one for each branch or `RNTuple`
+    /// column read. A batch holds those of the one before until it ends,
+    /// beside those it keeps: two for a branch where it goes from one basket
+    /// to the next. All the baskets kept take no more than
+    /// [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes)
+    /// together: past that, one is read again. The last batch keeps none.
     ///
     /// With the `rayon` feature, the columns of a batch are read in parallel
     /// on the current pool, where that is quicker: each thread then holds
@@ -1327,8 +1329,9 @@ fn fetch_batch<H: SyncReadable>(
     handle: &H,
     columns: &[Request],
     runs: Vec<Range<u64>>,
+    last: bool,
 ) -> Result<Batch> {
-    prefetch::at_once(&handle.next_batch(), columns, &runs.clone(), |handle| {
+    prefetch::at_once(&handle.next_batch(last), columns, &runs.clone(), |handle| {
         read_batch(handle, columns, runs)
     })
 }
@@ -1352,7 +1355,7 @@ fn fetch_beside<H: SyncReadable>(
     threads_left: bool,
 ) -> Result<Batch> {
     if threads_left {
-        return fetch_batch(handle, columns, runs);
+        return fetch_batch(handle, columns, runs, true);
     }
     prefetch::at_once(handle, columns, &runs.clone(), |handle| {
         Ok(batch_of(
@@ -1400,7 +1403,8 @@ impl<H: SyncReadable> Iterator for Reader<H> {
 
     fn next(&mut self) -> Option<Result<Batch>> {
         let runs = self.plan.next()?;
-        Some(fetch_batch(&self.handle, &self.columns, runs))
+        let last = self.plan.len() == 0;
+        Some(fetch_batch(&self.handle, &self.columns, runs, last))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

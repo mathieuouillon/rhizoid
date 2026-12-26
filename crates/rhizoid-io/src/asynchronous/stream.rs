@@ -200,9 +200,13 @@ impl<H: AsyncReadable> BatchStream<H> {
                     let Some(runs) = self.plan.next() else {
                         return Poll::Ready(Ok(None));
                     };
+                    let last = self.plan.len() == 0;
                     let len = self.sync.file_().len();
                     let store = Arc::new(Prefetched::new(len));
-                    let handle = self.sync.next_batch().with_source(Arc::clone(&store) as _);
+                    let handle = self
+                        .sync
+                        .next_batch(last)
+                        .with_source(Arc::clone(&store) as _);
                     let plan = self
                         .columns
                         .iter()

@@ -59,7 +59,7 @@ a process of its own.
 | Bytes read again, where objects read past their byte counts and go back to where the counts say they end (ROOT goes back with no bound) | 64 KiB, plus 4 for each byte of the key's, entry's or element's buffer (`LimitExceeded`) | object decoder |
 | Copies of objects referred to, for typed models (`expanded`) | 64 MiB, plus 64 bytes for each byte of the value | `expanded` |
 | Baskets unpacked at once to read a batch | an object's limit together, whatever the threads; and beside each, the one that counts its entries | tree reader |
-| Baskets a reader keeps from one batch to the next | one for each branch, and an object's limit together | tree reader |
+| Baskets a reader keeps from one batch to the next | one for each branch, two while a batch goes from one to the next; an object's limit together | tree reader |
 | What one read decodes to | 8 times the object limit, plus 64 bytes for each byte of the file | objects, branches, fields, split objects |
 | The dictionary of an xz stream | 64 MiB, the largest preset's | `compress` |
 | A compressed block | its declared size, for every codec | `compress` |

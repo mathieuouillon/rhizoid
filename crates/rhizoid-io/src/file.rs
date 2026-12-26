@@ -73,8 +73,9 @@ impl ReadLimits {
     /// One read (of an object, a branch, a field) decodes to at most 8 times
     /// this, plus 64 bytes for each byte of the file. The baskets of a tree
     /// that a batch holds unpacked at once take no more than this together,
-    /// however many threads read it; a batch of an `RNTuple` holds no more
-    /// unpacked than the pages of its columns.
+    /// however many threads read it, and so do those a reader keeps from one
+    /// batch to the next; a batch of an `RNTuple` holds no more unpacked
+    /// than the pages of its columns.
     #[must_use]
     pub const fn max_object_bytes(mut self, bytes: u64) -> Self {
         self.max_object_bytes = bytes;
