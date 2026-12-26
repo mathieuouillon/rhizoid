@@ -59,6 +59,9 @@ a record with none of these bytes is freed.
   tree, no basket and no page is freed. The same when no object was read. A key or a key
   list then is, if the record there is one by its own header, and not a basket's, a page's
   or an `RNTuple`'s.
+- What is kept so, and the first thing that could not be read, are a `Diagnostic` of
+  `finish_reported` (`SpaceKept`). The bytes it gives are the most: what the objects not
+  read use is among them.
 
 Records are read together, 8 MiB at a time (or one, if larger): the directories of a
 level, then their key lists, then the next level; then the objects. A source that fails is
