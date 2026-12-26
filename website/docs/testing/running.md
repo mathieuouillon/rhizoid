@@ -26,7 +26,7 @@ mode, HTTP, XRootD (GSI included) and dcap against servers the tests start.
 | `RHIZOID_ORACLE_MEMORY_MB` | megabytes | the most memory uproot may take for a branch (with `psutil`); past it, the branch is one uproot cannot read |
 | `RHIZOID_CORPUS_ENTRIES` | a number (200) | how many entries of each branch the corpus tests compare |
 | `RHIZOID_COVERAGE_ENTRIES` | a number | the comparison with ROOT (`coverage.rs`) on the first entries of each tree only |
-| `RHIZOID_UI` | `1` | compile-fail tests (stable toolchain) |
+| `RHIZOID_UI` | `1` | compile-fail tests (with the version of Rust `ci.yml` names) |
 | `RHIZOID_XROOTD_NETWORK` | `1` | reading a CMS Open Data file from `eospublic.cern.ch` |
 | `RHIZOID_XROOTD_SERVER` | a URL of a directory with the fixtures | a real XRootD server |
 | `RHIZOID_XROOTD_WRITABLE` | a URL of a directory that can be written | updates in place on a real XRootD server |
