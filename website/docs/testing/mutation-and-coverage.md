@@ -63,3 +63,13 @@ file. There is no third-party service.
 
 ROOT cross-checks run in another job and are not counted, so the figure is lower than it would be with them:
 lines that only ROOT's files reach count as missed.
+
+The run's summary also lists the library lines that a pull request changes (on `main`, the last
+merge) and that no test ran, without those of the test modules. The list fails nothing, since
+some are checks that cannot fail: the reviewer decides which need a test. Lines that only the
+ROOT and corpus jobs run are in it, as neither job is measured. On a checkout of a merge, with
+the reports of `cargo llvm-cov` for it:
+
+```bash
+python tools/coverage.py coverage.json --changed lcov.info
+```

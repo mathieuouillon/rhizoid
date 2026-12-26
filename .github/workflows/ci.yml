@@ -133,6 +133,8 @@ jobs:
       badge: ${{ steps.summary.outputs.badge }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the parent, for the lines changed since
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.101"
@@ -157,10 +159,11 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html --output-dir coverage
           cargo llvm-cov report --json --summary-only --output-path coverage.json
+      # And the changed library lines that no test ran, which fail nothing.
       - name: Summarize it
         id: summary
         run: |
-          python tools/coverage.py coverage.json --badge badge.json >> "$GITHUB_STEP_SUMMARY"
+          python tools/coverage.py coverage.json --badge badge.json --changed lcov.info >> "$GITHUB_STEP_SUMMARY"
           echo "badge=$(cat badge.json)" >> "$GITHUB_OUTPUT"
       - name: Check the floor
         run: cargo llvm-cov report --summary-only --fail-under-lines 88

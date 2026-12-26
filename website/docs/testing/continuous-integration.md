@@ -10,7 +10,7 @@ sidebar_position: 9
 |---|---|
 | `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone, and the documentation examples); then the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
 | `test` (macOS, Windows) | all tests, with uproot and the compile-fail tests, under `cargo nextest`, the longest first (`.config/nextest.toml`), and the documentation examples (on Linux, `coverage` and `check` run them) |
-| `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
+| `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor, and in the run's summary the changed library lines that no test ran |
 | `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`), and the class checksums against those ROOT stored (`checksum`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
 | `root` | ROOT 6.42, both directions, the tests four at a time, the longest first (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |

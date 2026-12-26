@@ -25,7 +25,8 @@ CI also runs, on every pull request:
 - the fuzz findings;
 - a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
-  line);
+  line), and in that summary the changed library lines that no test ran,
+  for the review: they fail nothing;
 - that each exclusion of `.cargo/mutants.toml` still names a mutant (the
   mutants themselves are tested at night).
 
