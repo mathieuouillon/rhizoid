@@ -28,8 +28,9 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  # On Linux the whole suite runs in `coverage`, under llvm-cov, but the
-  # documentation examples: here, those and the builds with fewer features.
+  # Format, clippy and the builds with fewer features. The whole suite runs
+  # in `test` on macOS and Windows, and in `coverage` on Linux, under
+  # llvm-cov, but for the documentation examples, which run here.
   check:
     strategy:
       fail-fast: false
@@ -56,28 +57,9 @@ jobs:
           for f in aws gcp azure http; do
             cargo clippy -p rhizoid-object-store --all-targets --features "$f" -- -D warnings
           done
-      - if: runner.os != 'Linux'
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: cargo-nextest@0.9.152
-      - if: runner.os != 'Linux'
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install the uproot oracle
-        if: runner.os != 'Linux'
-        run: python -m pip install -r tests/cross/requirements.txt
-      - name: Test (with the uproot cross-check)
-        if: runner.os != 'Linux'
-        shell: bash
-        run: |
-          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
-          export RHIZOID_ORACLE_PYTHON
-          # Every test in a process of its own, as many at a time as there
-          # are cores (not the documentation examples: the next step).
-          RHIZOID_UI=1 cargo nextest run --workspace --all-features --no-fail-fast
-      # Neither nextest nor llvm-cov runs them.
+      # llvm-cov does not run them; on the other systems, `test` does.
       - name: The documentation examples
+        if: runner.os == 'Linux'
         run: cargo test --workspace --all-features --doc
       - name: Test with fewer features
         shell: bash
@@ -93,6 +75,45 @@ jobs:
           cargo test -p rhizoid-io --features dcap-gsi --test dcap
           # Object-store URLs without their features: refused, naming them.
           cargo test -p rhizoid-object-store --lib
+
+  # The whole suite on macOS and Windows, beside `check`, not after it: on
+  # Windows its build and its tests take three minutes or more each. One
+  # machine for each: the longest test alone takes three minutes on Windows,
+  # so parts of the suite on two would build twice and end no sooner. The
+  # long tests start first (.config/nextest.toml).
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install the uproot oracle
+        run: python -m pip install -r tests/cross/requirements.txt
+      - name: Test (with the uproot cross-check)
+        shell: bash
+        run: |
+          RHIZOID_ORACLE_PYTHON=$(python -c 'import sys; print(sys.executable)')
+          export RHIZOID_ORACLE_PYTHON
+          # Every test in a process of its own, as many at a time as there
+          # are cores (not the documentation examples: the next step).
+          RHIZOID_UI=1 cargo nextest run --workspace --all-features --no-fail-fast
+      - name: The documentation examples
+        run: cargo test --workspace --all-features --doc
 
   # Line coverage of the whole suite (with the uproot oracle and the
   # compile-fail tests; the ROOT cross-checks run in their own job): the
@@ -251,10 +272,10 @@ jobs:
   # Against ROOT: ROOT reads what we write, we read what ROOT writes, and
   # ROOT's objects survive a rewrite; then ROOT opens every fixture. The
   # tests run under nextest, every test in a process of its own and four at
-  # a time: about 7 minutes of tests either way, debug or release (measured:
-  # release took 4 to 7, and 2 to 3 minutes more to build). The floor is
-  # tests/compact.rs's files_of_other_writers_compact, minutes of ROOT's own
-  # work, which runs alongside the others.
+  # a time, the longest first (.config/nextest.toml): a debug build, as a
+  # release one takes 2 to 3 minutes more to build. Almost all the time is
+  # ROOT's own: a test that starts it for many files is split in parts that
+  # run side by side (files_of_other_writers_compact in tests/compact.rs).
   root:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

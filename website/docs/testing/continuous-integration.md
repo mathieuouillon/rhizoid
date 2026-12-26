@@ -8,11 +8,12 @@ sidebar_position: 9
 
 | Job | What |
 |---|---|
-| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone); all tests with uproot and the compile-fail tests on macOS and Windows, under `cargo nextest`, and the documentation examples on all three (the other tests on Linux, `coverage` runs); then on all three the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
+| `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone, and the documentation examples); then the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
+| `test` (macOS, Windows) | all tests, with uproot and the compile-fail tests, under `cargo nextest`, the longest first (`.config/nextest.toml`), and the documentation examples (on Linux, `coverage` and `check` run them) |
 | `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
 | `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`), and the class checksums against those ROOT stored (`checksum`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
-| `root` | ROOT 6.42, both directions, the tests four at a time (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
+| `root` | ROOT 6.42, both directions, the tests four at a time, the longest first (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
 | `msrv` | Rust 1.92 compiles it, and the unit tests pass |
 | `wasm` | clippy, build and tests under Node, with and without features, a fixture read over HTTP through `fetch` included (`tools/range-server.mjs`) |
 | `other-architectures` | clippy of every remote feature on riscv64, armv7 and i686, where graviola is not built: TLS is refused there, and `http://` is read by a client without TLS |
@@ -20,7 +21,7 @@ sidebar_position: 9
 | `semver` | what breaks in the API since the last tag, listed without failing until the crates are published (`cargo-semver-checks`) |
 | `package` | every crate packages, and builds as it would be published |
 | `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, the example programs run, and the site is published from `main` |
-| `mutants` (workflow `mutants.yml`) | on pull requests that change library code: the lines they change, mutated |
+| `mutants` (workflow `mutants.yml`) | on pull requests that change library code: every exclusion of `.cargo/mutants.toml` names a mutant, and the number of mutants of the lines they change, which are tested the night after the merge |
 
 ## Every night
 
@@ -44,7 +45,7 @@ sidebar_position: 9
 
 | Job | What |
 |---|---|
-| `mutants` (workflow `mutants.yml`) | on Saturdays, the lines changed since the last release, mutated, in parts sized as at night; also by hand, since a commit or tag given |
+| `mutants` (workflow `mutants.yml`) | on Saturdays, the lines changed since the last release, mutated, in parts sized as at night; also by hand, on a branch before its merge too, since a commit or tag given (`origin/main`) |
 | `dcap` (workflow `dcache.yml`) | dCache 12.1.1 in its official image, with PostgreSQL and a test PKI made in the job: the test files put in through WebDAV and read back over `dcap://`, `gsidcap://` and `root://` logging in by GSI over TLS, refused logins (an untrusted authority, an unmapped user) checked (`tests/dcache/`). Also by hand, and on pull requests that change the dcap or XRootD clients or this setup |
 | `gsi` (workflow `xrootd-gsi.yml`) | Homebrew's newest XRootD on macOS, taking only GSI: `tests/data/gsi/xrootd-6.2.1/signed.sh` logs in at each `sec.level` with a delegated proxy, then with a certificate and key, reads every fixture and writes a file; fails if the test did not run, or a server did not require its signing level, refused a signature or holds no delegated proxy, and prints the servers' logs. Also by hand, and on pull requests that change the XRootD, GSI or TLS client or this setup |
 

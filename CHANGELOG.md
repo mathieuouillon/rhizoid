@@ -37,6 +37,12 @@ All notable changes, per release.
   excluded in `.cargo/mutants.toml` with its reason; the item leaves the
   roadmap. The tests need one more ROOT fixture, arrays counted by 64-bit
   leaves (`root_counter_64.root`).
+- **Project:** a pull request no longer waits for its mutants, which took
+  half an hour and up to 75 minutes: they are tested the night after the
+  merge, or by hand on the branch. The suite on macOS and Windows runs in
+  a job of its own (`test`), beside clippy and the builds with fewer
+  features, the longest tests first, and the longest test with ROOT is four
+  that run side by side.
 
 ### Fixed
 
