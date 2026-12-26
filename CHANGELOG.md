@@ -106,6 +106,15 @@ All notable changes, per release.
 
 ### Fixed
 
+- **`compact`, `copy_from` and `merge` copy the baskets of a tree in a list**,
+  or in another object, and `compact` and `copy_from` those of a tree in
+  another tree's user info. The copy named the places the baskets had in the
+  old file, where the new one has something else, and nothing said so.
+  Refused (`Unsupported`): merging a tree with another in its user info, a
+  tree in a list with baskets in another file, and an object not all decoded
+  that may hold a tree. Objects are now unpacked to be looked into; baskets
+  and pages are still not. A list copied within the file it is in no longer
+  shares its tree's baskets with it.
 - `merge` refuses a branch that is signed in one file and unsigned in
   another (`x/I` and `x/i`), as it does other branches that differ: it
   joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still

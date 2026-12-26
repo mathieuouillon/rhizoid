@@ -403,10 +403,11 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
 
 - The old file is only read. The new one is whole when `compact` returns; rename
   it over the old one to replace it.
-- Nothing is decompressed: records are copied as they are stored, so it takes
-  the time of a copy, and every object, basket and page keeps its bytes. Only what names a place in
-  the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor, footer
-  and page lists.
+- Baskets and pages are not decompressed: records are copied as they are stored, so it
+  takes the time of a copy, and every object, basket and page keeps its bytes. Only what
+  names a place in the file is rewritten: a tree's list of baskets, an `RNTuple`'s anchor,
+  footer and page lists. An object is unpacked to see whether it holds a tree, as a list
+  may, whose baskets are copied too.
 - Objects keep their names, cycles, titles and times, and the file its class
   descriptions. Records that no key refers to any more are left behind, with the
   free space.
@@ -416,9 +417,10 @@ std::fs::rename("run.compact.root", "run.root")?;     // replace the old file
   the other file is read as `CompactOptions::read` allows
   ([files a tree names](untrusted-files.md#files-a-tree-names)). An `RNTuple`
   blob in several keys is written again in as many. Refused (`Unsupported`): a
-  branch with more entries than its tree, and a tree with a table of references
+  branch with more entries than its tree; a tree with a table of references
   (`TBranchRef`) whose baskets are in another file that has processes
-  (`TProcessID`s). From a shell, `--other-files DIR_OR_URL` allows other places.
+  (`TProcessID`s); a tree in a list, or in another tree, whose baskets are in another
+  file; and an object not all decoded that may hold a tree. From a shell, `--other-files DIR_OR_URL` allows other places.
 
 From a shell: `rhizoid compact run.root run.compact.root`.
 

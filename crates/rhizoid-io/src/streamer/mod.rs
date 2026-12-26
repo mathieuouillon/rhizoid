@@ -24,8 +24,8 @@ pub use custom::{Decoders, ObjectHeader, ObjectReader};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
-    CppType, Decoder, MAX_DIAGNOSTICS, names_collection, pair_value, read_array, read_array_into,
-    sequence_of, split_template, weight,
+    CppType, Decoder, MAX_DIAGNOSTICS, Watched, names_collection, pair_value, read_array,
+    read_array_into, sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE, Used};
 pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};

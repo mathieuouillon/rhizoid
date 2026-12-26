@@ -58,6 +58,17 @@ fn field_paths(field: &rhizoid_io::ntuple::Field<'_>, prefix: &str, out: &mut Ve
     out.push(path);
 }
 
+/// The text of an object without where the baskets are of a tree in it,
+/// which a copy has elsewhere.
+fn without_places(object: &str) -> String {
+    let mut parts = object.split("\"fBasketSeek\", Array(");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out += part.split_once(']').expect("the end of the places").1;
+    }
+    out
+}
+
 /// Everything a file holds, as text: its directories, its keys with their
 /// cycles, classes and titles, every object decoded, every branch of every
 /// tree and every field of every `RNTuple` read whole. What cannot be read
@@ -91,7 +102,7 @@ fn contents(file: &File) -> String {
                 }
             } else {
                 let object = dir.get_dyn(&path).map_err(|e| e.kind());
-                let _ = writeln!(out, "  {object:?}");
+                let _ = writeln!(out, "  {}", without_places(&format!("{object:?}")));
             }
         }
     }

@@ -58,7 +58,9 @@ From a shell: `rhizoid merge all.root job*.root`.
   (`Unsupported`): [one layout a version](../guides/user-classes.md#one-layout-a-version).
 - A file that is damaged, truncated or not closed is refused, and named; nothing is
   written then.
-- A tree's index is left out, as it is of the entries of one file.
+- A tree's index is left out, as it is of the entries of one file. A tree that holds
+  another, in its user info, is refused (`Unsupported`); a tree in a list is copied, with
+  its baskets.
 - The merged file holds all its data, as ROOT's `hadd` writes it: baskets that a
   branch keeps in another file (`TBranch::SetFile`) are copied into it, the other file
   read as `MergeOptions::read` allows

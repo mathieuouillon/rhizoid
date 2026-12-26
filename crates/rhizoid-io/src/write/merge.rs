@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::compact::{Mover, like, rewrite_anchor, tree_entries};
+use super::used::names_a_branch;
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
 use crate::columnar::{Column, FieldType};
@@ -167,7 +168,8 @@ impl MergeOptions {
 /// field of one name and two types;
 /// `AlreadyExists` for an object that several files have; `ClassMismatch`
 /// for a name that stands for different things; `Unsupported` for what
-/// [`compact`](super::compact) refuses, a branch with fewer entries than
+/// [`compact`](super::compact) refuses, a tree that holds another tree (in
+/// its `fUserInfo`), a branch with fewer entries than
 /// its tree in a file other than the last that adds entries to it (`hadd`
 /// writes it so that ROOT reads values past its last basket), a tree with
 /// a table of references after one without (`hadd` writes a table ROOT
@@ -230,8 +232,9 @@ pub fn merge<P: AsRef<Path>>(
 
 /// An object, an `RNTuple` or a tree being merged.
 enum Item {
-    /// Its object's bytes, hashed.
-    Object(u128),
+    /// Its object's bytes, hashed: of one that holds a tree, `None`, as those
+    /// say where its data is, not what it is.
+    Object(Option<u128>),
     Tree(Box<DynObject>),
     RNTuple(Box<Ntuple>),
     Directory(usize),
@@ -663,10 +666,10 @@ impl Merge {
         found: Option<&Item>,
     ) -> Result<Item> {
         let bytes = mover.file.read_object(key, &key.name)?;
-        let hash = xxhash_rust::xxh3::xxh3_128(&bytes);
+        let hash = (!names_a_branch(&bytes)).then(|| xxhash_rust::xxh3::xxh3_128(&bytes));
         if let Some(&Item::Object(first)) = found {
             match self.options.repeated {
-                _ if first == hash => return Ok(Item::Object(first)),
+                _ if first.is_some() && first == hash => return Ok(Item::Object(first)),
                 Repeated::First => return Ok(Item::Object(first)),
                 Repeated::Cycles => {}
                 Repeated::Refuse => {
@@ -696,7 +699,7 @@ impl Merge {
         key: &KeyHeader,
         at: usize,
     ) -> Result<DynObject> {
-        let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
+        let mut tree = mover.tree_alone(dir, key)?;
         let entries = tree_entries(&tree)?;
         mover.pid_offset = self.processes(mover)?;
         let copied = mover.tree_baskets(&mut self.out, at, &mut tree, entries);

@@ -12,11 +12,11 @@ use std::path::Path;
 
 use crate::compress::{self, Compression};
 use crate::core::buffer::RBuffer;
-use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result};
+use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, Result};
 use crate::core::key::KeyHeader;
 use crate::file::{Directory, File, ReadOptions};
 use crate::ntuple::format;
-use crate::streamer::{self, Decoder, Deep, DynObject, Scalar, Scalars, Value};
+use crate::streamer::{self, Decoder, Deep, DynObject, Scalar, Scalars, Value, Watched};
 use crate::tree::basket::Basket;
 use crate::tree::stored::{
     StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
@@ -26,6 +26,7 @@ use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{each_branch, has};
+use super::used::{baskets_in, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
 /// The member of a branch that names its baskets.
@@ -66,8 +67,10 @@ impl CompactOptions {
 /// any more. Returns the length of the new file.
 ///
 /// Objects, trees and `RNTuple`s (with their attribute sets) keep their
-/// names, cycles, titles, times and bytes: data is not decompressed, so
-/// this is fast, and the new file holds what the old one did. Two things
+/// names, cycles, titles, times and bytes: the baskets and pages are not
+/// decompressed, so this is fast, and the new file holds what the old one
+/// did. An object is, to see whether it holds a tree, as a list may: that
+/// tree's baskets are copied too. Two things
 /// are written again, as ROOT's `hadd` writes them: a tree whose branches
 /// keep baskets in another file (`TBranch::SetFile`) has them in the new
 /// file, copied as they are stored ([`CompactOptions::read`] says where
@@ -106,7 +109,9 @@ impl CompactOptions {
 /// `InvalidInput` if `to` is `from`; those of [`File::open`], of
 /// [`FileWriter::create`](crate::FileWriter::create), and of opening a file that a branch keeps
 /// its baskets in ([`OtherFiles`](crate::OtherFiles)); `Unsupported`
-/// for an `RNTuple` whose attribute sets cannot be read, for a file that
+/// for an `RNTuple` whose attribute sets cannot be read, for an object that
+/// holds a tree, but is not all decoded or whose tree keeps baskets in
+/// another file, for a tree that does and holds another tree, for a file that
 /// was not closed, for a branch with more entries than its tree or with
 /// entries in no basket, and for a tree with a table of references
 /// (`TBranchRef`) that keeps baskets in another file with processes
@@ -265,18 +270,56 @@ impl Mover {
         match key.class_name.as_str() {
             "ROOT::RNTuple" | "ROOT::Experimental::RNTuple" => self.rntuple(out, &moved, at),
             class if self.is_tree(class) => self.tree(out, dir, key, at, cycle),
-            _ => {
-                let key = moved;
-                let (_, moved) = self.record(out, at, key.seek_key.get(), Some(cycle))?;
-                let moved = moved.ok_or_else(|| {
-                    Error::malformed("two keys of a directory name the same record")
-                })?;
-                if let Some(u) = out.update.as_mut() {
-                    u.copied.push((moved.seek_key, self.file.clone(), key));
-                }
-                Ok(moved)
-            }
+            _ => self.object(out, &moved, at),
         }
+    }
+
+    /// Copies an object that is no tree, under `key`, into directory `at`:
+    /// as it is stored, but for one that holds a tree (a list may), whose
+    /// baskets are copied before it, and their places rewritten in it.
+    fn object(&mut self, out: &mut WritableFile, key: &KeyHeader, at: usize) -> Result<KeyHeader> {
+        match self.file.read_object(key, &key.name) {
+            Ok(mut object) if names_a_branch(&object) => {
+                let (read, watched) = self.decode(key, &object)?;
+                let Value::Object(read) = read else {
+                    return Err(hidden(&key.class_name));
+                };
+                in_this_file(&read)?;
+                let compression = self.compression_of(key, out)?;
+                self.move_baskets(out, at, (&key.name, &mut object), watched)?;
+                return out.copy_object(at, key, &object, compression);
+            }
+            Ok(_) => {}
+            // Damaged: it cannot be read in the copy either, whatever it held.
+            Err(e)
+                if !e.source_failed()
+                    && matches!(
+                        e.kind(),
+                        ErrorKind::Malformed | ErrorKind::UnexpectedEof | ErrorKind::Decompress
+                    ) => {}
+            Err(e) => return Err(e),
+        }
+        let (_, moved) = self.record(out, at, key.seek_key.get(), Some(key.cycle))?;
+        let moved = moved
+            .ok_or_else(|| Error::malformed("two keys of a directory name the same record"))?;
+        if let Some(u) = out.update.as_mut() {
+            u.copied
+                .push((moved.seek_key, self.file.clone(), key.clone()));
+        }
+        Ok(moved)
+    }
+
+    /// Reads `object`, that of `key`, and where the places of baskets are in
+    /// it, of every tree it is or holds.
+    fn decode(&self, key: &KeyHeader, object: &[u8]) -> Result<(Value, Vec<Watched>)> {
+        let (set, registered) = (self.file.streamer_set()?, self.file.decoders());
+        let mut decoder = Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
+            .deep(self.file.deep())
+            .decoders(&registered)
+            .watching(BASKET_SEEKS);
+        let mut r = RBuffer::new(object, u32::from(key.key_len));
+        let read = decoder.key(&mut r, &key.class_name)?;
+        Ok((read, decoder.into_watched()))
     }
 
     /// Whether `class` is `TTree` or derives from it, through any number of
@@ -376,28 +419,74 @@ impl Mover {
             ..key.clone()
         };
         let mut object = self.file.read_object(key, &key.name)?;
-        let set = self.file.streamer_set()?;
-        let mut decoder = Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
-            .deep(self.file.deep())
-            .watching(BASKET_SEEKS);
-        let mut read = decoder.object(
-            &mut RBuffer::new(&object, u32::from(key.key_len)),
-            &key.class_name,
-        )?;
+        let (read, watched) = self.decode(key, &object)?;
+        let Value::Object(mut read) = read else {
+            return Err(hidden(&key.class_name));
+        };
         let compression = self.compression_of(key, out)?;
         // A walk of what was read: no limit on threads, as for writes.
         if names_another_file(&mut read, self.file.deep().unlimited())? {
-            let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
+            let mut tree = self.tree_alone(dir, key)?;
             let entries = tree_entries(&tree)?;
             self.tree_baskets(out, at, &mut tree, entries)?;
             let encoded = out.encode_dyn(at, &key.name, &tree, u32::from(key.key_len))?;
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
+        in_this_file(&read)?;
+        self.move_baskets(out, at, (&key.name, &mut object), watched)?;
+        out.copy_object(at, &moved_key, &object, compression)
+    }
+
+    /// The tree under `key` of `dir`, read to be written again with its
+    /// baskets elsewhere (see [`tree_baskets`](Self::tree_baskets)).
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` for a tree that holds another, in its user info: it
+    /// would be written again as it is read, its baskets left behind.
+    pub(super) fn tree_alone(&self, dir: &Directory, key: &KeyHeader) -> Result<DynObject> {
+        let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
+        let mut own = 0;
+        each_branch(&mut tree, self.file.deep().unlimited(), &mut |branch| {
+            let seeks = ints(branch, BASKET_SEEKS).into_iter();
+            own += seeks.filter(|&seek| seek > 0).count();
+            Ok(())
+        })?;
+        let all = match baskets_in(&tree) {
+            // What a decoder reads may be in what is kept as it is stored.
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                match self.file.object_at(key, key.name.clone(), true)? {
+                    (Value::Object(read), _) => baskets_in(&read)?,
+                    _ => return Err(e),
+                }
+            }
+            all => all?,
+        };
+        if all.len() > own {
+            return Err(Error::unsupported(
+                "a tree that holds another tree (in its `fUserInfo`), whose baskets are not \
+                 copied when the tree that holds it is written again, to be merged or to have \
+                 baskets it keeps in several files in one. Take the other tree out of it with \
+                 ROOT",
+            ));
+        }
+        Ok(tree)
+    }
+
+    /// Copies the baskets that `object`, named `name`, lists at `watched`
+    /// into directory `at`, and rewrites their places in it.
+    fn move_baskets(
+        &mut self,
+        out: &mut WritableFile,
+        at: usize,
+        (name, object): (&str, &mut [u8]),
+        watched: Vec<Watched>,
+    ) -> Result<()> {
         // Every branch's array of basket places, big-endian: 64-bit, or
         // 32-bit in a tree of ROOT 3's layout (Geant4's g4tools writes
         // them).
         let mut places = Vec::new();
-        for array in decoder.into_watched() {
+        for array in watched {
             let width = match array.scalar {
                 Scalar::I64 => 8,
                 Scalar::I32 => 4,
@@ -420,7 +509,7 @@ impl Mover {
         };
         let mut seeks = Vec::with_capacity(places.len());
         for &place in &places {
-            seeks.push(seek_at(&object, place)?);
+            seeks.push(seek_at(object, place)?);
         }
         // Zero is no basket: one still in memory, or not written yet.
         let wanted: Vec<u64> = seeks.iter().copied().filter(|&seek| seek != 0).collect();
@@ -435,13 +524,13 @@ impl Mover {
         for (&(place, width), seek) in places.iter().zip(&seeks) {
             let Some(&to) = moved.get(seek) else { continue };
             if width == 4 {
-                let to = i32::try_from(to).map_err(|_| past_32_bits(&key.name))?;
-                put(&mut object, place, &to.to_be_bytes())?;
+                let to = i32::try_from(to).map_err(|_| past_32_bits(name))?;
+                put(object, place, &to.to_be_bytes())?;
             } else {
-                put(&mut object, place, &to.to_be_bytes())?;
+                put(object, place, &to.to_be_bytes())?;
             }
         }
-        out.copy_object(at, &moved_key, &object, compression)
+        Ok(())
     }
 
     /// How the object of `key` is compressed, to write it again so,
@@ -1138,6 +1227,24 @@ fn write_kept(
     Ok((record, unpacked))
 }
 
+/// Checks that no branch in `object`, at any depth, keeps its baskets in
+/// another file: those of a tree in a list, or in another tree, are not
+/// brought into one.
+fn in_this_file(object: &DynObject) -> Result<()> {
+    for branch in branches_in(object)? {
+        let file = text(branch, "fFileName");
+        if !file.is_empty() {
+            return Err(Error::unsupported(format!(
+                "a {} that holds a tree whose branch `{}` keeps its baskets in `{file}`: only a \
+                 tree under a key of its own is copied with baskets of another file",
+                object.class(),
+                text(branch, "fName")
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Whether a branch of a tree, read whole, keeps its baskets in another
 /// file.
 fn names_another_file(tree: &mut DynObject, deep: Deep) -> Result<bool> {
@@ -1254,6 +1361,28 @@ mod tests {
             }
         }
         None
+    }
+
+    /// A tree in a list that keeps baskets in another file is refused: only
+    /// a tree under a key of its own has them brought into its file.
+    #[test]
+    fn trees_in_a_list_with_baskets_elsewhere_are_refused() {
+        let list = |file: &str| {
+            let branch = DynObject::new("TBranch")
+                .with("fName", "x")
+                .with("fFileName", file);
+            let object = |o: DynObject| Value::Object(Box::new(o));
+            let tree = DynObject::new("TTree").with("fBranches", Value::List(vec![object(branch)]));
+            DynObject::new("TList").with("fObjects", Value::List(vec![object(tree)]))
+        };
+        in_this_file(&list("")).expect("in this file");
+        let e = in_this_file(&list("other.root")).expect_err("elsewhere");
+        assert_eq!(e.kind(), ErrorKind::Unsupported);
+        assert_eq!(
+            e.to_string(),
+            "a TList that holds a tree whose branch `x` keeps its baskets in `other.root`: only \
+             a tree under a key of its own is copied with baskets of another file"
+        );
     }
 
     /// What a basket kept in a tree's object cannot be written as is

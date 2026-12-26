@@ -504,12 +504,12 @@ pub(super) fn uses(
 /// in them. Each tree with baskets has: ROOT writes an object that a pointer
 /// or a list holds after its class, and the first of a class after a tag
 /// and the class's name.
-fn names_a_branch(bytes: &[u8]) -> bool {
+pub(super) fn names_a_branch(bytes: &[u8]) -> bool {
     let tags = [b"\xff\xff\xff\xffTBran", b"\xff\xff\xff\xffTLeaf"];
     bytes.windows(9).any(|w| tags.iter().any(|tag| w == *tag))
 }
 
-fn hidden(class: &str) -> Error {
+pub(super) fn hidden(class: &str) -> Error {
     Error::unsupported(format!(
         "an object of class {class} that is not decoded may hold a tree"
     ))
@@ -526,22 +526,34 @@ fn hidden(class: &str) -> Error {
 /// branch.
 pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
     let mut out = Vec::new();
+    for branch in branches_in(object)? {
+        let bytes = i64_array(branch, "fBasketBytes")?;
+        branch.member("fBasketSeek")?;
+        for (i, seek) in i64_array(branch, "fBasketSeek")?.into_iter().enumerate() {
+            let nbytes = bytes.get(i).and_then(|&n| u32::try_from(n).ok());
+            if let Ok(at @ 1..) = u64::try_from(seek) {
+                out.push((FileOffset::new(at), nbytes.unwrap_or(0)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every branch in `object` (the part of it that has baskets), at any depth.
+///
+/// # Errors
+///
+/// `Unsupported` if a part of the object that is not decoded may hold a
+/// branch.
+pub(super) fn branches_in(object: &DynObject) -> Result<Vec<&DynObject>> {
+    let mut out = Vec::new();
     let mut objects = vec![object];
     let mut values: Vec<&Value> = Vec::new();
-    let mut branches = false;
     let mut undecoded: Option<&str> = None;
     while let Some(o) = objects.pop() {
         objects.extend(o.bases());
         if o.class() == "TBranch" {
-            branches = true;
-            let bytes = i64_array(o, "fBasketBytes")?;
-            o.member("fBasketSeek")?;
-            for (i, seek) in i64_array(o, "fBasketSeek")?.into_iter().enumerate() {
-                let nbytes = bytes.get(i).and_then(|&n| u32::try_from(n).ok());
-                if let Ok(at @ 1..) = u64::try_from(seek) {
-                    out.push((FileOffset::new(at), nbytes.unwrap_or(0)));
-                }
-            }
+            out.push(o);
         }
         values.extend(o.members().map(|(_, value)| value));
         while let Some(value) = values.pop() {
@@ -562,7 +574,7 @@ pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
     }
     match undecoded {
         // A class named before is not named again, but referred to.
-        Some(class) if branches => Err(hidden(class)),
+        Some(class) if !out.is_empty() => Err(hidden(class)),
         _ => Ok(out),
     }
 }
