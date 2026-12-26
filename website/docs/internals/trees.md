@@ -155,8 +155,9 @@ again, and they become baskets of their own. A branch with fewer entries than it
 stays the tree's first; merged before a file that adds entries, it is refused, as is a
 tree with a table of references after one without. Trees of Geant4's g4tools (ROOT 3's layout: counts as doubles,
 basket places in 32 bits) keep their layout. A tree with a table of references
-(`TBranchRef`) brings its file's process IDs, written again after those of the files
-before, and each basket's long key says how many came before (its pid offset).
+(`TBranchRef`) brings its file's process IDs, written after those of the files before
+unless they are there, and each basket's long key says what is added to their numbers
+(its pid offset).
 
 ## References
 

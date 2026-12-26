@@ -129,7 +129,10 @@ All notable changes, per release.
   a reference each, both references gave one object. The number is now
   rewritten, and the process brought, once, if the file has it not, as
   `hadd` does. An object not all decoded is refused (`Unsupported`) if its
-  file's processes have other numbers there. A tree with
+  file's processes have other numbers there. A reference to an object of a
+  process that its file has not still names nothing. A reference to
+  a merged tree, or to what its user info holds, still names it if it is of the
+  first file, whose tree is the one kept. A tree with
   references is copied by `copy_from` with its processes, or refused where
   they have other numbers, as ROOT takes those in a basket as they are; and
   `merge` gives the processes of the first tree the first numbers, whatever

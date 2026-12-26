@@ -274,12 +274,19 @@ pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<Plac
     Ok((unique_id, bits, pid))
 }
 
-/// Writes a `TObject` (version 1). The referenced bit is cleared, as no
-/// process-ID table is written.
-pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32) {
+/// Writes a `TObject` (version 1): one that references name with the number
+/// of its process, `process`, if the file has that. Else the referenced bit
+/// is cleared.
+pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32, process: Option<u16>) {
     w.write_i16(1);
     w.write_u32(unique_id);
-    w.write_u32(bits & !IS_REFERENCED);
+    match process.filter(|_| bits & IS_REFERENCED != 0) {
+        Some(process) => {
+            w.write_u32(bits);
+            w.write_u16(process);
+        }
+        None => w.write_u32(bits & !IS_REFERENCED),
+    }
 }
 
 #[cfg(test)]

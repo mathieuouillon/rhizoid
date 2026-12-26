@@ -224,9 +224,12 @@ pub(crate) struct Decoder<'s> {
     /// With `watch`, where the indices of process IDs are in the buffer,
     /// and what each is there.
     processes: Vec<(usize, u16)>,
-    /// Whether a registered decoder asked for `pid_offset`: it read an index
-    /// that is not among `processes`.
-    asked_offset: core::cell::Cell<bool>,
+    /// Whether an index may have been read that is not among `processes`: a
+    /// registered decoder asked for `pid_offset`.
+    unplaced: core::cell::Cell<bool>,
+    /// Whether the items of collections are left out of what is read, once
+    /// read: `watch` alone is of use.
+    only_places: bool,
     /// Whether decoders of hand-written streamers are asked: not when an
     /// object is read to be written back.
     use_decoders: bool,
@@ -394,7 +397,8 @@ impl<'s> Decoder<'s> {
             watch: None,
             watched: Vec::new(),
             processes: Vec::new(),
-            asked_offset: core::cell::Cell::new(false),
+            unplaced: core::cell::Cell::new(false),
+            only_places: false,
             pid_offset: 0,
             own: Own::None,
             names: Names::Own(HashSet::new()),
@@ -521,11 +525,19 @@ impl<'s> Decoder<'s> {
         self
     }
 
+    /// The same decoder; if `only`, for [`into_watched`](Self::into_watched)
+    /// alone: a collection is read without its items, so that one of millions
+    /// does not take their room.
+    pub(crate) fn only_places(mut self, only: bool) -> Self {
+        self.only_places = only;
+        self
+    }
+
     /// Where the watched arrays were, and the indices of process IDs, with
     /// what each is: `None` if there may be others, or those may be
     /// something else, as something was read otherwise than it says.
     pub(crate) fn into_watched(self) -> (Vec<Watched>, Option<Vec<(usize, u16)>>) {
-        let known = self.diagnostics.is_empty() && !self.asked_offset.get();
+        let known = self.diagnostics.is_empty() && !self.unplaced.get();
         (self.watched, known.then_some(self.processes))
     }
 
@@ -1317,6 +1329,9 @@ impl<'s> Decoder<'s> {
                         r.seek(end)?;
                         self.forget_since(r, start)?;
                         // A tree decodes its baskets and its index itself.
+                        if self.only_places && class == "TBasket" {
+                            self.unplaced.set(true);
+                        }
                         if !matches!(class.as_str(), "TBasket" | "TTreeIndex") {
                             let kept = format!("kept an object of class {class} undecoded: {e}");
                             self.note(r, kept);
@@ -2524,7 +2539,10 @@ impl<'s> Decoder<'s> {
         let mut options = Vec::new();
         for _ in 0..n {
             self.spend(r, 2 * size_of::<Value>())?;
-            items.push(self.object_any(r)?);
+            let item = self.object_any(r)?;
+            if !self.only_places {
+                items.push(item);
+            }
             if !is_array && let Some(option) = read_link_option(r, h.version)? {
                 options.push(Value::String(option));
             }
@@ -2583,7 +2601,7 @@ impl Nested for Decoder<'_> {
         Decoder::note(self, r, message);
     }
     fn pid_offset(&self) -> u16 {
-        self.asked_offset.set(true);
+        self.unplaced.set(true);
         self.pid_offset
     }
     fn process(&mut self, r: &mut RBuffer<'_>) -> Result<u16> {
@@ -4888,6 +4906,26 @@ mod tests {
         smart.extend_from_slice(&[0; 8]);
         assert_eq!(read(&smart, "JM::SmartRef"), Some(vec![(10, 3)]));
         assert_eq!(read(&[0, 1], "Mine"), None);
+        // Of a list read without its items, those in them are; not those of
+        // a basket, which is not decoded.
+        let list = |class: &[u8], item: &[u8]| {
+            let mut bytes = vec![0, 5, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+            let len = u8::try_from(4 + class.len() + 1 + item.len()).expect("short");
+            bytes.extend_from_slice(&[0x40, 0, 0, len, 0xff, 0xff, 0xff, 0xff]);
+            bytes.extend_from_slice(class);
+            bytes.push(0);
+            bytes.extend_from_slice(item);
+            bytes.push(0);
+            let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Reposition)
+                .watching("fBasketSeek")
+                .only_places(true);
+            let read = d.key(&mut RBuffer::new(&bytes, 0), "TList").expect("list");
+            let items = read.as_object().and_then(|o| o.get("fObjects").cloned());
+            assert_eq!(items, Some(Value::List(Vec::new())));
+            d.into_watched().1
+        };
+        assert_eq!(list(b"TRef", &referenced), Some(vec![(40, 2), (42, 7)]));
+        assert_eq!(list(b"TBasket", &referenced), None);
         assert_eq!(
             read(&[0, 1, 0, 0, 0, 5, 0, 0, 0, 0], "TObject"),
             Some(Vec::new())

@@ -1707,6 +1707,18 @@ impl WritableFile {
     }
 
     pub(crate) fn put_dyn(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.put_encoded(dir, name, object, false)
+    }
+
+    /// [`put_dyn`](Self::put_dyn); with `references`, of an object that has
+    /// the numbers the processes of its references have in this file.
+    pub(super) fn put_encoded(
+        &mut self,
+        dir: usize,
+        name: &str,
+        object: &DynObject,
+        references: bool,
+    ) -> Result<()> {
         check_name(name)?;
         self.check_dir(dir)?;
         self.check_open(dir, name)?;
@@ -1727,7 +1739,7 @@ impl WritableFile {
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
         let key_len = u32::try_from(key_len)
             .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
-        let encoded = self.encode_dyn(dir, name, object, key_len)?;
+        let encoded = self.encode_dyn(dir, name, object, (key_len, references))?;
         let compression = self.options.compression;
         let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
         self.dirs[dir].list(key);
@@ -1755,16 +1767,18 @@ impl WritableFile {
 
     /// Encodes `object`, the object of a key `key_len` bytes long to be
     /// named `name` in directory `dir`, and takes the class descriptions
-    /// it uses.
+    /// it uses; `references` as in [`put_encoded`](Self::put_encoded).
     pub(crate) fn encode_dyn(
         &mut self,
         dir: usize,
         name: &str,
         object: &DynObject,
-        key_len: u32,
+        (key_len, references): (u32, bool),
     ) -> Result<Vec<u8>> {
         let mut w = WBuffer::with_origin(key_len);
-        let mut encoder = Encoder::new(streamer::builtin()).deep(self.options.deep);
+        let mut encoder = Encoder::new(streamer::builtin())
+            .deep(self.options.deep)
+            .keeping_references(references);
         encoder
             .top(&mut w, object)
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;

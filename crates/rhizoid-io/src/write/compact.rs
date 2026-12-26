@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::compress::{self, Compression};
 use crate::core::buffer::RBuffer;
@@ -16,16 +17,18 @@ use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, ErrorKind, 
 use crate::core::key::KeyHeader;
 use crate::file::{Directory, File, ReadOptions};
 use crate::ntuple::format;
-use crate::streamer::{self, Decoder, Deep, DynObject, Scalar, Scalars, Value, Watched};
+use crate::streamer::{
+    self, Decoder, Deep, DynObject, Scalar, Scalars, StreamerSet, Value, Watched,
+};
 use crate::tree::basket::Basket;
 use crate::tree::stored::{
     StoredBasket, basket_tables, check_not_more, int, ints, items, stored_baskets, text, whole,
 };
-use crate::tree::{BasketRef, Loc, basket_refs};
+use crate::tree::{BasketRef, Loc, basket_refs, member_named};
 use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
-use super::merge::{Named, each_branch, has};
+use super::merge::{Named, There, each_branch, has};
 use super::used::{baskets_in, branch_tags, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
@@ -162,7 +165,7 @@ pub(crate) fn copy(
     // Every class description of the file goes with its records: which of
     // them the data inside baskets and pages needs is not looked into.
     let set = file.streamer_set()?;
-    out.sources.push(std::sync::Arc::clone(&set));
+    out.sources.push(Arc::clone(&set));
     out.register_infos(&set.iter().cloned().collect::<Vec<_>>());
     mover.directory(&mut out, &file.root(), 0)?;
     out.close()
@@ -191,9 +194,11 @@ pub(super) struct Mover {
     /// references in the records copied name, in their keys: those of the
     /// files merged before, as `hadd` counts them (`TKey::fPidOffset`).
     pub(super) pid_offset: u16,
-    /// Its processes (`TProcessID`s) by number, if what is copied goes among
-    /// those of other files (see [`among_others`](Self::among_others)).
-    pub(super) processes: BTreeMap<u16, KeyHeader>,
+    /// Its processes (`TProcessID`s) by number, and those of the file it is
+    /// copied into, if what is copied goes among those of other files (see
+    /// [`among_others`](Self::among_others)).
+    pub(super) processes: Arc<BTreeMap<u16, KeyHeader>>,
+    pub(super) there: Option<There>,
 }
 
 /// An object read to be copied: what it is, where the places of baskets are
@@ -205,20 +210,12 @@ pub(super) struct Decoded {
 }
 
 impl Decoded {
-    /// Where its references name processes, or `None` if a part of it that is
-    /// not decoded may.
-    pub(super) fn named(self) -> Named {
-        let read = self.read;
-        self.processes
-            .filter(|_| !holds_opaque(&read, &["TTreeIndex"]))
-    }
-
-    /// Whether it, a tree or an object that holds one, or the baskets of its
-    /// trees may name processes.
-    pub(super) fn may_refer(&self) -> bool {
-        self.processes.as_ref().is_none_or(|p| !p.is_empty())
+    /// Whether the baskets of its trees may name processes, or a part of it
+    /// that is not decoded.
+    fn may_refer(&self, set: &StreamerSet) -> bool {
+        self.processes.is_none()
             || holds_opaque(&self.read, &["TTreeIndex", "TBasket"])
-            || baskets_may_refer(&self.read)
+            || baskets_may_refer(&self.read, set)
     }
 }
 
@@ -251,7 +248,8 @@ impl Mover {
             max_key: 0,
             beside: HashMap::new(),
             pid_offset: 0,
-            processes: BTreeMap::new(),
+            processes: Arc::default(),
+            there: None,
         })
     }
 
@@ -313,22 +311,21 @@ impl Mover {
     /// baskets are copied before it, and their places rewritten in it, and
     /// for the numbers of the processes its references name.
     fn object(&mut self, out: &mut WritableFile, key: &KeyHeader, at: usize) -> Result<KeyHeader> {
-        match self.file.read_object(key, &key.name) {
+        let mut key = key.clone();
+        match self.file.read_object(&key, &key.name) {
             Ok(mut object) if names_a_branch(&object) => {
-                let decoded = self.decode(key, &object)?;
-                self.keep_references(out, key, &decoded)?;
+                let decoded = self.decode(&key, &object, false)?;
+                self.keep_references(out, &mut key, &mut object, &decoded)?;
                 let Value::Object(read) = decoded.read else {
                     return Err(hidden(&key.class_name));
                 };
                 in_this_file(&read, &branch_tags(&object, key.key_len))?;
-                let compression = self.compression_of(key, out)?;
+                let compression = self.compression_of(&key, out)?;
                 self.move_baskets(out, at, (&key.name, &mut object), decoded.watched)?;
-                return out.copy_object(at, key, &object, compression);
+                return out.copy_object(at, &key, &object, compression);
             }
-            Ok(mut object) if !self.processes.is_empty() => {
-                // What cannot be decoded may refer to any.
-                let named = self.decode(key, &object).ok().and_then(Decoded::named);
-                let mut key = key.clone();
+            Ok(mut object) if self.there.is_some() => {
+                let named = self.named(&key, &object)?;
                 if self.rename_processes(out, &mut key, &mut object, named)? {
                     let compression = self.compression_of(&key, out)?;
                     return out.copy_object(at, &key, &object, compression);
@@ -336,7 +333,7 @@ impl Mover {
             }
             Ok(_) => {}
             // Damaged: it cannot be read in the copy either, whatever it held.
-            Err(e) if self.is_damage(&e, key)? => {}
+            Err(e) if self.is_damage(&e, &key)? => {}
             Err(e) => return Err(e),
         }
         let (_, moved) = self.record(out, at, key.seek_key.get(), Some(key.cycle))?;
@@ -364,13 +361,15 @@ impl Mover {
         })
     }
 
-    /// Reads `object`, that of `key`.
-    pub(super) fn decode(&self, key: &KeyHeader, object: &[u8]) -> Result<Decoded> {
+    /// Reads `object`, that of `key`; with `only_places`, without the items of
+    /// the collections in it.
+    fn decode(&self, key: &KeyHeader, object: &[u8], only_places: bool) -> Result<Decoded> {
         let (set, registered) = (self.file.streamer_set()?, self.file.decoders());
         let mut decoder = Decoder::new(&set, streamer::builtin(), self.file.on_mismatch())
             .deep(self.file.deep())
             .decoders(&registered)
-            .watching(BASKET_SEEKS);
+            .watching(BASKET_SEEKS)
+            .only_places(only_places);
         let mut r = RBuffer::new(object, u32::from(key.key_len));
         let read = decoder.key(&mut r, &key.class_name)?;
         let (watched, processes) = decoder.into_watched();
@@ -379,6 +378,58 @@ impl Mover {
             watched,
             processes,
         })
+    }
+
+    /// Where the references in `object`, that of `key`, name processes, or
+    /// `None` if it is not all decoded.
+    ///
+    /// # Errors
+    ///
+    /// Those of the source.
+    pub(super) fn named(&self, key: &KeyHeader, object: &[u8]) -> Result<Named> {
+        match self.decode(key, object, true) {
+            Ok(decoded) => Ok(decoded.processes),
+            Err(e) if e.source_failed() => Err(e),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Makes the references in `object`, that of `key`, `decoded`, a tree or
+    /// an object that holds one, name their objects' processes in `out`,
+    /// which are written if it has them not. The numbers in the baskets of its
+    /// trees stay as they are, as ROOT takes them, whatever a basket's key
+    /// adds to them.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if its baskets may hold references, and the processes of
+    /// the file have other numbers in `out`.
+    fn keep_references(
+        &mut self,
+        out: &mut WritableFile,
+        key: &mut KeyHeader,
+        object: &mut [u8],
+        decoded: &Decoded,
+    ) -> Result<()> {
+        if self.there.is_none() {
+            return Ok(());
+        }
+        if !self.processes.is_empty()
+            && decoded.may_refer(&*self.file.streamer_set()?)
+            && !self.keep_numbers(out)?
+        {
+            return Err(Error::unsupported(format!(
+                "a {} whose baskets may hold references, of a file whose processes \
+                 (`TProcessID`s) have other numbers in the file it is copied into, which has \
+                 others: ROOT would find other objects by them. Copy it first, before what \
+                 brings those, or into a file of its own",
+                key.class_name
+            )));
+        }
+        if decoded.processes.is_some() {
+            self.rename_processes(out, key, object, decoded.processes.clone())?;
+        }
+        Ok(())
     }
 
     /// Whether `class` is `TTree` or derives from it, through any number of
@@ -473,13 +524,13 @@ impl Mover {
         at: usize,
         cycle: i16,
     ) -> Result<KeyHeader> {
-        let moved_key = KeyHeader {
+        let mut moved_key = KeyHeader {
             cycle,
             ..key.clone()
         };
         let mut object = self.file.read_object(key, &key.name)?;
-        let decoded = self.decode(key, &object)?;
-        self.keep_references(out, key, &decoded)?;
+        let decoded = self.decode(key, &object, false)?;
+        self.keep_references(out, &mut moved_key, &mut object, &decoded)?;
         let Value::Object(mut read) = decoded.read else {
             return Err(hidden(&key.class_name));
         };
@@ -489,7 +540,9 @@ impl Mover {
             let mut tree = self.tree_alone(dir, key)?;
             let entries = tree_entries(&tree)?;
             self.tree_baskets(out, at, &mut tree, entries)?;
-            let encoded = out.encode_dyn(at, &key.name, &tree, u32::from(key.key_len))?;
+            self.renumber(&mut tree)?;
+            let how = (u32::from(key.key_len), true);
+            let encoded = out.encode_dyn(at, &key.name, &tree, how)?;
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
         in_this_file(&read, &branch_tags(&object, key.key_len))?;
@@ -1360,27 +1413,51 @@ fn holds_opaque(value: &Value, known: &[&str]) -> bool {
 /// Whether the baskets of a branch in `value` may hold references: those of
 /// a table of references, and of objects. Numbers, strings and collections
 /// of them have none.
-fn baskets_may_refer(value: &Value) -> bool {
+fn baskets_may_refer(value: &Value, set: &StreamerSet) -> bool {
     any_in(value, |part| match part {
         Part::Object(o) if o.class() == "TBranchElement" => {
             // Only what has baskets has data: a split object's branch has
             // none, and its members' have.
             let empty = ints(o, "fBasketSeek").iter().all(|&seek| seek == 0)
                 && items(o, "fBaskets").iter().all(Value::is_null);
-            // A collection's own branch (3, 4) holds how many items it has;
-            // of the types, the basic ones are up to 60 (`kOffsetP`).
+            // A collection's own branch (3, 4) holds how many items it has.
             let counts = matches!(int(o, "fType"), 3 | 4);
-            let basic = (1..61).contains(&int(o, "fStreamerType"));
-            !(empty || counts || basic || of_values(text(o, "fClassName")))
+            // Of the types, the basic ones are up to 60: 20 numbers, those in
+            // arrays (`kOffsetL`) and behind pointers (`kOffsetP`). After the
+            // bits of an object referred to (`kBits`, 15) is the number of its
+            // process. A `TString` is 65.
+            let kind = int(o, "fStreamerType");
+            let basic = (1..61).contains(&kind);
+            let bits = basic && kind % 20 == 15;
+            let values = basic || kind == 65 || of_values(&branch_type(o, set));
+            !(empty || counts) && (bits || !values)
         }
         Part::Object(o) => o.class().starts_with("TBranch") && o.class() != "TBranch",
         Part::Opaque(_) => false,
     })
 }
 
+/// The type of what `branch`, a `TBranchElement`, holds: its class, or, of a
+/// member of a class, that member's type, empty if it is not described.
+fn branch_type(branch: &DynObject, set: &StreamerSet) -> String {
+    let class = text(branch, "fClassName");
+    let (Ok(id @ 0..), Ok(version)) = (
+        i32::try_from(int(branch, "fID")),
+        i32::try_from(int(branch, "fClassVersion").abs()),
+    ) else {
+        return class.to_owned();
+    };
+    let sum = u32::try_from(int(branch, "fCheckSum")).unwrap_or(0);
+    set.with_checksum(class, sum)
+        .or_else(|| set.get(class, version))
+        .and_then(|info| member_named(text(branch, "fName"), id, info))
+        .map(|member| member.type_name().to_owned())
+        .unwrap_or_default()
+}
+
 /// Whether the C++ type `class` is a collection of numbers or strings.
 fn of_values(class: &str) -> bool {
-    let words = class.split(|c: char| "<>, ".contains(c));
+    let words = class.split(|c: char| "<>, *".contains(c));
     let mut words = words.filter(|w| !w.is_empty()).peekable();
     words.peek().is_some()
         && words.all(|word| {
@@ -1403,6 +1480,7 @@ fn of_values(class: &str) -> bool {
                     | "double"
                     | "Long64_t"
                     | "ULong64_t"
+                    | "TString"
             )
         })
 }
@@ -1518,24 +1596,39 @@ mod tests {
     /// references; those of objects and of a table of references may.
     #[test]
     fn baskets_of_objects_may_hold_references() {
+        use crate::streamer::{StreamerElement, StreamerInfo};
+        let set = StreamerSet::default();
         let may = |class: &str, (kind, streamer, of): (i32, i32, &str), seek: i64| {
             let table = DynObject::new("TBranch").with("fBasketSeek", Scalars::I64(vec![0, seek]));
             let branch = DynObject::new(class)
                 .with_base(table)
                 .with("fType", kind)
+                .with("fID", -1)
                 .with("fStreamerType", streamer)
                 .with("fClassName", of);
             let list = Value::List(vec![Value::Null, Value::Object(Box::new(branch))]);
-            baskets_may_refer(&Value::Object(Box::new(
-                DynObject::new("TTree").with("fBranches", list),
-            )))
+            let tree = DynObject::new("TTree").with("fBranches", list);
+            baskets_may_refer(&Value::Object(Box::new(tree)), &set)
         };
         let element = "TBranchElement";
         assert!(may(element, (0, 61, "Event"), 100));
         assert!(!may(element, (0, 61, "Event"), 0), "no baskets");
         assert!(!may(element, (3, 61, "Event"), 100), "counts");
         assert!(!may(element, (4, 61, "Event"), 100), "counts");
-        for (streamer, refers) in [(0, true), (1, false), (60, false), (61, true)] {
+        for (streamer, refers) in [
+            (0, true),
+            (1, false),
+            (14, false),
+            // After the bits of an object, the number of its process.
+            (15, true),
+            (16, false),
+            (35, true),
+            (55, true),
+            (60, false),
+            (61, true),
+            (65, false),
+            (66, true),
+        ] {
             assert_eq!(may(element, (0, streamer, "Event"), 100), refers);
         }
         for (class, refers) in [
@@ -1546,6 +1639,27 @@ mod tests {
         ] {
             assert_eq!(may(element, (0, 300, class), 100), refers, "{class}");
         }
+        // Of a member, the class is the one it is in.
+        let elements = vec![
+            StreamerElement::new_stl("fV", "vector<float>", 24, (1, 5)),
+            StreamerElement::new_stl("fR", "vector<TRef>", 24, (1, 61)),
+        ];
+        let info = StreamerInfo::new_class(9, "Event", 2, elements, |_, _| None);
+        let set = StreamerSet::new(vec![info]);
+        let member = |name: &str, id: i32, version: i32| {
+            let branch = DynObject::new("TBranchElement")
+                .with_base(DynObject::new("TBranch").with("fBasketSeek", Scalars::I64(vec![9])))
+                .with("fName", name)
+                .with("fStreamerType", 300)
+                .with("fClassName", "Event")
+                .with("fClassVersion", version)
+                .with("fID", id);
+            baskets_may_refer(&Value::Object(Box::new(branch)), &set)
+        };
+        assert!(!member("e.fV", 0, 2));
+        assert!(member("e.fR", 1, 2));
+        assert!(member("e.fV", 0, 3), "not described");
+        assert!(member("fV", -1, 2), "the object, whole");
         assert!(!may("TBranch", (0, 0, ""), 100));
         assert!(may("TBranchRef", (0, 0, ""), 0));
         assert!(may("TBranchObject", (0, 0, ""), 100));
@@ -1567,19 +1681,13 @@ mod tests {
             processes: Some(Vec::new()),
         };
         // A tree's basket is one of a branch, whose class says what is in it.
-        for (class, refers, known) in [
-            ("Mine", true, false),
-            ("TBasket", false, false),
-            ("TTreeIndex", false, true),
-        ] {
-            assert_eq!(decoded(class).may_refer(), refers, "{class}");
-            assert_eq!(decoded(class).named().is_some(), known, "{class}");
+        let set = StreamerSet::default();
+        for (class, refers) in [("Mine", true), ("TBasket", false), ("TTreeIndex", false)] {
+            assert_eq!(decoded(class).may_refer(&set), refers, "{class}");
         }
-        for processes in [None, Some(vec![(0, 0)])] {
-            let mut one = decoded("TTreeIndex");
-            one.processes = processes;
-            assert!(one.may_refer());
-        }
+        let mut one = decoded("TTreeIndex");
+        one.processes = None;
+        assert!(one.may_refer(&set));
     }
 
     /// A tree in a list that keeps baskets in another file is refused: only
@@ -1726,7 +1834,7 @@ mod tests {
         let of = |name: &str, bases: &[&str]| {
             let base = |b: &&str| StreamerElement::new_base(b, 1, "");
             let elements = bases.iter().map(base).collect();
-            std::sync::Arc::new(StreamerInfo::new_class(9, name, 1, elements, |_, _| None))
+            Arc::new(StreamerInfo::new_class(9, name, 1, elements, |_, _| None))
         };
         let class = |name: &str, base: &str| of(name, &[base]);
         // `C0` derives from `TTree`, `C1` from `C0`, and so on.

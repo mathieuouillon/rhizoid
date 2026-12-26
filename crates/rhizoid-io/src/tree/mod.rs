@@ -2600,7 +2600,7 @@ fn whole(type_name: &str, custom: bool, version: i32, said: Said) -> (Interpreta
 /// where I/O rules may add members the file's description lacks (CMSSW's
 /// `reco::ParticleState`): the member of the branch's name, at `fID` if it
 /// is there.
-fn member_named<'i>(
+pub(crate) fn member_named<'i>(
     name: &str,
     id: i32,
     info: &'i StreamerInfo,

@@ -49,10 +49,11 @@ fn root_says(path: &Path, body: &str) -> Option<Vec<String>> {
         .output()
         .expect("run root");
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        !stderr.contains("Error") && !stderr.contains("Warning"),
-        "{stderr}"
-    );
+    // Of the classes of `root_copied_objects.C`, ROOT has no dictionary here.
+    let complains = |l: &str| {
+        (l.contains("Error") || l.contains("Warning")) && !l.contains("no dictionary for class Co")
+    };
+    assert!(!stderr.lines().any(complains), "{stderr}");
     let stdout = String::from_utf8_lossy(&run.stdout);
     let lines = stdout.lines().filter_map(|l| l.strip_prefix("SAYS "));
     Some(lines.map(str::to_owned).collect())
@@ -305,27 +306,33 @@ fn references_of_merged_files_name_their_objects() {
     assert_eq!(processes(&to), 2);
 }
 
-/// Two objects of the same bytes that refer to objects of two processes are
-/// two; one that refers to nothing is one.
-#[test]
-fn the_same_bytes_of_two_processes_are_two_objects() {
-    let dir = Dir::new("same-bytes");
-    let (from, other, to) = (data(FILES[0]), dir.path("other.root"), dir.path("out.root"));
+/// Writes at `to` the file at `from` as if another ROOT process had: the
+/// title of its `ProcessID0`, a UUID, is that of the second of `FILES`.
+fn of_another_process(from: &Path, to: &Path) {
     let title = |path: &Path| {
         let file = open(path);
         let mut keys = file.keys().filter(|k| k.name() == "ProcessID0");
         keys.next().expect("a process").title().to_owned()
     };
-    let mut bytes = std::fs::read(&from).expect("read");
-    let (old, new) = (title(&from), title(&data(FILES[1])));
+    let mut bytes = std::fs::read(from).expect("read");
+    let (old, new) = (title(from), title(&data(FILES[1])));
     let found = bytes.windows(old.len()).enumerate();
     let places: Vec<usize> =
         (found.filter(|(_, w)| *w == old.as_bytes()).map(|(i, _)| i)).collect();
     for at in places {
         bytes[at..at + new.len()].copy_from_slice(new.as_bytes());
     }
-    std::fs::write(&other, bytes).expect("write");
-    assert_eq!(title(&other), new);
+    std::fs::write(to, bytes).expect("write");
+    assert_eq!(title(to), new);
+}
+
+/// Two objects of the same bytes that refer to objects of two processes are
+/// two; one that refers to nothing is one.
+#[test]
+fn the_same_bytes_of_two_processes_are_two_objects() {
+    let dir = Dir::new("same-bytes");
+    let (from, other, to) = (data(FILES[0]), dir.path("other.root"), dir.path("out.root"));
+    of_another_process(&from, &other);
 
     let refused = rhizoid_io::merge([&from, &other], &to, MergeOptions::new());
     let e = refused.expect_err("two objects");
@@ -472,6 +479,38 @@ fn copied(path: &Path, first: &[&str], keys: &[&str]) -> rhizoid_io::Result<()> 
     f.finish()
 }
 
+/// Trees whose baskets hold the numbers of processes, those of an object
+/// split into its members and of one in a list, are refused where these are
+/// others.
+#[test]
+fn trees_whose_baskets_name_processes_are_refused_among_others() {
+    let dir = Dir::new("baskets-name");
+    let to = dir.path("out.root");
+    for (keys, class) in [
+        (["hits", "to_hit"].as_slice(), "TTree"),
+        (&["referring"], "TList"),
+    ] {
+        copied(&to, &[], keys).expect("copy");
+        assert_eq!(processes(&to), 1, "{keys:?}");
+        assert_eq!(baskets(&to, keys[0]), baskets(&data(NAMING), keys[0]));
+        let e = copied(&to, &["obj1"], keys).expect_err(class);
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let why = format!("a {class} whose baskets may hold references");
+        assert!(e.to_string().contains(&why), "{e}");
+    }
+}
+
+/// A tree of a split object whose members are numbers and strings, none of
+/// which names a process, is copied among others.
+#[test]
+fn trees_of_numbers_and_strings_are_copied_among_others() {
+    let dir = Dir::new("values");
+    let to = dir.path("out.root");
+    copied(&to, &["obj1"], &["values"]).expect("copy");
+    assert_eq!(processes(&to), 1, "that of `obj1`");
+    assert_eq!(baskets(&to, "values"), baskets(&data(NAMING), "values"));
+}
+
 /// A tree in a list, or in another tree, whose baskets are in another file is
 /// refused: they would stay there.
 #[test]
@@ -504,5 +543,121 @@ fn trees_with_undecoded_objects_are_copied() {
             unreachable!("a list");
         };
         assert!(matches!(&items[0], Value::Opaque { class, .. } if class == "CoHidden"));
+    }
+}
+
+/// References to a tree, and to what its user info holds, name them once the
+/// tree is written again: copied with baskets it had in a file it named, and
+/// merged.
+#[test]
+fn references_to_trees_written_again_name_them() {
+    let dir = Dir::new("noted");
+    let [one, merged] = ["one.root", "merged.root"].map(|n| dir.path(n));
+    let keys = ["noted", "to_note", "to_noted"];
+    copied(&one, &["obj1"], &keys).expect("copy");
+    // The first tree's process has the first number there.
+    let trees = data("root_branch_ref.root");
+    rhizoid_io::merge([&trees, &one], &merged, MergeOptions::new()).expect("merge");
+    for (path, number) in [(&one, 1), (&merged, 2)] {
+        let file = open(path);
+        assert!(file.check().expect("check").is_ok());
+        let tree = file.get_dyn("noted").expect("noted");
+        let info = tree.get("fUserInfo").and_then(Value::as_object);
+        let Some(Value::List(items)) = info.and_then(|i| i.get("fObjects")) else {
+            unreachable!("a list");
+        };
+        let id = |o: &DynObject| {
+            let base = o.base("TObject").expect("a TObject");
+            (base.get("fUniqueID").cloned(), o.get("fPID").cloned())
+        };
+        for (to, object) in [("to_note", items[0].as_object()), ("to_noted", Some(&tree))] {
+            let r#ref = file.get_dyn(to).expect(to);
+            assert_eq!(id(object.expect("an object")), id(&r#ref), "{to}");
+            assert_eq!(r#ref.get("fPID").and_then(Value::as_i64), Some(number));
+        }
+        let said = root_says(
+            path,
+            "f.Get(\"noted\"); for (auto n : {\"to_note\", \"to_noted\"}) { \
+             auto o = ((TRef *)f.Get(n))->GetObject(); \
+             printf(\"\\nSAYS %s\\n\", o ? o->GetName() : \"none\"); }",
+        );
+        assert!(said.is_none_or(|s| s == ["note", "noted"]), "{number}");
+    }
+}
+
+/// References to objects of a process that their file has not name nothing,
+/// there and in a copy, whatever others the copy has.
+#[test]
+fn references_of_lost_processes_name_nothing() {
+    let dir = Dir::new("lost");
+    let [none, one, to] = ["none.root", "one.root", "out.root"].map(|n| dir.path(n));
+    // No process, and one of the two that its references name.
+    std::fs::copy(data(FILES[1]), &none).expect("copy");
+    rhizoid_io::merge(FILES.map(data), &one, MergeOptions::new()).expect("merge");
+    for (path, lost) in [(&none, "ProcessID0"), (&one, "ProcessID1")] {
+        let f = FileWriter::update(path, UpdateOptions::new()).expect("update");
+        f.remove(lost).expect("remove");
+        f.finish().expect("finish");
+    }
+    let first = data(FILES[0]);
+    let lost = |path: &Path| {
+        let file = open(path);
+        assert!(file.check().expect("check").is_ok());
+        let number = |name: &str| file.get_dyn(name).expect(name).get("fPID").cloned();
+        for name in ["obj2", "ref2", "refs2"] {
+            assert_eq!(number(name), Some(Value::U16(u16::MAX)), "{name}");
+        }
+        let said = root_says(
+            path,
+            "for (auto n : {\"obj1\", \"other1\", \"obj2\", \"other2\"}) f.Get(n); \
+             for (auto n : {\"ref1\", \"ref2\"}) { \
+             auto o = ((TRef *)f.Get(n))->GetObject(); \
+             printf(\"\\nSAYS %s\\n\", o ? o->GetName() : \"none\"); }",
+        );
+        assert!(said.is_none_or(|s| s == ["obj1", "none"]));
+    };
+    for from in [[&first, &none], [&none, &first]] {
+        rhizoid_io::merge(from, &to, MergeOptions::new()).expect("merge");
+        lost(&to);
+        assert_eq!(processes(&to), 1);
+    }
+    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("merge");
+    lost(&to);
+    // Copied first, into a file that has no process yet.
+    let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+    for key in ["obj2", "other2", "ref2", "refs2"] {
+        f.copy_from(&open(&none), key).expect("copy");
+    }
+    for key in ["obj1", "other1", "ref1"] {
+        f.copy_from(&open(&first), key).expect("copy");
+    }
+    f.finish().expect("finish");
+    lost(&to);
+}
+
+/// Two objects of the same bytes that are not decoded, of files of two
+/// processes, may refer to two objects: which to keep is asked, with why.
+#[test]
+fn undecoded_objects_of_two_processes_are_asked_about() {
+    let dir = Dir::new("undecoded-twice");
+    let [one, other, to] = ["one.root", "other.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["config"]).expect("copy");
+    assert_eq!(processes(&one), 1);
+    of_another_process(&one, &other);
+    let e = rhizoid_io::merge([&one, &other], &to, MergeOptions::new()).expect_err("asked");
+    assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
+    assert!(
+        e.to_string().contains(
+            "a file before has a CoHidden of this name and the same bytes, but it is not all \
+             decoded, and may refer to an object of its own file; `MergeOptions::repeated` \
+             says which to keep"
+        ),
+        "{e}"
+    );
+    let first = MergeOptions::new().repeated(Repeated::First);
+    for (from, options) in [([&one, &other], first), ([&one, &one], MergeOptions::new())] {
+        rhizoid_io::merge(from, &to, options).expect("merge");
+        let cycles = open(&to).keys().filter(|k| k.name() == "config").count();
+        assert_eq!(cycles, 1);
     }
 }

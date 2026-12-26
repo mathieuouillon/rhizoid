@@ -211,7 +211,8 @@ impl<'f> DirWriter<'f> {
     /// What names a place or a process of `from` is rewritten: a tree in an
     /// object comes with its baskets, and references (`TRef`, `TRefArray`)
     /// name their objects' processes (`TProcessID`s), which come too, each
-    /// once. A process copied into the root
+    /// once. A reference to an object of a process that `from` has not names
+    /// nothing, as there. A process copied into the root
     /// directory has the next number free there (`ProcessID1`), and one
     /// that is there is not copied.
     ///
@@ -244,8 +245,7 @@ impl<'f> DirWriter<'f> {
     /// another here, for a tree whose baskets may hold references and whose
     /// file's processes have other numbers here (ROOT takes those in a
     /// basket as they are), and for classes that both files describe, but
-    /// differently; `Malformed` for a reference to a process that `from` has
-    /// not; read and I/O errors.
+    /// differently; read and I/O errors.
     pub fn copy_from(&self, from: &File, path: &str) -> Result<()> {
         with(self.file, |f| f.copy_from(self.dir, from, path))
     }
