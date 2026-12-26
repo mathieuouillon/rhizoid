@@ -62,6 +62,12 @@ let file = File::open_url("https://example.org/events.root", options)?;
   and answers with the whole file, the body is not read: the source falls back to
   single ranges, a few at a time. So it does when the server refuses them with
   `501`, `416` or `400` (raw.githubusercontent.com answers `501`).
+- At most 8 MiB are asked for at a time, whether in one request or in several single
+  ranges. A longer read is made of several requests, one after another, and one that
+  fails is made again alone. The timeout, 30 s by default, is for a request's whole
+  answer: a link must carry 280 kB/s for each read made at a time, so 2.2 MB/s for
+  `par_batches` on 8 threads. On a slower one, give more time
+  (`HttpPoolOptions::timeout`).
 - Every answer is checked against the request: status, `Content-Range`, total
   length, body length. A short or mislabelled body is never decoded.
 - Server errors, rate limits and broken connections are retried with exponential
@@ -104,6 +110,12 @@ let file = File::open_url(
   together.
 - Redirections (EOS managers send clients to storage nodes) and waits are
   followed.
+- A read that fails for a reason that may pass (a lost connection, a timeout, an I/O
+  error or an overload of the server) is tried again up to `retries` times, with
+  exponential backoff. Each time takes a new connection from the URL given, so that a
+  manager may choose another replica. The other reads finish on the old connection, which
+  closes with the last of them: there are at most as many connections as reads in flight,
+  and one more.
 - Several ranges use `kXR_readv`, at most 1024 pieces of at most 2 MiB each.
 - Anonymous and `unix` logins; bearer tokens with `xrootd-tls` and GSI with
   `xrootd-gsi` (below). Kerberos is refused with an `Unsupported` error: no
@@ -436,6 +448,10 @@ file.finish()?;      // sent here
 | Logins | `unix`, a bearer token over TLS, or an X.509 proxy (`xrootd-gsi`) | what the pool's client carries ([a client of yours](#a-source-of-your-own)) |
 
 The name given to `FileWriter::create_in` is the one the file records as its own.
+`WriteOptions::replace_on_finish` is refused there (`Unsupported`). `HttpSink` and the
+object stores' sink need no such option: the server's file is as it was until `finish`
+sends the new one. With `XrootdSink`, to keep the server's file until the new one is
+complete, write the new one to a local disk, and send it once it is finished.
 A file on an XRootD server is updated with `FileWriter::update_xrootd`. Object
 stores have [their own sink](object-stores.md).
 
@@ -450,12 +466,49 @@ aborted: by `FileWriter::abort`, or by a `finish` that fails (a new file is then
 such as one that sends whole files, is refused when the update opens, before
 anything is written.
 
+## One request a batch
+
+Each request to a server costs a round trip, so read the columns you need together,
+not one after another. A batch (`reader`, `rows`, `par_batches`, `par_rows`) and
+`read_columns` fetch the bytes of all their columns with one call to the source, before
+they decode any:
+
+```rust
+use rhizoid_io::io::Counted;
+use rhizoid_io::{File, ReadOptions};
+
+# let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root");
+let source = Counted::new(std::fs::read(path)?);
+let stats = source.stats_handle();
+let tree = File::from_source(source, ReadOptions::new())?.tree("events")?;
+
+let before = stats().calls;
+let (x, y) = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..)?;
+assert_eq!(stats().calls - before, 1);
+# assert_eq!(x.len(), y.len());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+152 branches of 8,000 events of a CMS file at CERN, read over XRootD in 3 batches, took
+3 calls to the source and 0.5 s, where a call for each branch of each batch, 456 of
+them, took 3.4 s (December 2026).
+
+- The compressed bytes of a batch are in memory until it is decoded: of one batch, or
+  with `par_batches` and `par_rows`, of about as many as there are threads. For less, read fewer
+  entries in each (`batch_size`).
+- A chain takes a request for each batch, or for each file with `read_columns`.
+- In an `RNTuple`, a batch that ends inside a cluster takes one more request for each
+  level of collections or strings in it: their offsets say which pages to fetch.
+- A single column takes a request for each branch or `RNTuple` column it is made of.
+- Branches whose baskets are in another file are fetched from it one by one.
+
 ## Coalescing
 
 A tree's baskets are interleaved, so reading two branches means many small
 ranges. Merging them all would download most of the file; merging none would make
 thousands of requests. `Coalesce` merges two ranges only if the gap is small
-**and** the merged request fetches at most a bounded excess:
+**and** the merged request fetches at most a bounded excess. It stops at 8 MiB, what
+an HTTP source asks for at a time:
 
 ```rust
 use rhizoid_io::io::CoalesceOptions;

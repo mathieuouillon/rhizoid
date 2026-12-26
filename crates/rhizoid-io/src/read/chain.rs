@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::{
-    BatchSize, ColumnReader, EntrySelection, Projection, Reader, ReaderBuilder, Rows, SyncReadable,
-    Wanted, check_columns, wanted_of,
+    BatchSize, ColumnReader, EntrySelection, Projection, Reader, ReaderBuilder, Request, Rows,
+    SyncReadable, Wanted, check_columns, prefetch::at_once, requests, wanted_of,
 };
 use crate::columnar::Batch;
 use crate::columnar::{Column, ColumnType, ColumnTypes, FieldType};
@@ -18,6 +18,7 @@ use crate::element::{Row, TupleRow};
 use crate::file::{File, ReadOptions};
 use crate::ntuple::RNTuple;
 use crate::tree::Tree;
+use crate::url_hint::{PathUse, hint_url};
 
 /// What a chain is made of: a [`Tree`] or an [`RNTuple`]. Sealed.
 pub trait Part: SyncReadable + fmt::Debug + Send + Sync + 'static {
@@ -188,7 +189,10 @@ impl<H: Part> ChainOf<H> {
                 let path = paths
                     .get(i)
                     .ok_or_else(|| Error::malformed("a part past the last"))?;
-                H::open_in(&File::open(path, options.clone())?, &name)
+                H::open_in(
+                    &File::open_local(path, PathUse::Chain, options.clone())?,
+                    &name,
+                )
             }),
         )
     }
@@ -203,12 +207,13 @@ impl<H: Part> ChainOf<H> {
     /// listed; as [`open`](Self::open).
     pub fn glob(pattern: impl AsRef<Path>, name: &str, options: ReadOptions) -> Result<Self> {
         let pattern = pattern.as_ref();
-        let paths = matching(pattern)?;
+        let hinted = |e| hint_url(pattern, PathUse::Chain, e);
+        let paths = matching(pattern).map_err(hinted)?;
         if paths.is_empty() {
-            return Err(Error::not_found(format!(
+            return Err(hinted(Error::not_found(format!(
                 "no file matches `{}`",
                 pattern.display()
-            )));
+            ))));
         }
         Self::open(paths, name, options)
     }
@@ -304,8 +309,20 @@ impl<H: Part> ChainOf<H> {
     }
 
     fn read_as(&self, name: &str, wanted: Wanted, selection: EntrySelection) -> Result<Column> {
-        let expected = self.inner.first.interpretation_of(name, wanted)?;
-        let mut out: Option<Column> = None;
+        let name = name.to_owned();
+        let read = self.read_each(&[Request { name, wanted }], selection)?;
+        let column = read.into_iter().next();
+        column.ok_or_else(|| Error::malformed("a column that was not read"))
+    }
+
+    /// Each of `columns` over a selection of entries, file after file.
+    fn read_each(&self, columns: &[Request], selection: EntrySelection) -> Result<Vec<Column>> {
+        let types = |part: &H| {
+            let of = |c: &Request| part.interpretation_of(&c.name, c.wanted);
+            columns.iter().map(of).collect::<Result<Vec<_>>>()
+        };
+        let expected = types(&self.inner.first)?;
+        let mut out: Option<Vec<Column>> = None;
         let mut walk = Walk::new(self.clone(), selection);
         while let Some((i, part, _, local)) = walk.next()? {
             let runs = local.resolve(part.num_entries_())?;
@@ -314,25 +331,30 @@ impl<H: Part> ChainOf<H> {
             if runs.is_empty() && out.is_some() {
                 continue;
             }
-            let found = part
-                .interpretation_of(name, wanted)
-                .map_err(|e| self.at(i, e))?;
-            if found != expected {
-                return Err(self.at(i, differs(&part, name, &found, &expected)));
+            let found = types(&part).map_err(|e| self.at(i, e))?;
+            for ((c, found), expected) in columns.iter().zip(&found).zip(&expected) {
+                if found != expected {
+                    return Err(self.at(i, differs(&part, &c.name, found, expected)));
+                }
             }
-            let column = part
-                .read_column(name, wanted, &runs)
-                .map_err(|e| self.at(i, e))?;
+            let read = at_once(&part, columns, &runs, |part| {
+                super::read_each(part, columns, &runs)
+            });
+            let read = read.map_err(|e| self.at(i, e))?;
             match out.as_mut() {
-                Some(all) => all.append(column)?,
-                None => out = Some(column),
+                Some(all) => {
+                    for (all, column) in all.iter_mut().zip(read) {
+                        all.append(column)?;
+                    }
+                }
+                None => out = Some(read),
             }
         }
         out.ok_or_else(|| Error::malformed("a chain of no part"))
     }
 
     /// Reads several columns over a selection of entries, each as its own
-    /// type; see [`Tree::read_columns`].
+    /// type, file after file; see [`Tree::read_columns`].
     ///
     /// # Errors
     ///
@@ -345,12 +367,7 @@ impl<H: Part> ChainOf<H> {
         let selection = selection.into();
         let names = names.as_ref();
         check_columns::<H, T>(&self.inner.first, names)?;
-        let columns = names
-            .iter()
-            .zip(T::each())
-            .map(|(name, (_, _, values))| self.read_as(name, wanted_of(values), selection.clone()))
-            .collect::<Result<_>>()?;
-        T::from_columns(columns)
+        T::from_columns(self.read_each(&requests::<T>(names), selection)?)
     }
 
     /// A typed reader of a column, checked against the first part: reading
@@ -664,7 +681,7 @@ impl<H: Part> ChainReaderBuilder<H> {
             );
         }
         Ok(batches.into_par_iter().map(|(part, columns, runs, start)| {
-            super::read_batch(&part, &columns, runs).map(|b| b.starting(start))
+            super::fetch_batch(&part, &columns, runs).map(|b| b.starting(start))
         }))
     }
 
@@ -722,7 +739,7 @@ impl<H: Part> ChainReaderBuilder<H> {
         Ok(batches
             .into_par_iter()
             .flat_map_iter(|(part, columns, absent, runs)| {
-                super::rows_in(super::read_batch(&part, &columns, runs), &absent)
+                super::rows_in(super::fetch_batch(&part, &columns, runs), &absent)
             }))
     }
 }

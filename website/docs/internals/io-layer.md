@@ -21,14 +21,29 @@ Reading is by position, so there is no shared cursor and no lock. `FileOffset` i
 type of its own: the compiler tells an offset in a file from a length or a position
 in a buffer.
 
-A branch read is one `read_ranges` call with every basket it needs; the source decides
-how to serve it: in one request, several, or in parallel.
+A branch read is one `read_ranges` call with every basket it needs, and so is a batch
+of several branches, with the baskets of them all; the source decides how to serve it:
+in one request, several, or in parallel.
+
+A batch is planned from the metadata, as an async read is (below): the ranges of all
+its columns are fetched, those that overlap as one, and the columns are decoded from
+these bytes, which are held until the batch is decoded. Bytes the plan does not name are
+asked of the source as they are needed. Which pages hold the items of a collection of
+an `RNTuple`, only its offsets say, unless the batch reads the whole cluster, as it
+does by default. In a cluster read in part, the offsets are fetched first, then the
+items of all the columns, in one call for each level collections are nested, down to
+the seventh: below, each column's pages are asked for as they are read. A page
+that a reader kept from the batch before is not asked for.
+
+A file opened by its path (`File::open`) is read a branch at a time: `std::fs::File`
+reads ranges one after another whatever is asked, and holding a batch's bytes made a
+read of the 26 branches of an LHCb file 12 % slower (one thread, December 2026).
 
 Adapters wrap a source and are sources themselves:
 
 | Adapter | Does |
 |---|---|
-| `Coalesce` | merges nearby ranges, within two bounds |
+| `Coalesce` | merges nearby ranges, within two bounds, up to 8 MiB |
 | `ReadCache` | keeps the file's head and recent small reads |
 | `Counted` | counts |
 | `Inline` | lets an in-memory source be used from async code directly |
@@ -63,6 +78,13 @@ a client of the caller's starts from these builders.
 `krbdcap://`, `telnetdcap://`, `dcaps://` and `dcache://` are refused, each saying
 what to use instead.
 
+A read asks for at most 8 MiB at a time, in one multi-range request or in single ranges
+made together, and goes on when they are answered: a request's timeout covers its whole
+answer, and requests made together share the link. A longer range is cut, and its pieces
+joined, the only bytes copied; `Coalesce` stops at the same size so that it is rare. Each
+request carries the validator seen at open and is retried alone. Object stores cut ranges
+at the same size, and make 10 requests at a time.
+
 ## XRootD
 
 The protocol is a stream of requests with a 2-byte stream id. One thread reads
@@ -70,6 +92,16 @@ responses and hands each to the request that waits for it, so one connection car
 many reads. Partial answers, redirections, waits and asynchronous answers are states
 of that demultiplexer. Parsing is in a module without I/O, which is what a fuzz target
 feeds with arbitrary bytes.
+
+A failed read does not disturb the others. Each retry takes a new connection from the URL
+first given, even when only one request was refused: the server may have a bad copy, and
+the manager another. The connection that failed is replaced for the reads to come, not
+closed. The reads in flight hold it and finish on it, and it closes when the last of them
+ends, so there are at most as many connections as reads in flight, and one more. Reads that
+fail on one connection share the next. A read whose requests went out together keeps the
+answers it got beside a refusal, and sends again only what was refused. Nothing that writes
+is sent again once the file is open, except after a `kXR_wait`, which says that the server
+did not do it.
 
 ### Logins
 

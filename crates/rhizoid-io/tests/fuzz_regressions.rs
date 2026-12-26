@@ -93,7 +93,7 @@ fn walk(file: &File, dir: &Directory, depth: usize) {
 /// of their names (`<target>-…`). `update_ops` takes structured input
 /// (`Arbitrary`), which is not replayed here: only the nightly runs it.
 /// `rntuple_pages` does too, and has no input here.
-const TARGETS: [&str; 12] = [
+const TARGETS: [&str; 13] = [
     "basket",
     "compact",
     "dcap_replies",
@@ -105,6 +105,7 @@ const TARGETS: [&str; 12] = [
     "streamer_infos",
     "update_ops",
     "xrootd_responses",
+    "zstd_frames",
     "zstd_levels",
 ];
 
@@ -143,6 +144,7 @@ fn replay_target(path: &Path, data: &[u8]) {
         Some("streamer_infos") => __fuzz::streamer_infos(data),
         #[cfg(feature = "xrootd")]
         Some("xrootd_responses") => __fuzz::xrootd_responses(data),
+        Some("zstd_frames") => drop(__fuzz::zstd_frames(data)),
         Some("zstd_levels") => __fuzz::zstd_levels(data),
         _ => {}
     }

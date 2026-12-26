@@ -154,7 +154,7 @@ was added, or a class that has a new version, needs a new tree or `RNTuple`.
 
 A name is taken from when its writer is opened to when it is finished. A writer dropped
 before `finish` keeps its name taken, and then the file's `finish` fails: a new file is
-left not closed, an update is not committed. Meanwhile `put`, `mkdir` and another writer
+left not closed (or, with `replace_on_finish`, removed), an update is not committed. Meanwhile `put`, `mkdir` and another writer
 of that name are `AlreadyExists`, and `remove` is `InvalidInput`:
 
 ```rust
@@ -223,7 +223,8 @@ have its version: [a tree has one](user-classes.md#one-layout-a-version).
 ## Two programs at once
 
 The file is locked while it is updated. A second `FileWriter::update` fails at once with an
-`Io` error rather than waiting or corrupting. Programs that only read are not
+`Io` error rather than waiting or corrupting. Where files cannot be locked (some network
+filesystems), the update is refused: update a copy on a local disk. Programs that only read are not
 blocked on Unix, where the lock is advisory: they see the file as it was. On
 Windows the lock keeps every other program out until the update is done.
 

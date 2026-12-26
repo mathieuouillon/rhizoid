@@ -191,9 +191,9 @@ tokio::task::spawn_blocking(move || {
 
 ## Details
 
-- Each range is one `get`, at most ten at a time. `object_store`'s own
-  `get_ranges` is not used: it merges across 1 MiB gaps, which on interleaved
-  baskets may fetch most of a file. Coalescing happens within
+- Each range is one `get`, or one for each 8 MiB of it, at most ten at a time.
+  `object_store`'s own `get_ranges` is not used: it merges across 1 MiB gaps, which on
+  interleaved baskets may fetch most of a file. Coalescing happens within
   [rhizoid's bounds](remote-files.md#coalescing).
 - Every request carries the `ETag` seen at open, so a file replaced meanwhile is
   an error.

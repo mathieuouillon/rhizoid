@@ -30,7 +30,13 @@ async fn read_column<H: SyncReadable, S: AsyncSource>(
 ) -> Result<Column> {
     let runs = selection.resolve(handle.num_entries_()).unwrap_or_default();
     let first = handle.plan(name, wanted, &runs);
+    // Whether a fetch came before the next run: before all but a first of
+    // which nothing is planned.
+    let mut fetched = !first.is_empty();
     drive(source, handle.file_len(), first, |s| {
+        if core::mem::replace(&mut fetched, true) {
+            handle.count_requests(1);
+        }
         read(&handle.with_source(s), name, selection.clone())
     })
     .await
@@ -121,6 +127,19 @@ impl<S: AsyncSource> AsyncTree<S> {
     /// (see [`Tree::find_branch`]).
     pub fn find_branch(&self, name: &str) -> Option<&Branch> {
         self.tree.find_branch(name)
+    }
+
+    /// The branch that counts each of these columns, of those that have one
+    /// (see [`Tree::counters`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::counters`].
+    pub fn counters<N: AsRef<str>>(
+        &self,
+        columns: impl IntoIterator<Item = N>,
+    ) -> Result<Vec<(String, String)>> {
+        self.tree.counters(columns)
     }
 
     /// The entry ranges of the clusters.

@@ -11,11 +11,12 @@ use std::sync::Arc;
 use futures_core::Stream;
 use rhizoid_source::FileOffset;
 
-use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS, Prefetched, normalize, within};
+use super::{AsyncRNTuple, AsyncSource, AsyncTree, MAX_ROUNDS};
 use crate::columnar::Batch;
 use crate::core::error::{Error, ErrorKind, Result};
 use crate::element::{Row, TupleRow, rows_of};
 use crate::ntuple::RNTuple;
+use crate::read::prefetch::{Prefetched, normalize, within};
 use crate::read::{Readable, ReaderBuilder, Request, SyncReadable, read_batch};
 use crate::tree::Tree;
 
@@ -175,7 +176,9 @@ impl<H: AsyncReadable> BatchStream<H> {
         ranges: Vec<Range<FileOffset>>,
         round: usize,
     ) {
-        let fetch = self.handle.parts().1.fetch(ranges.clone());
+        let (sync, source) = self.handle.parts();
+        sync.count_requests(1);
+        let fetch = source.fetch(ranges.clone());
         self.state = State::Fetching {
             runs,
             store,

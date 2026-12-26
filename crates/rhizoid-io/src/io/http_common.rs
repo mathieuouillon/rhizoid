@@ -13,6 +13,12 @@ use reqwest::header::{
 };
 
 /// How an HTTP source retries and splits its requests.
+///
+/// A read of more than 8 MiB is made of several requests, one after another,
+/// whatever the options: a request has a timeout, for its whole answer
+/// (`HttpPoolOptions::timeout`, 30 s). So a
+/// link must carry 280 kB/s for each read made at a time: 2.2 MB/s for
+/// `par_batches` on 8 threads. On a slower one, give more time.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HttpOptions {
     pub(super) retries: u32,
@@ -60,7 +66,7 @@ impl HttpOptions {
     }
 
     /// Single-range requests run in parallel, at most this many (at least
-    /// 1). The default is 10.
+    /// 1), for at most 8 MiB together. The default is 10.
     #[must_use]
     pub fn max_parallel(mut self, n: usize) -> Self {
         self.max_parallel = n.max(1);
@@ -73,6 +79,16 @@ impl HttpOptions {
         self.multi_range = yes;
         self
     }
+
+    /// The most ranges to ask for at a time: in one request (`multi`), or
+    /// one in each.
+    pub(super) fn ranges_at_once(self, multi: bool) -> usize {
+        if multi {
+            self.max_ranges_per_request
+        } else {
+            usize::MAX
+        }
+    }
 }
 
 /// Why an attempt failed.
@@ -80,6 +96,17 @@ pub(super) enum Failure {
     /// Worth retrying, after at least this long.
     Retry(io::Error, Option<Duration>),
     Fatal(io::Error),
+}
+
+/// Refuses ranges past the end of a file of `len` bytes.
+pub(super) fn in_file(ranges: &[Range<u64>], len: u64) -> io::Result<()> {
+    match ranges.iter().find(|r| r.end > len) {
+        Some(r) => Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("{r:?} is beyond the {len} bytes of the file"),
+        )),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> io::Error {

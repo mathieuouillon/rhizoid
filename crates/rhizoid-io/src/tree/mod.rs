@@ -53,7 +53,7 @@ use crate::core::error::{
 };
 use crate::core::names::instead;
 use crate::file::File;
-use crate::read::EntrySelection;
+use crate::read::{EntrySelection, inside};
 use crate::streamer::{
     self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
     Scalars, StreamerInfo, StreamerSet, Value, deeper,
@@ -234,7 +234,9 @@ struct Stats {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReadStats {
-    /// Calls to the source (`read_ranges`), one per branch read.
+    /// Calls to the source (`read_ranges`) for baskets: one for a batch of
+    /// several branches, and one for each branch when they are read alone or
+    /// from a file on a local disk (`File::open`).
     pub requests: u64,
     /// Baskets fetched and decoded.
     pub baskets: u64,
@@ -1714,6 +1716,50 @@ impl Tree {
         found
     }
 
+    /// The branch that counts each of these columns, of those that are lists
+    /// of numbers behind a counter (`Muon_pt[nMuon]/F`): pairs of the column
+    /// and its counter, what [`TreeOptions::counters`] takes to write them
+    /// as they are here.
+    ///
+    /// ```
+    /// use rhizoid_io::{File, ReadOptions};
+    /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
+    /// let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// let counters = tree.counters(["f32", "jet_pt"])?;
+    /// assert_eq!(counters, [("jet_pt".to_owned(), "njet_pt".to_owned())]);
+    /// # Ok::<(), rhizoid_io::Error>(())
+    /// ```
+    ///
+    /// A counter that shares its branch with other leaves (`n/I:x/F`) goes
+    /// by its leaf's name. The lists of a `std::vector` branch have none.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a column the tree does not have.
+    pub fn counters<N: AsRef<str>>(
+        &self,
+        columns: impl IntoIterator<Item = N>,
+    ) -> Result<Vec<(String, String)>> {
+        let mut out = Vec::new();
+        for name in columns {
+            let name = name.as_ref();
+            let branch = self.branch_or_err(name)?;
+            let Some(leaf) = branch.leaves.first().and_then(Leaf::count_leaf) else {
+                continue;
+            };
+            // What is not a list of numbers is not written behind a counter.
+            if !branch.field_type().is_ok_and(|ty| write::is_counted(&ty)) {
+                continue;
+            }
+            let counter = match self.counter(branch, leaf) {
+                Some(b) if b.leaves.len() == 1 => b.unique_name(),
+                _ => leaf,
+            };
+            out.push((name.to_owned(), counter.to_owned()));
+        }
+        Ok(out)
+    }
+
     /// The entry ranges of the clusters: reading whole clusters reads whole
     /// baskets.
     pub fn clusters(&self) -> &[Range<u64>] {
@@ -1729,6 +1775,11 @@ impl Tree {
             bytes_read: s.bytes_read.load(Ordering::Relaxed),
             bytes_decompressed: s.bytes_decompressed.load(Ordering::Relaxed),
         }
+    }
+
+    /// Counts `n` calls to the source.
+    pub(crate) fn count_requests(&self, n: u64) {
+        self.inner.stats.requests.fetch_add(n, Ordering::Relaxed);
     }
 
     /// Where each name is, found at the first look.
@@ -1974,19 +2025,10 @@ impl Tree {
                     if basket.offsets.is_none() {
                         self.offsets_from_counter(branch, &interp, &b.entries, &mut basket)?;
                     }
-                    for r in runs
-                        .iter()
-                        .filter(|r| r.start < b.entries.end && r.end > b.entries.start)
-                    {
-                        let lo = usize::try_from(r.start.max(b.entries.start) - b.entries.start)
-                            .unwrap_or(0);
-                        let hi = usize::try_from(r.end.min(b.entries.end) - b.entries.start)
-                            .unwrap_or(0);
-                        let pushed = out.push(&basket, lo, hi);
-                        match at {
-                            Some(seek) => pushed.context(Context::Offset(seek))?,
-                            None => pushed?,
-                        }
+                    let pushed = out.push(&basket, &b.entries, runs);
+                    match at {
+                        Some(seek) => pushed.context(Context::Offset(seek))?,
+                        None => pushed?,
                     }
                 }
             }
@@ -2185,7 +2227,7 @@ struct Need<'t> {
 }
 
 /// The entries in any of `runs`, sorted and disjoint.
-fn union(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
+pub(crate) fn union(mut runs: Vec<Range<u64>>) -> Vec<Range<u64>> {
     runs.sort_unstable_by_key(|r| r.start);
     runs.dedup_by(|next, run| {
         let meet = next.start <= run.end;
@@ -2285,9 +2327,11 @@ impl Tree {
         let records = if ranges.is_empty() {
             Vec::new()
         } else {
+            if !file.is_prefetched() {
+                self.count_requests(1);
+            }
             file.source().read_ranges(&ranges)?
         };
-        self.inner.stats.requests.fetch_add(1, Ordering::Relaxed);
         Ok(records.into_iter())
     }
 
@@ -2718,11 +2762,29 @@ impl Builder {
         }
     }
 
-    fn push(&mut self, basket: &basket::Basket, lo: usize, hi: usize) -> Result<()> {
+    /// Takes the entries of `runs` (sorted, disjoint) that are in `basket`,
+    /// which holds `entries`. The basket counts against the read budget
+    /// once, however many runs there are: they have no entry in common, so
+    /// all of them together take no more than it holds.
+    fn push(
+        &mut self,
+        basket: &basket::Basket,
+        entries: &Range<u64>,
+        runs: &[Range<u64>],
+    ) -> Result<()> {
+        self.cx.spend(basket.uncompressed)?;
+        for r in inside(runs, entries) {
+            let lo = usize::try_from(r.start - entries.start).unwrap_or(0);
+            let hi = usize::try_from(r.end - entries.start).unwrap_or(0);
+            self.push_run(basket, lo, hi)?;
+        }
+        Ok(())
+    }
+
+    fn push_run(&mut self, basket: &basket::Basket, lo: usize, hi: usize) -> Result<()> {
         if let Some(e) = self.expected.take() {
             self.reserve(&e, basket, lo, hi);
         }
-        self.cx.spend(basket.uncompressed)?;
         let header = self.header;
         match &mut self.kind {
             Kind::Jagged {

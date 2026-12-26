@@ -40,6 +40,7 @@ use std::sync::Arc;
 use rhizoid_source::{FileOffset, ReadAt};
 
 pub(crate) mod chain;
+pub(crate) mod prefetch;
 
 pub use chain::{ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part};
 
@@ -186,14 +187,15 @@ impl EntrySelection {
     /// is the `k`-th entry selected here (parquet's `RowSelection::and_then`).
     #[must_use]
     pub fn and_then(&self, other: &Self) -> Self {
-        let outer = self.intervals();
+        let mut outer = self.intervals().into_iter().peekable();
         let mut out = Vec::new();
+        // One walk over the outer intervals, counting selected entries: the
+        // next of the others starts where the last one ended, or after.
+        let mut seen = 0_u64;
         for (r0, r1) in other.intervals() {
-            // Walk the outer intervals, counting selected entries.
-            let mut seen = 0_u64;
-            for &(a, b) in &outer {
-                let len = b - a;
-                let (lo, hi) = (r0.max(seen), r1.min(seen.saturating_add(len)));
+            while let Some(&(a, b)) = outer.peek() {
+                let after = seen.saturating_add(b - a);
+                let (lo, hi) = (r0.max(seen), r1.min(after));
                 if lo < hi {
                     let end = if b == u64::MAX && hi == r1 && r1 == u64::MAX {
                         u64::MAX
@@ -202,10 +204,11 @@ impl EntrySelection {
                     };
                     out.push((a + (lo - seen), end));
                 }
-                seen = seen.saturating_add(len);
-                if seen >= r1 {
+                if after >= r1 {
                     break;
                 }
+                seen = after;
+                outer.next();
             }
         }
         Self {
@@ -264,6 +267,26 @@ impl EntrySelection {
         }
         Ok(out)
     }
+}
+
+/// Those of `runs` (sorted) that have a part in `span`, or are empty inside
+/// it: found without a walk over the runs before it, or after it.
+pub(crate) fn touching<'a>(
+    runs: &'a [Range<u64>],
+    span: &'a Range<u64>,
+) -> impl Iterator<Item = &'a Range<u64>> + use<'a> {
+    runs.get(runs.partition_point(|r| r.end <= span.start)..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|r| r.start < span.end)
+}
+
+/// The parts of `runs` (sorted, disjoint) that are in `span`.
+pub(crate) fn inside<'a>(
+    runs: &'a [Range<u64>],
+    span: &'a Range<u64>,
+) -> impl Iterator<Item = Range<u64>> + use<'a> {
+    touching(runs, span).map(|r| r.start.max(span.start)..r.end.min(span.end))
 }
 
 impl From<Range<u64>> for EntrySelection {
@@ -432,12 +455,19 @@ pub(crate) fn read_columns<H: SyncReadable, T: ColumnTypes>(
     let runs = selection.resolve(handle.num_entries_())?;
     let names = names.as_ref();
     check_columns::<H, T>(handle, names)?;
-    let columns = names
-        .iter()
-        .zip(T::each())
-        .map(|(name, (_, _, values))| handle.read_column(name, wanted_of(values), &runs))
-        .collect::<Result<_>>()?;
-    T::from_columns(columns)
+    let columns = requests::<T>(names);
+    T::from_columns(prefetch::at_once(handle, &columns, &runs, |handle| {
+        read_each(handle, &columns, &runs)
+    })?)
+}
+
+/// The columns `names`, each read as its type of `T`.
+fn requests<T: ColumnTypes>(names: &[&str]) -> Vec<Request> {
+    let request = |(name, (_, _, values)): (&&str, _)| Request {
+        name: (*name).to_owned(),
+        wanted: wanted_of(values),
+    };
+    names.iter().zip(T::each()).map(request).collect()
 }
 
 /// Reads one column as `T`, of a tree, an `RNTuple`, a chain or their async
@@ -639,6 +669,27 @@ pub trait SyncReadable: Readable {
     /// The byte ranges reading `name` as `wanted` over `runs` fetches.
     #[doc(hidden)]
     fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>>;
+    /// The same, in steps: what step `step` fetches, which may read what
+    /// the ones before it fetched to say where it is. `None` past the last;
+    /// an error if the source fails.
+    #[doc(hidden)]
+    fn plan_step(
+        &self,
+        name: &str,
+        wanted: Wanted,
+        runs: &[Range<u64>],
+        step: usize,
+    ) -> Result<Option<Vec<Range<FileOffset>>>> {
+        Ok((step == 0).then(|| self.plan(name, wanted, runs)))
+    }
+    /// The source to fetch the bytes of several columns from in one call, if
+    /// it is one where that may be quicker.
+    #[doc(hidden)]
+    fn batch_source(&self) -> Option<Arc<dyn ReadAt>>;
+    /// Counts `n` requests made for a handle of
+    /// [`with_source`](Self::with_source), where they are counted.
+    #[doc(hidden)]
+    fn count_requests(&self, _n: u64) {}
     /// The size of the file.
     #[doc(hidden)]
     fn file_len(&self) -> u64;
@@ -727,6 +778,12 @@ impl SyncReadable for Tree {
         branch
             .map(|b| Tree::plan(self, b, whole, runs))
             .unwrap_or_default()
+    }
+    fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
+        self.file().batch_source()
+    }
+    fn count_requests(&self, n: u64) {
+        Tree::count_requests(self, n);
     }
     fn file_len(&self) -> u64 {
         self.file().len()
@@ -1017,14 +1074,8 @@ impl<H: Readable> ReaderBuilder<H> {
                 }
                 clusters
                     .iter()
-                    .map(|c| {
-                        runs.iter()
-                            .filter_map(|r| {
-                                let (a, b) = (r.start.max(c.start), r.end.min(c.end));
-                                (a < b).then_some(a..b)
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    .filter(|c| !c.is_empty())
+                    .map(|c| inside(&runs, c).collect::<Vec<_>>())
                     .filter(|b| !b.is_empty())
                     .collect()
             }
@@ -1054,6 +1105,12 @@ impl<H: Readable> ReaderBuilder<H> {
 
 impl<H: SyncReadable> ReaderBuilder<H> {
     /// The reader: an iterator of batches, read on demand.
+    ///
+    /// The bytes of a batch of several columns are fetched together, before
+    /// any is decoded, and are in memory until all are: those of one batch
+    /// at a time. A file on a local disk ([`File::open`](crate::File::open))
+    /// is read a column at a time. An `RNTuple`'s cluster read in part takes
+    /// one more request for each level of collections or strings.
     ///
     /// # Errors
     ///
@@ -1098,7 +1155,8 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     }
 
     /// The batches, read in parallel on the current rayon pool, in
-    /// order.
+    /// order. Each is fetched as [`build`](Self::build) says: about as many
+    /// are in memory at once as there are threads.
     ///
     /// # Errors
     ///
@@ -1114,7 +1172,7 @@ impl<H: SyncReadable> ReaderBuilder<H> {
         let (handle, columns, plan) = self.checked()?.into_plan();
         Ok(plan
             .into_par_iter()
-            .map(move |runs| read_batch(&handle, &columns, runs)))
+            .map(move |runs| fetch_batch(&handle, &columns, runs)))
     }
 
     /// Typed rows, read in parallel on the current rayon pool, a batch at a
@@ -1162,7 +1220,7 @@ impl<H: SyncReadable> ReaderBuilder<H> {
         let (handle, columns, plan) = self.checked()?.into_plan();
         Ok(plan
             .into_par_iter()
-            .flat_map_iter(move |runs| rows_in(read_batch(&handle, &columns, runs), &absent)))
+            .flat_map_iter(move |runs| rows_in(fetch_batch(&handle, &columns, runs), &absent)))
     }
 }
 
@@ -1187,17 +1245,38 @@ fn batch_rows<R: Row>(batch: Batch, absent: &[usize]) -> Result<Vec<R>> {
     rows_of::<R>(len, columns, absent)
 }
 
+/// Each of `columns` over `runs`, one after the other.
+fn read_each<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: &[Range<u64>],
+) -> Result<Vec<Column>> {
+    columns
+        .iter()
+        .map(|c| handle.read_column(&c.name, c.wanted, runs))
+        .collect()
+}
+
+/// Reads one batch, its bytes fetched first, in one request.
+fn fetch_batch<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: Vec<Range<u64>>,
+) -> Result<Batch> {
+    prefetch::at_once(handle, columns, &runs.clone(), |handle| {
+        read_batch(handle, columns, runs)
+    })
+}
+
 /// Reads one batch: every column over `runs`.
 pub(crate) fn read_batch<H: SyncReadable>(
     handle: &H,
     columns: &[Request],
     runs: Vec<Range<u64>>,
 ) -> Result<Batch> {
-    let mut out = Vec::with_capacity(columns.len());
-    for Request { name, wanted } in columns {
-        out.push((name.clone(), handle.read_column(name, *wanted, &runs)?));
-    }
-    Ok(Batch::new(runs, out))
+    let read = read_each(handle, columns, &runs)?;
+    let names = columns.iter().map(|c| c.name.clone());
+    Ok(Batch::new(runs, names.zip(read).collect()))
 }
 
 /// Batches of entries, read one at a time; made by
@@ -1222,7 +1301,7 @@ impl<H: SyncReadable> Iterator for Reader<H> {
 
     fn next(&mut self) -> Option<Result<Batch>> {
         let runs = self.plan.next()?;
-        Some(read_batch(&self.handle, &self.columns, runs))
+        Some(fetch_batch(&self.handle, &self.columns, runs))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -1314,6 +1393,10 @@ impl Tree {
 
     /// Reads several branches over a selection of entries, each as its own
     /// type; every type is checked before anything is read.
+    ///
+    /// Their compressed bytes are fetched together, and are in memory until
+    /// all are decoded; but those of a file on a local disk
+    /// ([`File::open`](crate::File::open)), read a branch at a time.
     ///
     /// ```
     /// use rhizoid_io::columnar::Jagged;
@@ -1440,6 +1523,20 @@ mod tests {
 
     fn runs(s: &EntrySelection, total: u64) -> Vec<Range<u64>> {
         s.resolve(total).expect("resolve")
+    }
+
+    /// The parts of runs in a span are cut at its ends; a run that only
+    /// touches it has none in it.
+    #[test]
+    fn parts_of_runs_inside_a_span() {
+        let runs = [0..3, 5..8, 10..12, 14..20];
+        let cut = |span: Range<u64>| inside(&runs, &span).collect::<Vec<_>>();
+        assert_eq!(cut(0..20), runs);
+        assert_eq!(cut(6..11), [6..8, 10..11]);
+        assert_eq!(cut(3..5), []);
+        assert_eq!(cut(8..14), core::slice::from_ref(&(10..12)));
+        assert_eq!(cut(16..18), core::slice::from_ref(&(16..18)));
+        assert_eq!(cut(20..30), []);
     }
 
     #[test]

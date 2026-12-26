@@ -253,7 +253,8 @@ object of ROOT's classes (`TBranchObject`) read as objects.
 ## What a read costs
 
 Only the baskets that hold selected entries of the branch are fetched, with one
-request, then decompressed. `read_stats` counts:
+request, then decompressed. Several branches read together from a remote file are
+[one request too](remote-files.md#one-request-a-batch). `read_stats` counts:
 
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));

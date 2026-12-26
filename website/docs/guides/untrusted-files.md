@@ -37,6 +37,8 @@ match File::open("upload.root", options) {
 
 `max_object_bytes` sets the first to anything else; the second is 8 times it. A read
 that goes past it fails with `LimitExceeded`: read fewer entries at a time.
+Entries picked here and there take no more of it than a read of every entry: a
+basket or a page counts once, however many runs of entries are taken from it.
 `max_deep_threads` sets the third (see below).
 
 ## What you still have to bound

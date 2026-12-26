@@ -105,13 +105,30 @@ fn async_handles_give_the_title_and_the_description() {
 }
 
 #[test]
+fn async_trees_say_what_counts_their_lists() {
+    let sink = MemorySink::new();
+    let f = FileWriter::create_in(sink.clone(), "lists.root", WriteOptions::new()).expect("create");
+    f.put_tree(
+        "t",
+        [("x", vec![vec![1.0_f64], vec![]].into())],
+        TreeOptions::new().counters([("x", "n")]),
+    )
+    .expect("a tree");
+    f.finish().expect("finish");
+    let file = block_on(File::open_async(sink.take(), ReadOptions::new())).expect("open");
+    let tree = block_on(file.tree("t")).expect("tree");
+    let counters = tree.counters(["n", "x"]).expect("counters");
+    assert_eq!(counters, [("x".to_owned(), "n".to_owned())]);
+}
+
+#[test]
 fn reads_through_an_async_tree_are_counted() {
     let file = block_on(File::open_async(file(), ReadOptions::new())).expect("open");
     let tree = block_on(file.tree("t")).expect("tree");
     let before = tree.read_stats();
     block_on(tree.read("x", ..)).expect("read");
     let after = tree.read_stats();
-    assert!(after.requests > before.requests, "{after:?}");
+    assert_eq!(after.requests - before.requests, 1, "{after:?}");
     assert!(after.baskets > before.baskets, "{after:?}");
     assert!(after.bytes_read > before.bytes_read, "{after:?}");
     assert!(

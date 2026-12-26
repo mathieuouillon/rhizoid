@@ -11,7 +11,7 @@ use std::future::Future;
 use std::io;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -157,7 +157,9 @@ async fn wait_reply(ticket: &Ticket, timeout: Duration) -> io::Result<Reply> {
 #[derive(Debug)]
 pub struct AsyncXrootdSource {
     core: Arc<Core>,
-    connecting: Mutex<Option<Arc<Latch<Connected>>>>,
+    /// The connection attempt under way, held by who makes or awaits it:
+    /// kept here, its result would keep a replaced connection open.
+    connecting: Mutex<Weak<Latch<Connected>>>,
 }
 
 impl AsyncXrootdSource {
@@ -182,7 +184,7 @@ impl AsyncXrootdSource {
         .map_err(|s| io::Error::new(s.kind, s.message))?;
         Ok(Self {
             core: Arc::new(Core::new(start, url, options, first)),
-            connecting: Mutex::new(None),
+            connecting: Mutex::new(Weak::new()),
         })
     }
 
@@ -194,13 +196,14 @@ impl AsyncXrootdSource {
     /// The live session, or a new one (one connection attempt at a time,
     /// awaited by every read that needs it).
     async fn session(&self) -> Result<Arc<Session>, Failure> {
-        if let Some(s) = self.core.current() {
-            return Ok(s);
-        }
         let latch = {
+            // Locked first: an attempt that ended meanwhile is seen.
             let mut c = lock(&self.connecting);
-            match &*c {
-                Some(l) if !l.is_set() => Arc::clone(l),
+            if let Some(s) = self.core.current() {
+                return Ok(s);
+            }
+            match c.upgrade() {
+                Some(l) if !l.is_set() => l,
                 _ => {
                     let l = Arc::new(Latch::new());
                     let (core, done) = (Arc::clone(&self.core), Arc::clone(&l));
@@ -214,7 +217,7 @@ impl AsyncXrootdSource {
                             done.set(r);
                         })
                         .map_err(Failure::Retry)?;
-                    *c = Some(Arc::clone(&l));
+                    *c = Arc::downgrade(&l);
                     l
                 }
             }
@@ -229,7 +232,6 @@ impl AsyncXrootdSource {
         results: &mut [Option<Vec<Bytes>>],
     ) -> Result<(), Failure> {
         let todo: Vec<usize> = (0..ops.len()).filter(|&i| results[i].is_none()).collect();
-        let timeout = self.core.options.timeout;
         for window in todo.chunks(self.core.options.max_in_flight) {
             let mut tickets = Vec::with_capacity(window.len());
             for &i in window {
@@ -240,30 +242,44 @@ impl AsyncXrootdSource {
                     .map_err(transport)?;
                 tickets.push((i, t));
             }
-            for (i, mut ticket) in tickets {
-                let op = &ops[i];
-                let mut waits = 0;
-                loop {
-                    let reply = wait_reply(&ticket, timeout).await.map_err(transport)?;
-                    match proto::classify(reply.status, reply.body, &session.url) {
-                        Outcome::Done(body) => {
-                            results[i] = Some(op.decode(body, session.fh)?);
-                            break;
-                        }
-                        Outcome::Wait(d) if waits < MAX_WAITS => {
-                            waits += 1;
-                            Delay::new(d).await;
-                            ticket = session
-                                .conn
-                                .submit(op.max_body(), |sid| op.request(sid, session.fh))
-                                .map_err(transport)?;
-                        }
-                        other => return Err(outcome_failure(other)),
-                    }
+            let mut refused = Ok(());
+            for (i, ticket) in tickets {
+                match self.answer(session, &ops[i], ticket).await? {
+                    Ok(parts) => results[i] = Some(parts),
+                    Err(Failure::Retry(e)) => refused = Err(Failure::Retry(e)),
+                    Err(other) => return Err(other),
                 }
             }
+            refused?;
         }
         Ok(())
+    }
+
+    /// As `answer` of the blocking source.
+    async fn answer(
+        &self,
+        session: &Session,
+        op: &Op,
+        mut ticket: Ticket,
+    ) -> Result<Result<Vec<Bytes>, Failure>, Failure> {
+        let mut waits = 0;
+        loop {
+            let reply = wait_reply(&ticket, self.core.options.timeout)
+                .await
+                .map_err(transport)?;
+            match proto::classify(reply.status, reply.body, &session.url) {
+                Outcome::Done(body) => return Ok(op.decode(body, session.fh)),
+                Outcome::Wait(d) if waits < MAX_WAITS => {
+                    waits += 1;
+                    Delay::new(d).await;
+                    ticket = session
+                        .conn
+                        .submit(op.max_body(), |sid| op.request(sid, session.fh))
+                        .map_err(transport)?;
+                }
+                other => return Ok(Err(outcome_failure(other))),
+            }
+        }
     }
 
     async fn run(&self, ops: &[Op]) -> io::Result<Vec<Vec<Bytes>>> {

@@ -24,6 +24,7 @@ use crate::streamer::{
     self, Decoder, DynObject, FromDyn, OnMismatch, StreamerInfo, StreamerSet, Value,
 };
 use crate::tree::Tree;
+use crate::url_hint::{PathUse, hint_url};
 
 /// How tolerant reading is.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -374,12 +375,12 @@ pub(crate) fn fetch(
     file_len: u64,
 ) -> Result<bytes::Bytes> {
     match at.checked_add(len) {
-        Some(end) if end.get() <= file_len => Ok(source.read_at(at..end)?),
+        Some(end) if end.get() <= file_len => source.read_at(at..end).map_err(Error::from),
         _ => Err(Error::unexpected_eof(format!(
             "{len} bytes at {at} are past the end of the file ({file_len} bytes)"
-        ))
-        .with_context(Context::Offset(at))),
+        ))),
     }
+    .context(Context::Offset(at))
 }
 
 /// A source with parts of it in memory, in file order.
@@ -484,6 +485,19 @@ pub struct File {
     /// Outside `inner`, so a handle can be pointed at another source of the
     /// same bytes ([`File::with_source`]).
     source: Arc<dyn ReadAt>,
+    kind: SourceKind,
+}
+
+/// What a file's source is, for how a batch asks it for bytes.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SourceKind {
+    /// A file on a local disk ([`File::open`]), which is read a range at a time, however many
+    /// are asked for at once.
+    Disk,
+    /// Any other, which may take a round trip for each call.
+    Any,
+    /// Bytes fetched before; whoever fetches them counts the requests.
+    Prefetched,
 }
 
 /// The keys of a directory, in the order of its key list, and (once a key
@@ -579,9 +593,19 @@ impl File {
     ///
     /// I/O errors, `NotRootFile`, or `Malformed` if the header or root
     /// directory cannot be decoded. Unclosed or truncated files are recovered
-    /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set.
+    /// (see [`File::diagnostics`]) unless [`Strictness::Strict`] is set. A
+    /// read that fails is an error in either mode, never taken for damage.
+    /// The error for a URL says what opens it.
     pub fn open(path: impl AsRef<Path>, options: ReadOptions) -> Result<Self> {
-        let path = path.as_ref();
+        Self::open_local(path.as_ref(), PathUse::Open, options)
+    }
+
+    /// [`File::open`], for a call that has another way to take a URL.
+    pub(crate) fn open_local(
+        path: &Path,
+        given_for: PathUse,
+        options: ReadOptions,
+    ) -> Result<Self> {
         let f = std::fs::File::open(path).map_err(|e| {
             // `FILE:path`, which names an object in a file.
             let target = path.to_str().unwrap_or_default();
@@ -591,10 +615,11 @@ impl File {
                     "no file `{target}`; `{inside}` in `{file}` is opened by the file, then by name"
                 ));
             }
-            at_path("open", path, e)
+            hint_url(path, given_for, at_path("open", path, e))
         })?;
-        let file = Self::from_arc(Arc::new(f), options)
+        let mut file = Self::from_arc(Arc::new(f), options)
             .map_err(|e| e.with_context(Context::file(path)))?;
+        file.kind = SourceKind::Disk;
         // Others are found next to it, from where it is now: a later
         // change of the current directory changes nothing. A path that is
         // no string is nowhere.
@@ -755,8 +780,9 @@ impl File {
 
     pub(crate) fn from_arc(source: Arc<dyn ReadAt>, options: ReadOptions) -> Result<Self> {
         let len = source.len()?;
-        let probe =
-            source.read_at(FileOffset::new(0)..FileOffset::new(len.min(FileHeader::PROBE_LEN)))?;
+        let probe = len.min(FileHeader::PROBE_LEN);
+        let probe = fetch(&*source, FileOffset::new(0), probe, len)
+            .map_err(|e| e.reading("the file header"))?;
         let mut header = FileHeader::decode(&probe)?;
 
         // The TFile key at fBEGIN: key header, then TNamed (name, title), then
@@ -783,6 +809,11 @@ impl File {
         let keys = match read_keys(&*source, &root_dir, len, header.end, limit) {
             Ok(keys) => keys,
             Err(e) => {
+                // What was not read may be whole: only bytes that are there,
+                // and wrong, are recovered from.
+                if e.source_failed() {
+                    return Err(e);
+                }
                 let damage = matches!(e.kind(), ErrorKind::Malformed | ErrorKind::UnexpectedEof);
                 if options.strictness == Strictness::Strict && !damage {
                     return Err(e);
@@ -793,7 +824,7 @@ impl File {
                         format!("the key list is unreadable and recovery is disabled: {e}"),
                     ));
                 }
-                let (keys, info) = recover(&*source, &header, &root_dir, len);
+                let (keys, info) = recover(&*source, &header, &root_dir, len)?;
                 if let Some(info) = info {
                     header.seek_info = info.seek_key;
                     header.nbytes_info = info.nbytes;
@@ -809,6 +840,7 @@ impl File {
 
         Ok(Self {
             source,
+            kind: SourceKind::Any,
             inner: Arc::new(Inner {
                 len,
                 header,
@@ -888,12 +920,25 @@ impl File {
         &*self.source
     }
 
-    /// The same file, reading its bytes from `source` instead: the async
-    /// driver points handles at the bytes it has fetched.
+    /// The source, if fetching the bytes of several columns from it in one
+    /// call may be quicker than in one for each: none of a local disk, where
+    /// it would only hold them in memory for longer.
+    pub(crate) fn batch_source(&self) -> Option<Arc<dyn ReadAt>> {
+        (self.kind != SourceKind::Disk).then(|| Arc::clone(&self.source))
+    }
+
+    /// Whether it reads bytes fetched before ([`File::with_source`]).
+    pub(crate) fn is_prefetched(&self) -> bool {
+        self.kind == SourceKind::Prefetched
+    }
+
+    /// The same file, reading its bytes from `source` instead: a batch and
+    /// an async read point handles at the bytes they have fetched.
     pub(crate) fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
             source,
+            kind: SourceKind::Prefetched,
         }
     }
 
@@ -1111,7 +1156,8 @@ impl File {
             if let Step::Record(key) = step {
                 records.push((key.seek_key.get(), key.nbytes));
             }
-        });
+            Ok(())
+        })?;
         match stopped {
             Some(e) => Err(e),
             None => Ok(records),
@@ -1266,7 +1312,18 @@ impl File {
     }
 
     /// Walks every record in the file and checks it: key headers, gap
-    /// markers, and decompression of every record's data.
+    /// markers, and decompression of every record's data. A file that
+    /// opening had to recover, as it was not closed or is truncated, is not
+    /// sound, even if no record in it is damaged: the report says so in
+    /// [`CheckReport::recovered`]. Neither is one that opened without
+    /// recovery but whose list of free space is missing or older than its
+    /// header, as in a file that ROOT saved with `AutoSave("SaveSelf")` and
+    /// did not close: that is one of [`CheckReport::errors`].
+    ///
+    /// The walk ends where the header says the file does, which in a file
+    /// that was not closed may be before records that recovery found. Bytes
+    /// after that end are not checked, and are no error: a writer that was
+    /// stopped leaves them after a file that was whole when last saved.
     ///
     /// # Errors
     ///
@@ -1275,51 +1332,71 @@ impl File {
     pub fn check(&self) -> Result<CheckReport> {
         let h = &self.inner.header;
         let end = FileOffset::new(h.end.get().min(self.inner.len));
-        let mut report = CheckReport::default();
-        let free = if h.seek_free.get() > 0 {
-            match self.read_free_list() {
-                Ok(segments) => segments,
-                Err(e) => {
-                    report.errors.push((h.seek_free, format!("free list: {e}")));
-                    Vec::new()
-                }
+        let mut report = CheckReport {
+            recovered: self
+                .diagnostics()
+                .into_iter()
+                .find(|d| d.kind() == DiagnosticKind::Recovered),
+            ..CheckReport::default()
+        };
+        let free = match self.free_list() {
+            Ok(segments) if report.recovered.is_some() || self.free_list_is_current(&segments) => {
+                segments
             }
-        } else {
-            Vec::new()
+            // Its segments would hide the records written since.
+            Ok(_) => {
+                report.errors.push((
+                    h.seek_free,
+                    format!(
+                        "the file was not closed, and what was written after its last save is \
+                         lost: it has no list of free space for its end, {}",
+                        h.end
+                    ),
+                ));
+                Vec::new()
+            }
+            Err(e) if e.source_failed() => return Err(e),
+            Err(e) => {
+                report.errors.push((h.seek_free, format!("free list: {e}")));
+                Vec::new()
+            }
         };
         report.free_segments = u64::try_from(free.len()).unwrap_or(u64::MAX);
-        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| match s {
-            Step::Gap { len } => {
-                report.gaps += 1;
-                report.gap_bytes += len;
-            }
-            // An RNTuple blob holds what its metadata describes, not
-            // one object: ROOT packs a cluster's pages, each compressed
-            // on its own and followed by its checksum, into one blob
-            // whose `ObjLen` is their uncompressed total. Its bytes
-            // only have to be there; `rntuple` reads check the pages.
-            Step::Record(key) if key.class_name == "RBlob" => {
-                report.records += 1;
-                if let Err(e) = fetch(
-                    &*self.source,
-                    key.seek_key,
-                    u64::from(key.nbytes),
-                    self.inner.len,
-                ) {
-                    report.errors.push((key.seek_key, e.to_string()));
+        let stopped = walk(&*self.source, h.begin(), end, &free, &mut |s| {
+            let (at, read) = match s {
+                Step::Gap { len } => {
+                    report.gaps += 1;
+                    report.gap_bytes += len;
+                    return Ok(());
                 }
-            }
-            Step::Record(key) => {
-                report.records += 1;
-                if key.is_compressed() {
-                    report.compressed += 1;
+                // An RNTuple blob holds what its metadata describes, not
+                // one object: ROOT packs a cluster's pages, each compressed
+                // on its own and followed by its checksum, into one blob
+                // whose `ObjLen` is their uncompressed total. Its bytes
+                // only have to be there; `rntuple` reads check the pages.
+                Step::Record(key) if key.class_name == "RBlob" => {
+                    report.records += 1;
+                    let nbytes = u64::from(key.nbytes);
+                    let read = fetch(&*self.source, key.seek_key, nbytes, self.inner.len);
+                    let read = read.map_err(|e| e.reading("an RNTuple blob"));
+                    (key.seek_key, read.map(|_| ()))
                 }
-                let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
-                if let Err(e) = self.read_object(&key, &label) {
-                    report.errors.push((key.seek_key, e.to_string()));
+                Step::Record(key) => {
+                    report.records += 1;
+                    if key.is_compressed() {
+                        report.compressed += 1;
+                    }
+                    let label = format!("{};{} ({})", key.name, key.cycle, key.class_name);
+                    (key.seek_key, self.read_object(&key, &label).map(|_| ()))
                 }
+            };
+            match read {
+                Err(e) if e.source_failed() => return Err(e),
+                Err(e) => report.errors.push((at, e.to_string())),
+                Ok(()) => {}
             }
-        });
+            Ok(())
+        })?;
         report.stopped = stopped.map(|e| e.to_string());
         Ok(report)
     }
@@ -1330,6 +1407,17 @@ impl File {
             return Ok(Vec::new());
         }
         self.read_free_list()
+    }
+
+    /// Whether the free list, read as `segments`, was written with the
+    /// header, as closing a file does. ROOT's `AutoSave("SaveSelf")` moves
+    /// the header's end and leaves the list as it was, or missing.
+    fn free_list_is_current(&self, segments: &[FreeSegment]) -> bool {
+        let h = &self.inner.header;
+        // The space past the end is free. Some files of ROOT 6.18 say it
+        // starts 10 bytes before; there, the list is the last record.
+        segments.iter().any(|s| s.first == h.end)
+            || h.seek_free.checked_add(u64::from(h.nbytes_free)) == Some(h.end)
     }
 
     /// The record at `seek` (`nbytes` long): its key and decompressed
@@ -1348,7 +1436,8 @@ impl File {
     fn read_free_list(&self) -> Result<Vec<FreeSegment>> {
         let h = &self.inner.header;
         let at = h.seek_free;
-        let rec = fetch(&*self.source, at, u64::from(h.nbytes_free), self.inner.len)?;
+        let rec = fetch(&*self.source, at, u64::from(h.nbytes_free), self.inner.len)
+            .map_err(|e| e.reading("the free list"))?;
         let mut r = RBuffer::new(&rec, 0).at(at);
         let key = KeyHeader::decode(&mut r)?;
         let segments = decode_free_list(&mut RBuffer::new(
@@ -1381,16 +1470,25 @@ pub struct CheckReport {
     pub gap_bytes: u64,
     /// Segments in the free list.
     pub free_segments: u64,
-    /// Records that failed to decode or decompress, with their offsets.
+    /// What is wrong, with its offset: records that failed to decode or
+    /// decompress, a damaged list of free space, or one that is missing or
+    /// older than the header, as the file was not closed.
     pub errors: Vec<(FileOffset, String)>,
     /// Why the walk stopped early, if it did.
     pub stopped: Option<String>,
+    /// What opening the file said, if it had to recover it: the file was not
+    /// closed, is truncated, or its key list is damaged, and what was not
+    /// written yet, or was cut off, is lost. The file's other diagnostics
+    /// ([`DiagnosticKind::Irregular`]) are of objects that were read all the
+    /// same, and are not in the report.
+    pub recovered: Option<Diagnostic>,
 }
 
 impl CheckReport {
-    /// Whether everything checked out.
+    /// Whether the file is sound: it was saved whole, and every record in it
+    /// checked out.
     pub fn is_ok(&self) -> bool {
-        self.errors.is_empty() && self.stopped.is_none()
+        self.errors.is_empty() && self.stopped.is_none() && self.recovered.is_none()
     }
 }
 
@@ -1410,7 +1508,8 @@ fn read_keys(
         return Err(Error::malformed("the directory has no key list"));
     }
     let start = dir.seek_keys;
-    let rec = fetch(source, start, u64::from(dir.nbytes_keys), len)?;
+    let rec = fetch(source, start, u64::from(dir.nbytes_keys), len)
+        .map_err(|e| e.reading("the key list"))?;
     let mut r = RBuffer::new(&rec, 0).at(start);
     let key = KeyHeader::decode(&mut r)?;
     let data = rec
@@ -1441,13 +1540,15 @@ fn read_keys(
 /// except bookkeeping records (the key list and the free segments, of class
 /// `TFile`, baskets, blobs). A `TList` named `StreamerInfo` is not a key
 /// but the class descriptions: the last one found is returned apart, to
-/// read them from, whatever the header said.
+/// read them from, whatever the header said. The walk ends where the bytes
+/// do, or make no sense; a source that fails is an error, as the keys past
+/// that place would be missing.
 fn recover(
     source: &dyn ReadAt,
     header: &FileHeader,
     root: &DirectoryRecord,
     len: u64,
-) -> (Vec<KeyHeader>, Option<KeyHeader>) {
+) -> Result<(Vec<KeyHeader>, Option<KeyHeader>)> {
     // The free list of an unclosed file is not trustworthy: walk without it.
     let mut keys = Vec::new();
     let mut info = None;
@@ -1471,9 +1572,10 @@ fn recover(
                     keys.push(k);
                 }
             }
+            Ok(())
         },
-    );
-    (keys, info)
+    )?;
+    Ok((keys, info))
 }
 
 /// Why the object of a key was kept as its bytes, and what to report when
@@ -2191,9 +2293,9 @@ mod tests {
         assert_eq!(values, [Value::I32(1), Value::I32(2)]);
     }
 
-    /// A check is ok only with no error and no early stop.
+    /// A check is ok only with no error, no early stop and no recovery.
     #[test]
-    fn a_check_is_ok_only_without_errors_or_a_stop() {
+    fn a_check_is_ok_only_without_errors_a_stop_or_a_recovery() {
         let mut report = CheckReport::default();
         assert!(report.is_ok());
         report.stopped = Some("a record past the end".to_owned());
@@ -2203,6 +2305,29 @@ mod tests {
             .errors
             .push((FileOffset::new(100), "damaged".to_owned()));
         assert!(!report.is_ok());
+        report.errors.clear();
+        report.recovered = Some(Diagnostic::new(
+            DiagnosticKind::Recovered,
+            "not closed",
+            None,
+        ));
+        assert!(!report.is_ok());
+    }
+
+    /// An irregularity met while reading an object is not damage to the
+    /// file: a check made after it says the file is sound.
+    #[test]
+    fn an_irregular_object_does_not_fail_a_check() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
+        let file = File::open(path, ReadOptions::new()).expect("open");
+        file.add_diagnostics(vec![Diagnostic::new(
+            DiagnosticKind::Irregular,
+            "a byte count that disagrees",
+            None,
+        )]);
+        let report = file.check().expect("check");
+        assert_eq!(report.recovered, None);
+        assert!(report.is_ok(), "{report:?}");
     }
 
     /// A free segment of one byte (first and last the same) is read; one

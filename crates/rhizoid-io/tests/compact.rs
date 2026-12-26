@@ -295,20 +295,41 @@ fn a_worn_file_compacts_to_what_it_holds() {
 }
 
 /// Files of ROOT and of uproot: trees split and not, leaf lists, objects
-/// of user classes, `RNTuple`s of every column type, every codec.
+/// of user classes, `RNTuple`s of every column type, every codec. With ROOT
+/// they take minutes, so one test in four each, which run side by side.
 #[test]
-fn files_of_other_writers_compact() {
-    let dir = Dir::new("others");
-    let names: Vec<String> = std::fs::read_dir(data(""))
+fn files_of_other_writers_compact_1() {
+    files_of_other_writers_compact(0);
+}
+
+#[test]
+fn files_of_other_writers_compact_2() {
+    files_of_other_writers_compact(1);
+}
+
+#[test]
+fn files_of_other_writers_compact_3() {
+    files_of_other_writers_compact(2);
+}
+
+#[test]
+fn files_of_other_writers_compact_4() {
+    files_of_other_writers_compact(3);
+}
+
+/// One fixture in four, from the one at `part` in the order of their names.
+fn files_of_other_writers_compact(part: usize) {
+    let dir = Dir::new(&format!("others_{part}"));
+    let mut names: Vec<String> = std::fs::read_dir(data(""))
         .expect("fixtures")
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "root"))
         .collect();
-    assert!(names.len() >= 15, "{names:?}");
-    let mut pairs = Vec::new();
-    // The names of those copied, three of `pairs` each.
+    assert!(names.len() >= 80, "{names:?}");
+    names.sort();
+    // The names of those copied, and where from and to.
     let mut compacted = Vec::new();
-    for name in &names {
+    for name in names.iter().skip(part).step_by(4) {
         let (from, to) = (data(name), dir.0.join(name));
         let len = match rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()) {
             Ok(len) => len,
@@ -353,22 +374,30 @@ fn files_of_other_writers_compact() {
         for class in &old {
             assert!(new.contains(class), "{name}: {class:?} was dropped");
         }
-        pairs.extend([from.clone(), to, from]);
-        compacted.push(name);
+        compacted.push((name, from, to));
     }
-    if let Some(read) = root_reads(&dir.0, &pairs) {
-        let mut compared = 0;
-        for (read, name) in read.chunks(3).zip(&compacted) {
-            // What ROOT reads of the original, twice (it does not read all it
-            // writes the same, without dictionaries), it reads of the copy.
-            if let Some(original) = read[0].as_ref().filter(|_| read[0] == read[2]) {
-                assert_eq!(read[1].as_ref(), Some(original), "{name}");
-                assert!(!original.contains("UNREADABLE"), "{name}: {original}");
-                compared += 1;
-            }
+    let mut compared = 0;
+    for (name, from, to) in compacted {
+        // Without its classes (tools/root-skip.txt), ROOT 6.42 takes more
+        // than 8 GB to give up on this one.
+        if name == "root_custom_streamers.root" {
+            continue;
         }
-        assert!(compared >= 12, "ROOT read {compared} of the originals");
+        let Some(first) = root_reads(&dir.0, std::slice::from_ref(&from)) else {
+            return;
+        };
+        // ROOT gives up on this original: nothing to compare the copy with.
+        let Some(original) = &first[0] else { continue };
+        // What ROOT reads of the original, twice (it does not read all it
+        // writes the same, without dictionaries), it reads of the copy.
+        let read = root_reads(&dir.0, &[to, from]).expect("ROOT");
+        if read[1].as_ref() == Some(original) {
+            assert_eq!(read[0].as_ref(), Some(original), "{name}");
+            assert!(!original.contains("UNREADABLE"), "{name}: {original}");
+            compared += 1;
+        }
     }
+    assert!(compared >= 3, "ROOT read {compared} of the originals");
 }
 
 #[test]

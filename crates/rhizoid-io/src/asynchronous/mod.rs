@@ -57,19 +57,19 @@ mod stream;
 use core::fmt;
 use core::future::Future;
 use core::ops::Range;
-use std::collections::BTreeMap;
 use std::io;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use rhizoid_source::{
     AsyncReadAt, BoxFuture, FileOffset, LocalAsyncReadAt, LocalBoxFuture, ReadAt,
 };
 
-use crate::core::error::{Diagnostic, Error, ErrorKind, Result};
+use crate::core::error::{Diagnostic, Error, Result};
 use crate::core::header::FileHeader;
 use crate::file::{Directory, File, KeyInfo, ReadOptions};
+use crate::read::prefetch::{Prefetched, normalize, within};
 use crate::read::sealed;
 use crate::streamer::{DynObject, FromDyn, StreamerInfo};
 
@@ -123,144 +123,6 @@ impl<'a> AsyncSource for Rc<dyn LocalAsyncReadAt + 'a> {
     fn total_len(&self) -> Self::Len {
         let s = Rc::clone(self);
         Box::pin(async move { s.len().await })
-    }
-}
-
-/// The bytes fetched for one read, served to the sync decoders as a
-/// [`ReadAt`]. A request for bytes not fetched fails and is remembered (the
-/// first one only: later requests of an abandoned run may come from an
-/// error path).
-pub(crate) struct Prefetched {
-    len: u64,
-    chunks: Mutex<BTreeMap<(u64, u64), Bytes>>,
-    missing: Mutex<Option<Vec<Range<FileOffset>>>>,
-}
-
-impl fmt::Debug for Prefetched {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Prefetched")
-            .field("len", &self.len)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Prefetched {
-    pub(crate) fn new(len: u64) -> Self {
-        Self {
-            len,
-            chunks: Mutex::new(BTreeMap::new()),
-            missing: Mutex::new(None),
-        }
-    }
-
-    /// Adds the answer to a fetch of `ranges`, checking its shape.
-    pub(crate) fn insert(&self, ranges: &[Range<FileOffset>], bytes: Vec<Bytes>) -> Result<()> {
-        if bytes.len() != ranges.len() {
-            return Err(Error::new(
-                ErrorKind::Io,
-                format!(
-                    "the source answered {} ranges for {}",
-                    bytes.len(),
-                    ranges.len()
-                ),
-            ));
-        }
-        let mut chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
-        for (r, b) in ranges.iter().zip(bytes) {
-            let (start, end) = (r.start.get(), r.end.get());
-            if u64::try_from(b.len()).ok() != Some(end.saturating_sub(start)) {
-                return Err(Error::unexpected_eof(format!(
-                    "the source answered {} bytes for {start}..{end}",
-                    b.len()
-                )));
-            }
-            chunks.insert((start, end), b);
-        }
-        Ok(())
-    }
-
-    /// The missing ranges of the first request that could not be served.
-    pub(crate) fn take_missing(&self) -> Option<Vec<Range<FileOffset>>> {
-        self.missing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-    }
-
-    fn find(&self, start: u64, end: u64) -> Option<Bytes> {
-        let chunks = self.chunks.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(b) = chunks.get(&(start, end)) {
-            return Some(b.clone());
-        }
-        chunks
-            .range(..=(start, u64::MAX))
-            .rev()
-            .find(|((_, e), _)| *e >= end)
-            .and_then(|((s, _), b)| {
-                let a = usize::try_from(start - s).ok()?;
-                let z = usize::try_from(end - s).ok()?;
-                b.get(a..z).map(|_| b.slice(a..z))
-            })
-    }
-
-    fn check(&self, r: &Range<FileOffset>) -> io::Result<()> {
-        if r.start > r.end {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("inverted range {}..{}", r.start.get(), r.end.get()),
-            ));
-        }
-        if r.end.get() > self.len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!(
-                    "range {}..{} past the end ({} bytes)",
-                    r.start.get(),
-                    r.end.get(),
-                    self.len
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    fn miss(&self, ranges: Vec<Range<FileOffset>>) -> io::Error {
-        let mut m = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
-        if m.is_none() {
-            *m = Some(ranges);
-        }
-        io::Error::new(io::ErrorKind::WouldBlock, "bytes not fetched yet")
-    }
-}
-
-impl ReadAt for Prefetched {
-    fn len(&self) -> io::Result<u64> {
-        Ok(self.len)
-    }
-
-    fn read_at(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
-        self.check(&range)?;
-        match self.find(range.start.get(), range.end.get()) {
-            Some(b) => Ok(b),
-            None => Err(self.miss(vec![range])),
-        }
-    }
-
-    fn read_ranges(&self, ranges: &[Range<FileOffset>]) -> io::Result<Vec<Bytes>> {
-        let mut out = Vec::with_capacity(ranges.len());
-        let mut missing = Vec::new();
-        for r in ranges {
-            self.check(r)?;
-            match self.find(r.start.get(), r.end.get()) {
-                Some(b) => out.push(b),
-                None => missing.push(r.clone()),
-            }
-        }
-        if missing.is_empty() {
-            Ok(out)
-        } else {
-            Err(self.miss(missing))
-        }
     }
 }
 
@@ -336,23 +198,6 @@ pub(crate) async fn drive<S: AsyncSource, T>(
     Err(Error::limit_exceeded(format!(
         "a read needed more than {MAX_ROUNDS} dependent requests"
     )))
-}
-
-/// `ranges` but for those past the end of a file of `len` bytes. A plan
-/// names what a read may need: fetching all of it must not fail on a part
-/// that turns out not to be. One that is needed fails when it is read, as
-/// it does synchronously.
-pub(crate) fn within(mut ranges: Vec<Range<FileOffset>>, len: u64) -> Vec<Range<FileOffset>> {
-    ranges.retain(|r| r.end.get() <= len);
-    ranges
-}
-
-/// Sorted, without duplicates or empty ranges.
-pub(crate) fn normalize(mut ranges: Vec<Range<FileOffset>>) -> Vec<Range<FileOffset>> {
-    ranges.retain(|r| r.start < r.end);
-    ranges.sort_by_key(|r| (r.start, r.end));
-    ranges.dedup();
-    ranges
 }
 
 /// A ROOT file read asynchronously; made by [`File::open_async`] (or
@@ -634,6 +479,8 @@ impl<S: AsyncSource> AsyncDirectory<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
     use super::*;
 
     fn at(a: u64, b: u64) -> Range<FileOffset> {
@@ -683,46 +530,6 @@ mod tests {
         assert_eq!(*asked, wanted);
     }
 
-    #[test]
-    fn prefetched_serves_fetched_bytes_and_remembers_the_first_miss() {
-        let p = Prefetched::new(100);
-        p.insert(&[at(10, 20)], vec![Bytes::from(vec![7_u8; 10])])
-            .expect("insert");
-        assert_eq!(p.read_at(at(12, 15)).expect("inside").len(), 3);
-        assert!(
-            p.read_ranges(&[at(10, 20), at(30, 40), at(50, 60)])
-                .is_err()
-        );
-        assert!(p.read_at(at(0, 5)).is_err());
-        assert_eq!(p.take_missing(), Some(vec![at(30, 40), at(50, 60)]));
-        assert_eq!(p.take_missing(), None);
-        // Past the end is an error of the read itself, not a miss.
-        assert_eq!(
-            p.read_at(at(90, 110)).expect_err("eof").kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-        assert_eq!(p.take_missing(), None);
-        assert!(
-            p.insert(&[at(0, 4)], vec![Bytes::from_static(b"ab")])
-                .is_err()
-        );
-    }
-
-    /// An empty range inside fetched bytes reads as no bytes; an inverted
-    /// one is refused as such, not taken for bytes not fetched yet.
-    #[test]
-    fn prefetched_reads_empty_ranges_and_refuses_inverted_ones() {
-        let p = Prefetched::new(100);
-        p.insert(&[at(10, 20)], vec![Bytes::from(vec![7_u8; 10])])
-            .expect("insert");
-        assert_eq!(p.read_at(at(12, 12)).expect("empty").len(), 0);
-        assert_eq!(
-            p.read_at(at(15, 12)).expect_err("inverted").kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(p.take_missing(), None);
-    }
-
     /// The source left in a handle of an async file answers nothing.
     #[test]
     fn a_detached_source_refuses_every_read() {
@@ -735,13 +542,5 @@ mod tests {
         );
         let e = d.read_at(at(0, 4)).expect_err("no bytes");
         assert_eq!(e.kind(), io::ErrorKind::Other);
-    }
-
-    #[test]
-    fn normalize_drops_empty_ranges_and_duplicates() {
-        assert_eq!(
-            normalize(vec![at(5, 9), at(3, 3), at(1, 2), at(5, 9), at(7, 6)]),
-            [at(1, 2), at(5, 9)]
-        );
     }
 }

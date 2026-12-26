@@ -12,13 +12,14 @@ use bytes::Bytes;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, HeaderName, RANGE};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use rhizoid_source::requests::{Pieces, together};
 #[cfg(not(target_arch = "wasm32"))]
 use rhizoid_source::{AsyncReadAt, BoxFuture};
 use rhizoid_source::{FileOffset, LocalAsyncReadAt, LocalBoxFuture};
 
 use super::http_common::{
     Failure, HttpOptions, assemble, boundary, check_part, check_status, content_range, header,
-    invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
+    in_file, invalid, parse_multipart, range_spec, refuses_multi_range, transport, validator,
 };
 
 /// A file served over HTTP(S), read with `Range` requests from async code:
@@ -35,7 +36,7 @@ use super::http_common::{
 ///   expose `Content-Range`, `Content-Length` and `ETag` to it.
 ///
 /// Concurrency is per read: single-range requests run at most
-/// `max_parallel` at a time. Share one [`Client`] between sources to share
+/// `max_parallel` at a time, for at most 8 MiB together. Share one [`Client`] between sources to share
 /// connections.
 #[derive(Debug)]
 pub struct AsyncHttpSource {
@@ -284,64 +285,48 @@ impl AsyncHttpSource {
         .await
     }
 
+    /// The bytes of `ranges`, at most `MAX_REQUEST` of them asked for at a
+    /// time, as the blocking source does.
+    async fn read(&self, ranges: &[Range<u64>]) -> io::Result<Vec<Bytes>> {
+        in_file(ranges, self.len)?;
+        let pieces = Pieces::new(ranges);
+        let mut got = Vec::with_capacity(pieces.as_slice().len());
+        let mut left = pieces.as_slice();
+        while !left.is_empty() {
+            let multi = self.multi_range.load(Ordering::Relaxed);
+            let (now, rest) = together(left, self.options.ranges_at_once(multi));
+            if multi && now.len() > 1 {
+                let Some(parts) = self.get_multi(now).await? else {
+                    // Refused: these too go as single ranges, and all later.
+                    self.multi_range.store(false, Ordering::Relaxed);
+                    continue;
+                };
+                got.extend(parts);
+            } else {
+                let requests: Vec<_> = now.iter().cloned().map(|r| self.get_range(r)).collect();
+                let singles: Vec<Bytes> = futures_util::stream::iter(requests)
+                    .buffered(self.options.max_parallel)
+                    .try_collect()
+                    .await?;
+                got.extend(singles);
+            }
+            left = rest;
+        }
+        pieces.join(got)
+    }
+
     async fn read_ranges_impl(&self, ranges: Vec<Range<FileOffset>>) -> io::Result<Vec<Bytes>> {
-        let rs: Vec<Range<u64>> = ranges
+        let ranges: Vec<Range<u64>> = ranges
             .iter()
             .map(|r| r.start.get()..r.end.get().max(r.start.get()))
             .collect();
-        if let Some(r) = rs.iter().find(|r| r.end > self.len) {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("{r:?} is beyond the {} bytes of the file", self.len),
-            ));
-        }
-        let mut out = vec![Bytes::new(); rs.len()];
-        let mut todo: Vec<usize> = (0..rs.len()).filter(|&i| rs[i].start < rs[i].end).collect();
-        if self.multi_range.load(Ordering::Relaxed) && todo.len() > 1 {
-            let mut left = Vec::new();
-            for chunk in todo.chunks(self.options.max_ranges_per_request) {
-                // Once refused, the rest go as single ranges too.
-                if !self.multi_range.load(Ordering::Relaxed) {
-                    left.extend_from_slice(chunk);
-                    continue;
-                }
-                let chunk_ranges: Vec<Range<u64>> = chunk.iter().map(|&i| rs[i].clone()).collect();
-                if let Some(parts) = self.get_multi(&chunk_ranges).await? {
-                    for (&i, b) in chunk.iter().zip(parts) {
-                        out[i] = b;
-                    }
-                } else {
-                    self.multi_range.store(false, Ordering::Relaxed);
-                    left.extend_from_slice(chunk);
-                }
-            }
-            todo = left;
-        }
-        // Owned indices: a closure over `&usize` defeats the `Send` check.
-        let requests: Vec<_> = todo
-            .clone()
-            .into_iter()
-            .map(|i| self.get_range(rs[i].clone()))
-            .collect();
-        let singles: Vec<Bytes> = futures_util::stream::iter(requests)
-            .buffered(self.options.max_parallel)
-            .try_collect()
-            .await?;
-        for (&i, b) in todo.iter().zip(singles) {
-            out[i] = b;
-        }
-        Ok(out)
+        self.read(&ranges).await
     }
 
     async fn read_at_impl(&self, range: Range<FileOffset>) -> io::Result<Bytes> {
-        let r = range.start.get()..range.end.get();
-        if r.end > self.len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("{r:?} is beyond the {} bytes of the file", self.len),
-            ));
-        }
-        self.get_range(r).await
+        let range = range.start.get()..range.end.get();
+        let read = self.read(std::slice::from_ref(&range)).await?;
+        Ok(read.into_iter().next().unwrap_or_default())
     }
 }
 

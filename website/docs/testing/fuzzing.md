@@ -4,7 +4,7 @@ sidebar_position: 6
 
 # Fuzzing
 
-20 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
+21 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
 Every night, each runs for five minutes, starting from the corpus the nights before grew
 on `main` (minimized, and kept as an artifact of the run for 90 days). The findings of
 every target are replayed on every push.
@@ -19,6 +19,7 @@ Any bytes must give a value or an error, within 10 seconds and 2 GiB.
 | `records` | headers, keys, directories, key lists, free lists, UUIDs |
 | `streamer_infos` | class descriptions, and objects decoded with them |
 | `decompress` | compressed blocks, every codec |
+| `zstd_frames` | a Zstandard frame and the size it is said to have: what it decodes to is what ruzstd, another decoder, reads |
 | `basket` | tree baskets, on their own and embedded |
 | `rntuple_envelopes` | anchors, headers, footers, page lists |
 | `rntuple_pages` | a page of any column type, width and count |
