@@ -59,18 +59,19 @@ All notable changes, per release.
   unpacked together, which is of no use in files that have one for each
   branch and cluster, as CMS's. On 8 threads of a Ryzen 7 9700X, 200
   branches of 32,000 events of a CMS file take 0.19 s instead of 0.69 s,
-  and 26 of 1.2 million of an LHCb file 77 ms instead of 350 ms. Values and
-  errors are the same. Each thread holds the stored bytes and an unpacked
-  basket of its column, the baskets no more than
-  `ReadLimits::max_object_bytes` together. `par_batches` does so when there
-  are fewer batches than threads.
+  26 of 1.2 million of an LHCb file 84 ms instead of 350 ms, and all 863 of
+  an ATLAS file 2.6 s instead of 4.8 s, with a peak of 590 MB of memory
+  instead of 230 MB. Values and errors are the same. Each thread holds the
+  stored bytes and an unpacked basket of its column, the baskets no more
+  than `ReadLimits::max_object_bytes` together. `par_batches` does so when
+  there are fewer batches than threads.
 - **Small batches of a tree read each basket once.** A reader of a tree
   (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
   the basket of each branch that a batch ends inside of for the next one,
   as that of an `RNTuple` keeps its pages. It unpacked it again, and
   fetched it again, for each batch that held part of it. 200 branches of
-  32,000 events of a CMS file, in batches of 1,000, take 1.2 s instead of
-  3.4 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
+  32,000 events of a CMS file, in batches of 1,000, take 1.0 s instead of
+  3.1 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
   The cost is the memory of one unpacked basket for each branch read, and
   two while a batch goes from one to the next, of no more than
   `ReadLimits::max_object_bytes` together, until the last batch.
