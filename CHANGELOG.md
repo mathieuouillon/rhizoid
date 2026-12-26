@@ -148,48 +148,48 @@ All notable changes, per release.
 - **References in copied objects name the object they did.** `merge` and
   `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
   `TRefArray` or an object referred to as it was in its file, where another
-  file's process may have it in the new one: of two files with an object and
-  a reference each, both references gave one object. The number is now
-  rewritten, and the process brought, once, if the file has it not, as
-  `hadd` does. An object not all decoded is refused (`Unsupported`) if its
-  file's processes have other numbers there, and so is a tree that holds one in
-  its user info. A reference to an object of a
-  process that its file has not still names nothing. A reference to
-  a merged tree, or to what its user info holds, still names it if it is of the
-  first file, whose tree is the one kept. A tree with references is copied
-  by `copy_from` with its processes, or refused where they have other
-  numbers, as ROOT takes those in a basket as they are; and `merge` gives the
-  processes of the first tree the first numbers, whatever comes before it.
-  `copy_from` copies a `ProcessID` key under the next free number, or not at
-  all if the file has that process.
+  file's process may have it in the new one: of two files with an object and a
+  reference each, both references gave one object. The number is now
+  rewritten, and the process brought, once, if the file has it not, as `hadd`
+  does. An object not all decoded is refused (`Unsupported`) if its file's
+  processes have other numbers there, and so is a tree that holds one in its
+  user info. A reference to an object of a process that its file has not still
+  names nothing. A reference to a merged tree, or to what its user info holds,
+  still names it if it is of the first file, whose tree is the one kept. A
+  tree with references is copied by `copy_from` with its processes, or refused
+  where they have other numbers, as ROOT takes those in a basket as they are;
+  and `merge` gives the processes of the first tree the first numbers,
+  whatever comes before it. `copy_from` copies a `ProcessID` key under the
+  next free number, or not at all if the file has that process.
 - **`compact`, `copy_from` and `merge` copy the baskets of a tree in a list**,
   or in another object, and `compact` and `copy_from` those of a tree in
   another tree's user info. The copy named the places the baskets had in the
-  old file, where the new one has something else, and nothing said so.
-  Refused (`Unsupported`): merging a tree with another in its user info, a
-  tree in a list with baskets in another file, and an object with a part that
-  is not decoded and refers to a class of branches. Objects are now unpacked
-  to be looked into; baskets and pages are still not. One past
+  old file, where the new one has something else, and nothing said so. Refused
+  (`Unsupported`): merging a tree with another in its user info, a tree in a
+  list with baskets in another file, and an object with a part that is not
+  decoded and refers to a class of branches. Objects are now unpacked to be
+  looked into; baskets and pages are still not. One past
   `ReadLimits::max_object_bytes` is then refused; the command line has
   `--max-object-bytes` to allow it. A list copied within the file it is in no
   longer shares its tree's baskets with it.
 - `compact`, `copy_from` and `merge` refuse a tree whose branches keep baskets
   with references in another file (`TBranch::SetFile`), if that file has
   processes (`TProcessID`s) that the tree's has not: the references were lost,
-  or named other objects. So is a tree with a branch of `TRef`s or `TRefArray`s
-  whose process no file has any more, where there are others: `copy_from` and
-  `merge` left it naming their objects. A tree with collections of them, which
-  may be empty, is copied. Only a tree with a table of references was refused,
-  and that even if both files had the same processes.
-- `merge` refuses a tree with an object that is not decoded in its user info, if
-  that object names a class or another object by its place in the tree's key and
-  the place changes: of two pointers to objects of one class, ROOT read the
-  second as null. `compact` and `copy_from` do so for a tree they write again,
-  one with baskets in another file. A pointer to a branch, a leaf or
-  the user info list of the tree is not noticed.
+  or named other objects. So is a tree with a branch of `TRef`s or
+  `TRefArray`s whose process no file has any more, where there are others:
+  `copy_from` and `merge` left it naming their objects. A tree with
+  collections of them, which may be empty, is copied. Only a tree with a table
+  of references was refused, and that even if both files had the same
+  processes.
+- `merge` refuses a tree with an object that is not decoded in its user info,
+  if that object names a class or another object by its place in the tree's
+  key and the place changes: of two pointers to objects of one class, ROOT
+  read the second as null. `compact` and `copy_from` do so for a tree they
+  write again, one with baskets in another file. A pointer to a branch, a leaf
+  or the user info list of the tree is not noticed.
 - A list with an object that is not decoded, and after it one whose class was
-  first named inside that object, is read: it was an error (`reference to unknown
-  class tag`).
+  first named inside that object, is read: it was an error (`reference to
+  unknown class tag`).
 - `merge` refuses a branch that is signed in one file and unsigned in
   another (`x/I` and `x/i`), as it does other branches that differ: it
   joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still
