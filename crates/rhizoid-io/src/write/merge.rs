@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::compact::{Mover, holds_opaque, like, put, rewrite_anchor, tree_entries};
-use super::used::names_a_branch;
+use super::used::{Pointers, names_a_branch};
 use super::{EnvelopeRecord, WritableFile, WriteOptions};
 use crate::ObjectIndex;
 use crate::columnar::{Column, FieldType};
@@ -175,7 +175,10 @@ impl MergeOptions {
 /// for a name that stands for different things; `Unsupported` for what
 /// [`compact`](super::compact) refuses, a tree that holds another tree (in
 /// its `fUserInfo`), an object not all decoded that may refer to a process
-/// whose number is another in the merged file, a branch with fewer entries than
+/// whose number is another in the merged file, one in a tree's user info that
+/// names a class or an object by a place in the tree's key that changes, a
+/// tree with references in its baskets whose process its file has lost, if
+/// another has one, a branch with fewer entries than
 /// its tree in a file other than the last that adds entries to it (`hadd`
 /// writes it so that ROOT reads values past its last basket), a tree with
 /// a table of references after one without (`hadd` writes a table ROOT
@@ -247,7 +250,8 @@ enum Item {
     /// What tells it from others: of one that holds a tree, `None`, as its
     /// bytes say where its data is, not what it is.
     Object(Option<Same>),
-    Tree(Box<DynObject>),
+    /// And what its undecoded parts point to.
+    Tree(Box<DynObject>, Pointers),
     RNTuple(Box<Ntuple>),
     Directory(usize),
 }
@@ -697,20 +701,20 @@ impl Merge {
             self.ntuple(mover, (dir, key), at, &mut ntuple)?;
             Item::RNTuple(ntuple.ok_or_else(|| Error::malformed("an RNTuple not read"))?)
         } else if mover.is_tree(&key.class_name) {
-            let mut tree = self.tree(mover, dir, key, at)?;
-            if let Some(Item::Tree(mut all)) = found {
+            let (mut tree, pointers) = self.tree(mover, dir, key, at)?;
+            if let Some(Item::Tree(mut all, pointers)) = found {
                 let deep = Deep::merge(self.options.read.deep().threads());
                 join_trees(&mut all, &tree, deep)?;
-                Item::Tree(all)
+                Item::Tree(all, pointers)
             } else {
                 // The merged tree is that of the first file.
                 mover.renumber(&mut self.out, &mut tree)?;
-                Item::Tree(Box::new(tree))
+                Item::Tree(Box::new(tree), pointers)
             }
         } else {
             self.object(mover, dir, key, at, found.as_ref())?
         };
-        if new && matches!(item, Item::Tree(_) | Item::RNTuple(_)) {
+        if new && matches!(item, Item::Tree(..) | Item::RNTuple(_)) {
             self.order.push(place.clone());
         }
         self.items.insert(place, (key.class_name.clone(), item));
@@ -794,14 +798,17 @@ impl Merge {
         dir: &Directory,
         key: &KeyHeader,
         at: usize,
-    ) -> Result<DynObject> {
-        let mut tree = mover.tree_alone(dir, key)?;
+    ) -> Result<(DynObject, Pointers)> {
+        let (mut tree, pointers) = mover.tree_alone(dir, key)?;
+        if self.processes {
+            mover.refuse_lost(&tree)?;
+        }
         let entries = tree_entries(&tree)?;
         mover.pid_offset = mover.shift_processes(&mut self.out)?;
         let copied = mover.tree_baskets(&mut self.out, at, &mut tree, entries);
         mover.pid_offset = 0;
         copied?;
-        Ok(tree)
+        Ok((tree, pointers))
     }
 
     /// Adds the clusters of an `RNTuple`, whose pages are copied, to those
@@ -869,7 +876,9 @@ impl Merge {
     fn finish(mut self) -> Result<()> {
         for (dir, name) in core::mem::take(&mut self.order) {
             match self.items.remove(&(dir, name.clone())) {
-                Some((_, Item::Tree(tree))) => self.out.put_encoded(dir, &name, &tree, true)?,
+                Some((_, Item::Tree(tree, pointers))) => {
+                    self.out.put_encoded(dir, &name, &tree, Some(&pointers))?;
+                }
                 Some((_, Item::RNTuple(ntuple))) => self.write_ntuple(dir, &name, *ntuple)?,
                 _ => {}
             }
@@ -1483,6 +1492,11 @@ pub(super) struct There {
 }
 
 impl There {
+    /// Whether there is any.
+    pub(super) fn has_any(&self) -> bool {
+        !self.titles.is_empty()
+    }
+
     /// The number the next process has: one more than the largest there is.
     fn next(&self) -> Result<u16> {
         let last = self.titles.last_key_value();
@@ -1668,7 +1682,8 @@ impl Mover {
             return Err(Error::unsupported(format!(
                 "a {} that is not all decoded, of a file whose processes (`TProcessID`s) have \
                  other numbers in the new file: references in what it holds (its `fUserInfo`) \
-                 may name one. Merge its file, or copy it, before the others",
+                 may name one. Merge its file, or copy it, before the others, or take the object \
+                 out of the tree with ROOT",
                 tree.class()
             )));
         }

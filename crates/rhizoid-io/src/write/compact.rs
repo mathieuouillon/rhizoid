@@ -29,7 +29,7 @@ use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{Named, There, each_branch, has, processes_of};
-use super::used::{baskets_in, branch_tags, branches_in, hidden, names_a_branch};
+use super::used::{Pointers, baskets_in, branch_tags, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
 /// The member of a branch that names its baskets.
@@ -412,9 +412,10 @@ impl Mover {
         object: &mut [u8],
         decoded: &Decoded,
     ) -> Result<()> {
-        if self.there.is_none() {
+        let Some(there) = &self.there else {
             return Ok(());
-        }
+        };
+        let others = there.has_any();
         if !self.processes.is_empty()
             && decoded.may_refer(&*self.file.streamer_set()?)
             && !self.keep_numbers(out)?
@@ -427,8 +428,52 @@ impl Mover {
                 key.class_name
             )));
         }
+        if let Value::Object(read) = &decoded.read
+            && others
+        {
+            self.refuse_lost(read)?;
+        }
         if decoded.processes.is_some() {
             self.rename_processes(out, key, object, decoded.processes.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Checks that the baskets of the trees in `object` hold no `TRef`, or
+    /// `TRefArray`, whose process is lost, to go where there are others. ROOT
+    /// writes one with each: a file without any has lost it.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if they do.
+    pub(super) fn refuse_lost(&mut self, object: &DynObject) -> Result<()> {
+        if !self.processes.is_empty() {
+            return Ok(());
+        }
+        let set = self.file.streamer_set()?;
+        // The files the baskets of such branches are in: "" is the tree's.
+        let mut files = HashSet::new();
+        any_in(object, |part| {
+            if let Part::Object(o) = part
+                && o.class() == "TBranchElement"
+                && may_refer(o, &set)
+                && (branch_type(o, &set).split(|c: char| "<>, *".contains(c)))
+                    .any(|word| matches!(word, "TRef" | "TRefArray"))
+            {
+                files.insert(text(o, "fFileName"));
+            }
+            false
+        });
+        for file in files {
+            if file.is_empty() || processes_of(self.beside(file)?.file.root().raw_keys()).is_empty()
+            {
+                return Err(Error::unsupported(format!(
+                    "a {} whose baskets hold references, of a file without the processes \
+                     (`TProcessID`s) that they name: they name nothing there, and would name \
+                     objects of the others in the new file. Leave the tree in a file of its own",
+                    object.class()
+                )));
+            }
         }
         Ok(())
     }
@@ -538,11 +583,11 @@ impl Mover {
         let compression = self.compression_of(key, out)?;
         // A walk of what was read: no limit on threads, as for writes.
         if names_another_file(&mut read, self.file.deep().unlimited())? {
-            let mut tree = self.tree_alone(dir, key)?;
+            let (mut tree, pointers) = self.tree_alone(dir, key)?;
             let entries = tree_entries(&tree)?;
             self.tree_baskets(out, at, &mut tree, entries)?;
             self.renumber(out, &mut tree)?;
-            let how = (u32::from(key.key_len), true);
+            let how = (u32::from(key.key_len), Some(&pointers));
             let encoded = out.encode_dyn(at, &key.name, &tree, how)?;
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
@@ -552,13 +597,18 @@ impl Mover {
     }
 
     /// The tree under `key` of `dir`, read to be written again with its
-    /// baskets elsewhere (see [`tree_baskets`](Self::tree_baskets)).
+    /// baskets elsewhere (see [`tree_baskets`](Self::tree_baskets)), and what
+    /// its undecoded parts point to.
     ///
     /// # Errors
     ///
     /// `Unsupported` for a tree that holds another, in its user info: it
     /// would be written again as it is read, its baskets left behind.
-    pub(super) fn tree_alone(&self, dir: &Directory, key: &KeyHeader) -> Result<DynObject> {
+    pub(super) fn tree_alone(
+        &self,
+        dir: &Directory,
+        key: &KeyHeader,
+    ) -> Result<(DynObject, Pointers)> {
         let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
         let mut own = 0;
         each_branch(&mut tree, self.file.deep().unlimited(), &mut |branch| {
@@ -586,7 +636,13 @@ impl Mover {
                  ROOT",
             ));
         }
-        Ok(tree)
+        let pointers = if holds_opaque(&tree) {
+            let object = self.file.read_object(key, &key.name)?;
+            Pointers::of(&tree, &object, key.key_len)
+        } else {
+            Pointers::default()
+        };
+        Ok((tree, pointers))
     }
 
     /// Copies the baskets that `object`, named `name`, lists at `watched`
@@ -1367,7 +1423,7 @@ fn names_another_file(tree: &mut DynObject, deep: Deep) -> Result<bool> {
 
 /// Whether `object`, or one of the objects in it, at any depth, is as `f`
 /// says, or what is not decoded, of a class.
-fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> bool) -> bool {
+pub(super) fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> bool) -> bool {
     let mut left: Vec<&Value> = Vec::new();
     let mut objects = vec![object];
     while let Some(o) = objects.pop() {
@@ -1378,7 +1434,7 @@ fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> bool) -> boo
         left.extend(o.members().map(|(_, value)| value));
         while let Some(value) = left.pop() {
             match value {
-                Value::Opaque { class, .. } if f(Part::Opaque(class)) => return true,
+                Value::Opaque { class, bytes } if f(Part::Opaque(class, bytes)) => return true,
                 Value::Object(o) => objects.push(o),
                 Value::List(items) => left.extend(items),
                 _ => {}
@@ -1389,18 +1445,25 @@ fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> bool) -> boo
 }
 
 /// A part of a value: see [`any_in`].
-enum Part<'a> {
+pub(super) enum Part<'a> {
     Object(&'a DynObject),
-    /// The class of what is not decoded.
-    Opaque(&'a str),
+    /// The class of what is not decoded, and its bytes.
+    Opaque(&'a str, &'a [u8]),
+}
+
+/// Whether what is not decoded, of `class`, may point to other objects: not a
+/// tree's baskets and its index. These hold no reference (`TRef`) either that
+/// is not looked for elsewhere.
+pub(super) fn holds_pointers(class: &str) -> bool {
+    !matches!(class, "TTreeIndex" | "TBasket")
 }
 
 /// Whether a part of `object` is not decoded, but for a tree's baskets and
-/// its index: these hold no reference that is not looked for elsewhere.
+/// its index.
 pub(super) fn holds_opaque(object: &DynObject) -> bool {
     any_in(
         object,
-        |part| matches!(part, Part::Opaque(class) if !matches!(class, "TTreeIndex" | "TBasket")),
+        |part| matches!(part, Part::Opaque(class, _) if holds_pointers(class)),
     )
 }
 

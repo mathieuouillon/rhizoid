@@ -28,7 +28,7 @@ pub(crate) use decode::{
     read_array_into, sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE, Used};
-pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
+pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, named_places, read_header, words};
 pub(crate) use info::{
     Fallback, LayoutKey, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules,
     encode_list, read_with, where_they_differ,

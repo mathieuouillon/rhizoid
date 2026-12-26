@@ -212,7 +212,8 @@ impl<'f> DirWriter<'f> {
     /// object comes with its baskets, and references (`TRef`, `TRefArray`)
     /// name their objects' processes (`TProcessID`s), which come too, each
     /// once. A reference to an object of a process that `from` has not names
-    /// nothing, as there. A process copied into the root
+    /// nothing, as there; those in a tree's baskets keep their numbers, and the
+    /// tree is refused if `from` has no process and this file has. A process copied into the root
     /// directory has the next number free there (`ProcessID1`), and one
     /// that is there is not copied.
     ///

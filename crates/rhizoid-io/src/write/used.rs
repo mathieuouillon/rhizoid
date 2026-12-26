@@ -10,13 +10,14 @@ use std::collections::{HashMap, HashSet};
 use rhizoid_source::FileOffset;
 
 use super::WritableFile;
+use super::compact::{Part, any_in, holds_pointers};
 use super::update::{Records, UpdateState, segment};
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result, ResultExt};
 use crate::core::key::KeyHeader;
 use crate::file::{Allowance, File};
-use crate::streamer::{DynObject, Value};
+use crate::streamer::{DynObject, Value, named_places, words};
 use crate::tree::i64_array;
 
 /// The least bytes of a key in a key list.
@@ -566,6 +567,59 @@ pub(super) fn branch_tags(object: &[u8], key_len: u16) -> HashSet<[u8; 4]> {
             Some((at | 0x8000_0000).to_be_bytes())
         })
         .collect()
+}
+
+/// What the parts of a tree that are not decoded name by its place in the
+/// tree's key (a class, or an object behind a pointer), by the number that
+/// does: its class, and that of the part. Where the tree is written again,
+/// their bytes are written as they are, and must find the same there.
+#[derive(Default)]
+pub(crate) struct Pointers(HashMap<u32, (String, String)>);
+
+impl Pointers {
+    /// Those of `tree`, read from `object`, whose key has `key_len` bytes.
+    /// Data that has such a number by chance is taken for one.
+    pub(super) fn of(tree: &DynObject, object: &[u8], key_len: u16) -> Self {
+        let places = named_places(object, u32::from(key_len));
+        let mut found = HashMap::new();
+        any_in(tree, |part| {
+            if let Part::Opaque(class, bytes) = part
+                && holds_pointers(class)
+            {
+                for number in words(bytes) {
+                    if let Some(to) = places.get(&number) {
+                        found.insert(number, ((*to).to_owned(), class.to_owned()));
+                    }
+                }
+            }
+            false
+        });
+        Self(found)
+    }
+
+    /// Checks that they find the same in `object`, the tree written again
+    /// under a key of `key_len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if one does not.
+    pub(super) fn check(&self, object: &[u8], key_len: u32) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let places = named_places(object, key_len);
+        let moved =
+            (self.0.iter()).find(|(number, (to, _))| places.get(number) != Some(&to.as_str()));
+        match moved {
+            Some((_, (to, class))) => Err(Error::unsupported(format!(
+                "a tree with an object of class {class} that is not decoded (in its \
+                 `fUserInfo`) and names a {to} by its place in the tree's key, which is \
+                 another once the tree is written again: ROOT would not find it. Take the \
+                 object out of the tree with ROOT"
+            ))),
+            None => Ok(()),
+        }
+    }
 }
 
 pub(super) fn hidden(class: &str) -> Error {

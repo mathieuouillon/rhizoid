@@ -820,3 +820,100 @@ fn trees_with_references_in_another_file_are_refused() {
     std::fs::remove_file(&beside).expect("alone");
     follows(&to);
 }
+
+/// The items of the user info of the tree `key`.
+fn user_info(path: &Path, key: &str) -> Vec<Value> {
+    let tree = open(path).get_dyn(key).expect(key);
+    let info = tree.get("fUserInfo").and_then(Value::as_object);
+    match info.and_then(|i| i.get("fObjects")) {
+        Some(Value::List(items)) => items.clone(),
+        _ => unreachable!("a list"),
+    }
+}
+
+/// An object that is not decoded and says a class again by its place in the
+/// key is kept where a tree is written again and nothing moves, and refused
+/// where it would: ROOT would read its second pointer as null.
+#[test]
+fn undecoded_objects_that_name_places_are_refused_where_they_move() {
+    let dir = Dir::new("pairs");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["pairs"]).expect("copy");
+    rhizoid_io::merge([&one], &to, MergeOptions::new()).expect("nothing moves");
+    let is_pair = |v: &Value| matches!(v, Value::Opaque { class, .. } if class == "CoPair");
+    let items = user_info(&to, "pairs");
+    assert!(is_pair(&items[0]) && items.len() == 2);
+    assert_eq!(items[0], user_info(&one, "pairs")[0]);
+    let e = rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect_err("it moves");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let why = "a tree with an object of class CoPair that is not decoded (in its `fUserInfo`) \
+               and names a TObjString by its place in the tree's key";
+    assert!(e.to_string().contains(why), "{e}");
+    assert!(e.to_string().contains("in key `pairs`"), "{e}");
+}
+
+/// Objects of ROOT's own classes in a merged tree's user info are kept.
+#[test]
+fn user_info_of_known_classes_is_merged() {
+    let dir = Dir::new("known");
+    let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
+    copied(&one, &[], &["known"]).expect("copy");
+    rhizoid_io::merge([&one, &one], &to, MergeOptions::new()).expect("merge");
+    let classes = |path: &Path| -> Vec<String> {
+        let items = user_info(path, "known");
+        let class = |v: &Value| v.as_object().expect("decoded").class().to_owned();
+        items.iter().map(class).collect()
+    };
+    assert_eq!(classes(&to), classes(&one));
+    let body = "for (auto o : *f.Get<TTree>(\"known\")->GetUserInfo()) \
+         printf(\"\\nSAYS %s %s\\n\", o->ClassName(), o->GetName()); \
+         auto u = f.Get<TTree>(\"known\")->GetUserInfo(); \
+         printf(\"\\nSAYS %g %d\\n\", ((TF1 *)u->FindObject(\"function\"))->Eval(2), \
+         ((TMacro *)u->FindObject(\"macro\"))->GetListOfLines()->GetSize());";
+    assert_eq!(root_says(&to, body), root_says(&one, body));
+}
+
+/// References in baskets whose process is lost name nothing: the tree is
+/// refused where there are others, whose objects they would name.
+#[test]
+fn trees_with_references_of_lost_processes_are_refused_among_others() {
+    let dir = Dir::new("lost-baskets");
+    let [lost, to] = ["lost.root", "out.root"].map(|n| dir.path(n));
+    copied(&lost, &[], &["referring_alone"]).expect("copy");
+    let f = FileWriter::update(&lost, UpdateOptions::new()).expect("update");
+    f.remove("ProcessID0").expect("remove");
+    f.finish().expect("finish");
+    let copy = |first: &str| {
+        let f = FileWriter::create(&to, WriteOptions::new()).expect("create");
+        f.copy_from(&open(&data(FILES[0])), first).expect("copy");
+        f.copy_from(&open(&lost), "referring_alone")?;
+        f.finish()
+    };
+    copy("plain1").expect("no process there");
+    rhizoid_io::merge([&lost], &to, MergeOptions::new()).expect("alone");
+    let other = data(FILES[0]);
+    for refused in [
+        copy("obj1"),
+        rhizoid_io::merge([&other, &lost], &to, MergeOptions::new()).map(drop),
+        rhizoid_io::merge([&lost, &other], &to, MergeOptions::new()).map(drop),
+    ] {
+        let e = refused.expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        let why = "a TTree whose baskets hold references, of a file without the processes";
+        assert!(e.to_string().contains(why), "{e}");
+    }
+
+    // The same of baskets in another file, which has lost it.
+    let [away, beside] = ["root_branch_ref_away.root", "root_branch_ref_away_e.root"];
+    std::fs::copy(data(away), dir.path(away)).expect("copy");
+    std::fs::copy(data(beside), dir.path(beside)).expect("copy");
+    let f = FileWriter::update(dir.path(beside), UpdateOptions::new()).expect("update");
+    f.remove("ProcessID0").expect("remove");
+    f.finish().expect("finish");
+    let from = [other, dir.path(away)];
+    let e = rhizoid_io::merge(&from, &to, MergeOptions::new()).expect_err("refused");
+    assert!(
+        e.to_string().contains("whose baskets hold references"),
+        "{e}"
+    );
+}

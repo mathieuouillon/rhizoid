@@ -18,6 +18,10 @@
 //   either, that holds another; `held`: the same, the `CoHolder` first.
 // - `keeper`: a `CoKeeper`, not described either: a list of a TNamed `kept`
 //   and a TRef to it, then a number for each of the two.
+// - `pairs`: a tree with a `CoPair`, not described either, of two pointers to
+//   TObjStrings in its user info, and a TObjString after it.
+// - `known`: a tree with objects of ROOT's own classes in its user info.
+// - `referring_alone`: a tree of a branch of TRefs.
 //
 // Run where it is to be, as the file holds its own name:
 //
@@ -26,9 +30,16 @@
 
 #include <TBranch.h>
 #include <TBuffer.h>
+#include <TCutG.h>
+#include <TF1.h>
 #include <TFile.h>
+#include <TGraph.h>
+#include <TH1.h>
 #include <TList.h>
+#include <TMacro.h>
 #include <TNamed.h>
+#include <TObjString.h>
+#include <TParameter.h>
 #include <TRef.h>
 #include <TString.h>
 #include <TSystem.h>
@@ -119,12 +130,33 @@ void CoKeeper::Streamer(TBuffer &b)
    }
 }
 
+class CoPair : public TObject {
+public:
+   TObjString *fFirst = nullptr, *fSecond = nullptr;
+   ClassDef(CoPair, 1)
+};
+
+void CoPair::Streamer(TBuffer &b)
+{
+   if (b.IsReading()) {
+      UInt_t start, count;
+      b.ReadVersion(&start, &count);
+      b >> fFirst >> fSecond;
+      b.CheckByteCount(start, count, CoPair::IsA());
+   } else {
+      UInt_t count = b.WriteVersion(CoPair::IsA(), kTRUE);
+      b << fFirst << fSecond;
+      b.SetByteCount(count, kTRUE);
+   }
+}
+
 #ifdef __ROOTCLING__
 #pragma link C++ class CoHit + ;
 #pragma link C++ class CoValues + ;
 #pragma link C++ class CoHidden - ;
 #pragma link C++ class CoHolder - ;
 #pragma link C++ class CoKeeper - ;
+#pragma link C++ class CoPair - ;
 #endif
 
 static TTree *filled(const char *name)
@@ -227,6 +259,44 @@ void root_copied_objects(const char *path)
    keeper.fList.Add(&to_kept);
    keeper.Write("keeper");
    keeper.fList.Clear("nodelete");
+
+   auto pairs = filled("pairs");
+   auto pair = new CoPair;
+   pair->fFirst = new TObjString("first");
+   pair->fSecond = new TObjString("second");
+   pairs->GetUserInfo()->Add(pair);
+   pairs->GetUserInfo()->Add(new TObjString("third"));
+   pairs->Write();
+
+   auto known = filled("known");
+   auto info = known->GetUserInfo();
+   info->Add(new TNamed("a", "named"));
+   info->Add(new TObjString("string"));
+   info->Add(new TParameter<double>("parameter", 1.5));
+   auto h = new TH1F("h", "", 10, 0, 10);
+   h->SetDirectory(nullptr);
+   auto function = new TF1("function", "gaus", 0, 10);
+   function->SetParameters(1, 2, 3);
+   h->GetListOfFunctions()->Add(function->Clone());
+   info->Add(h);
+   double xy[3] = {1, 2, 3};
+   info->Add(new TGraph(3, xy, xy));
+   info->Add(function);
+   auto list = new TList;
+   list->Add(new TNamed("inside", ""));
+   info->Add(list);
+   auto macro = new TMacro("macro");
+   macro->AddLine("{ }");
+   macro->AddLine("{ ; }");
+   info->Add(macro);
+   info->Add(new TCutG("cut", 3, xy, xy));
+   known->Write();
+   info->Clear("nodelete");
+
+   auto alone = new TTree("referring_alone", "");
+   alone->Branch("to_named", "TRef", &to_named);
+   alone->Fill();
+   alone->Write();
 
    referring.Clear("nodelete");
    elsewhere.Clear("nodelete");

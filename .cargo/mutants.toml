@@ -21,6 +21,7 @@ exclude_re = [
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
+    "replace \\| with \\^ in named_places",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",

@@ -218,6 +218,53 @@ fn class_named_at(r: &RBuffer<'_>, at: u32) -> Option<String> {
     named.then(|| r.read_cstring(MAX_CLASS_NAME).ok()).flatten()
 }
 
+/// The 32-bit number at each byte of `bytes`.
+pub(crate) fn words(bytes: &[u8]) -> impl Iterator<Item = u32> {
+    let words = bytes.windows(4).filter_map(<[u8]>::first_chunk);
+    words.map(|w| u32::from_be_bytes(*w))
+}
+
+/// What the object of a key, which has `key_len` bytes, names by its place in
+/// the key: the class of each class named in it, and of each object behind a
+/// pointer, by the tag or the number that says it again.
+pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, &str> {
+    let place = |at: usize| {
+        let at = u32::try_from(at).ok()?.checked_add(key_len)?;
+        map_position(at).ok()
+    };
+    let mut places = HashMap::new();
+    for (at, _) in words(object)
+        .enumerate()
+        .filter(|&(_, word)| word == NEW_CLASS_TAG)
+    {
+        let rest = object.get(at + 4..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .take(MAX_CLASS_NAME)
+            .take_while(|b| matches!(b, b' '..=b'~'));
+        let (name, end) = rest.split_at(len.count());
+        if let (Some(place), Ok(class), [0, ..]) = (place(at), str::from_utf8(name), end) {
+            places.insert(place | CLASS_MASK, class);
+        }
+    }
+    // An object starts with its byte count, then the tag of its class.
+    for (at, (count, tag)) in words(object).zip(words(object).skip(4)).enumerate() {
+        if count & (BYTE_COUNT_MASK | CLASS_MASK) != BYTE_COUNT_MASK || tag & CLASS_MASK == 0 {
+            continue;
+        }
+        let tag = if tag == NEW_CLASS_TAG {
+            place(at + 4).map(|place| place | CLASS_MASK)
+        } else {
+            Some(tag)
+        };
+        let class = tag.and_then(|tag| places.get(&tag).copied());
+        if let (Some(place), Some(class)) = (place(at), class) {
+            places.insert(place, class);
+        }
+    }
+    places
+}
+
 /// The classes written so far in one key's buffer.
 #[derive(Debug, Default)]
 pub(crate) struct ClassTags(HashMap<String, u32>);
@@ -479,6 +526,35 @@ mod tests {
             "the byte count of an object of class TFoo ends at 20, inside its class tag, \
              which ends at 21"
         );
+    }
+
+    /// The places in a key that its bytes may name again: of a class, and of
+    /// each object of it, by its name or by its tag; not of data like them.
+    #[test]
+    fn places_named_in_a_key_are_found() {
+        let mut w = WBuffer::with_origin(100);
+        w.write_u32(NEW_CLASS_TAG);
+        w.write_bytes(b"\x80\xff\0");
+        w.write_u32(7);
+        let mut tags = ClassTags::default();
+        for _ in 0..2 {
+            write_tagged(&mut w, &mut tags, "TFoo", |w, _| {
+                w.write_u32(BYTE_COUNT_MASK | 6);
+                Ok(())
+            })
+            .expect("write");
+        }
+        // The first object is at 11, its class at 15; it has 17 bytes. A
+        // number before that tag is no object, nor a count before the
+        // number of one.
+        let foo = |at: u32| (at + 100 + MAP_OFFSET, "TFoo");
+        let class = (foo(15).0 | CLASS_MASK, "TFoo");
+        for data in [7, class.0, BYTE_COUNT_MASK | 4, foo(11).0] {
+            w.write_u32(data);
+        }
+        let bytes = w.into_inner();
+        let found = named_places(&bytes, 100);
+        assert_eq!(found, HashMap::from([foo(11), class, foo(28)]));
     }
 
     /// Map positions past 32 bits, of the tag or of its class, are

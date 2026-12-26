@@ -152,8 +152,15 @@ All notable changes, per release.
 - `compact`, `copy_from` and `merge` refuse a tree whose branches keep baskets
   with references in another file (`TBranch::SetFile`), if that file has
   processes (`TProcessID`s) that the tree's has not: the references were lost, or
-  named other objects. Only a tree with a table of references was refused, and
+  named other objects. So is a tree with a branch of `TRef`s or `TRefArray`s
+  whose process no file has any more, where there are others: `copy_from` and
+  `merge` left it naming their objects. Only a tree with a table of references was refused, and
   that even if both files had the same processes.
+- `merge` refuses a tree with an object that is not decoded in its user info, if
+  that object names a class or another object by its place in the tree's key and
+  the place changes: of two pointers to objects of one class, ROOT read the
+  second as null. `compact` and `copy_from` do so for a tree they write again, one
+  with baskets in another file.
 - A list with an object that is not decoded, and after it one whose class was
   first named inside that object, is read: it was an error (`reference to unknown
   class tag`).
