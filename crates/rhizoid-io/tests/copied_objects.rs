@@ -920,6 +920,14 @@ fn undecoded_objects_that_would_name_another_are_refused() {
         "{e}"
     );
     assert!(e.contains("in key `strings`"), "{e}");
+    // What can be done of a tree that is merged.
+    let advice = "The tree is written again with all that it holds: take the object that is not \
+                  decoded out of its user info first, with ROOT";
+    assert!(e.contains(advice), "{e}");
+    assert!(
+        !e.contains("copy_from") && !e.contains("again from its bytes"),
+        "{e}"
+    );
 }
 
 /// The same of an object that holds a pointer to its owner.

@@ -139,6 +139,7 @@ impl<'s> Encoder<'s> {
     /// file has that process.
     pub(crate) fn keeping_references(mut self, kept: bool) -> Self {
         self.keeps_references = kept;
+        self.written.copied = kept;
         self
     }
 

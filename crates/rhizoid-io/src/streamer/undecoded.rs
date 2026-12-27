@@ -533,6 +533,9 @@ pub(super) struct Written {
     user_info: Option<(usize, u32)>,
     /// Whether where the key's object goes is not known yet.
     pub(super) unplaced: bool,
+    /// Whether that is a tree of another file, written again by a merge or a
+    /// copy: its caller has no value to change.
+    pub(super) copied: bool,
 }
 
 impl Written {
@@ -595,7 +598,7 @@ impl Written {
                     || !self.unplaced && self.place(of, unsure.number) == Some(unsure.number)
             };
             if !there {
-                return Err(moved(class, unsure, read));
+                return Err(moved(class, unsure, read, self.copied));
             }
         }
         for (offset, to) in &read.tags {
@@ -677,33 +680,38 @@ fn not_named(class: &str, name: &str) -> Error {
 }
 
 #[cold]
-fn moved(class: &str, unsure: &Unsure, read: &Read) -> Error {
+fn moved(class: &str, unsure: &Unsure, read: &Read, copied: bool) -> Error {
     let Unsure {
         number,
         is_class,
         class: to,
     } = unsure;
+    // Made again from their bytes, those that say a class are refused.
+    let numbers = if *is_class || !read.tags.is_empty() {
+        ""
+    } else {
+        ", or, if it is only a number, make the value again from its bytes \
+         (`Undecoded::from(bytes.to_vec())`)"
+    };
+    let advice = if copied {
+        "The tree is written again with all that it holds: take the object that is not decoded \
+         out of its user info first, with ROOT"
+            .to_owned()
+    } else {
+        format!("Copy the key as it is, with `copy_from`{numbers}")
+    };
     if *is_class {
         return Error::unsupported(format!(
             "an object of class {class} that is not decoded holds the number {number}, which is \
              where the class {to} was named in the key it was read from, and is not in what is \
-             written: ROOT may read another object or none. Copy the key as it is, with \
-             `copy_from`"
+             written: ROOT may read another object or none. {advice}"
         ));
     }
-    // Made again from their bytes, those that say a class are refused.
-    let numbers = if read.tags.is_empty() {
-        ", or, if it is only a number, make the value again from its bytes \
-         (`Undecoded::from(bytes.to_vec())`)"
-    } else {
-        ""
-    };
     Error::unsupported(format!(
         "an object of class {class} that is not decoded holds the number {number}, which is where \
          an object of class {to} was in the key it was read from: a pointer to it, or only a \
          number, which its bytes do not say. That object is not known to be there in what is \
-         written, and ROOT would read another or none. Copy the key as it is, with \
-         `copy_from`{numbers}"
+         written, and ROOT would read another or none. {advice}"
     ))
 }
 
