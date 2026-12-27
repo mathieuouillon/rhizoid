@@ -142,7 +142,8 @@ impl CompactOptions {
 /// was not closed, for a branch with more entries than its tree or with
 /// entries in no basket, and for a tree with references that keeps
 /// baskets in another file with processes (`TProcessID`s) that its own has
-/// not; `Malformed` for a
+/// not, or with a part that is not decoded and may name an object that is elsewhere now
+/// ([`Value::Opaque`](crate::Value::Opaque)); `Malformed` for a
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB, and for an object past
 /// [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes),

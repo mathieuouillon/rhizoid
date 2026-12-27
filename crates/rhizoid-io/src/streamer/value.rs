@@ -635,14 +635,15 @@ pub enum Value {
     /// it, are written only where that object is at the same place: else the
     /// write is refused with `Unsupported`, as nothing tells a pointer from
     /// an integer, or from four bytes of other data that happen to be such a
-    /// number. Those of the header of a `TObject` and the start of a name after
-    /// it are not taken for one. Not noticed are a pointer to the key's own object (the
+    /// number. Not noticed are a pointer to the key's own object (the
     /// number 1), which is to that of the key it is written in, and in a
     /// tree, pointers to its branches, its leaves and the list of its user
     /// info; nor a class said by its place without the byte count ROOT
     /// writes before it, which may be any number. The number of a process in
     /// a reference (`TRef`) stays that of the file it was read from. A
     /// pointer of another object to one inside these bytes is read as null.
+    /// Where several pointers name these bytes, each has a copy of them, and
+    /// is written with its own.
     Opaque {
         /// The member's class or type name.
         class: String,

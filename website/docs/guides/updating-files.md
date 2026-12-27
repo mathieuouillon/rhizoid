@@ -208,6 +208,10 @@ f.finish()?;
 `IfExists::AddBranches` adds branches to a tree, for the entries it has: a score
 computed from them, say. The others are neither read nor copied.
 
+The tree is written again with what it holds, so a tree that
+[cannot be extended](#extending-a-tree) for an object in its user information is refused
+here too.
+
 ```rust
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
