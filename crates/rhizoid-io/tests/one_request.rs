@@ -231,6 +231,16 @@ fn a_batch_of_an_rntuple_is_one_request() {
         });
     }
     assert!(batches.next().is_none());
+    // So is one of a single field, whatever it holds.
+    for name in ["run", "pt", "label", "hits"] {
+        let reader = ntuple.reader().projection([name]);
+        let mut batches = reader.build().expect("reader");
+        let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
+        assert_eq!(n, 1, "{name}");
+        alone(&batch.expect("read"), |c, r| {
+            apart.read(c, r).expect("read")
+        });
+    }
     // A cluster alone: the last offsets of the one before are read too.
     let last = ntuple.clusters()[clusters - 1].clone();
     let reader = ntuple.reader().selection(last).build().expect("reader");
@@ -280,6 +290,13 @@ fn a_part_of_a_cluster_is_a_request_for_each_level() {
         }
         assert_eq!(bytes, each, "{entries:?}");
     }
+    // Fields inside the items take as many.
+    let names = ["hits._0.x", "hits._0.ids"];
+    let reader = ntuple.reader().projection(names).selection(100..120);
+    let mut batches = reader.build().expect("reader");
+    let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
+    assert_eq!(n, 3);
+    alone(&batch.expect("read"), |name, r| apart(name, r).0);
     // Without collections, one is enough.
     let (_, n) = calls(&stats, || {
         ntuple.read_columns::<(i32, i32)>(["run", "run"], 100..120)
@@ -335,9 +352,11 @@ fn a_variant_is_a_level() {
     let f = options.create(&path).expect("create");
     let options = RNTupleOptions::new().page_bytes(700);
     let mut n = f.rntuple::<Drawn>("n", options).expect("rntuple");
-    let shape = |i: u16| match i % 2 {
-        0 => Shape::Radius(i.into()),
-        _ => Shape::Label(format!("s{i}")),
+    // Two in three are numbers: those of an entry and its string are not at
+    // one place among theirs.
+    let shape = |i: u16| match i % 3 {
+        2 => Shape::Label(format!("s{i}")),
+        _ => Shape::Radius(i.into()),
     };
     let drawn = |i: u16| Drawn {
         shape: shape(i),
@@ -355,6 +374,52 @@ fn a_variant_is_a_level() {
         rows.collect::<Result<Vec<_>, _>>().expect("read")
     });
     assert_eq!((rows, n), ((400..420).map(drawn).collect(), 3));
+    // The strings of both alone: the same levels.
+    let names = ["shape._1", "behind._1"];
+    let reader = ntuple.reader().projection(names).selection(400..420);
+    let mut batches = reader.build().expect("reader");
+    let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
+    assert_eq!(n, 3);
+    alone(&batch.expect("read"), |name, r| {
+        ntuple.read(name, r).expect("read")
+    });
+}
+
+/// Pages in several keys are read when they are decoded, not when they are
+/// planned: but for the offsets among them, where a part of a cluster is
+/// read, once for each level and once to see that there is no other.
+#[test]
+fn pages_in_several_keys_are_not_read_again_to_plan() {
+    let path = path("keys");
+    let options = WriteOptions::new().compression(Compression::NONE);
+    let f = options.create(&path).expect("create");
+    let options = RNTupleOptions::new()
+        .column_names(["id", "hits"])
+        .page_bytes(2000)
+        .max_key_size(1024);
+    let mut n = f.rntuple::<(u32, Vec<f32>)>("n", options).expect("rntuple");
+    n.extend((0..ENTRIES).map(|i| (u32::from(i), vec![f32::from(i); 2])))
+        .expect("write");
+    n.finish().expect("write");
+    f.finish().expect("finish");
+    let (f, stats) = counted(&std::fs::read(&path).expect("read"));
+    std::fs::remove_file(&path).ok();
+    let ntuple = f.rntuple("n").expect("rntuple");
+    let read = |entries: Range<u64>| {
+        let mut each = 0;
+        for name in ["id", "hits"] {
+            each += calls(&stats, || ntuple.read(name, entries.clone()).expect("read")).1;
+        }
+        let reader = ntuple.reader().selection(entries);
+        let mut batches = reader.build().expect("reader");
+        let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
+        batch.expect("read");
+        (n, each)
+    };
+    let (whole, each) = read(0..ENTRIES.into());
+    assert!(whole <= each, "{whole} {each}");
+    let (part, each) = read(1..800);
+    assert!(part < 2 * each, "{part} {each}");
 }
 
 /// Batches that end inside pages: the page each column ends in is kept for

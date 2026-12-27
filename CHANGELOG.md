@@ -119,7 +119,9 @@ All notable changes, per release.
   branches of 8,000 events of a CMS file at CERN take 0.5 s over XRootD
   instead of 3.4 s. The compressed bytes of a batch are in memory until it
   is decoded. An `RNTuple`'s cluster read in part takes one more request
-  for each level of collections. Files on a local disk are read as before.
+  for each level of collections. So is a batch of a single `RNTuple` field,
+  which took a request for each column it is made of. Files on a local disk
+  are read as before.
 - The HTTP sources ask for at most 8 MiB at a time, in one request or in
   several single ranges, so that a long read that fails is made again in
   part. `Coalesce` merges up to that size, and object stores make a request
@@ -157,6 +159,11 @@ All notable changes, per release.
 
 ### Fixed
 
+- The async streams of an `RNTuple` read batches with a page in several keys
+  (one larger than the file's largest key, 1 GiB in what ROOT writes), which
+  failed with "a batch needed more than 4096 dependent requests".
+- An object store source refuses an empty range past the end of the object
+  (`UnexpectedEof`), as the other sources do.
 - **References in copied objects name the object they did.** `merge` and
   `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
   `TRefArray` or an object referred to as it was in its file, where another

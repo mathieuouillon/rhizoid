@@ -1,4 +1,4 @@
-//! Bytes fetched before they are decoded: a batch of several columns takes
+//! Bytes fetched before they are decoded: a batch, whatever its columns, takes
 //! one request, not one for each ([`at_once`]). Async reads decode from the
 //! same [`Prefetched`].
 
@@ -215,6 +215,10 @@ impl ReadAt for Prefetched {
         #[cfg(feature = "async")]
         if let Rest::Missing { len, .. } = &self.rest {
             check(&range, *len)?;
+            // No fetch would bring these: asked for, they would stay missing.
+            if range.is_empty() {
+                return Ok(Bytes::new());
+            }
         }
         if let Some(b) = self.find(&range) {
             return Ok(b);
@@ -233,6 +237,10 @@ impl ReadAt for Prefetched {
             #[cfg(feature = "async")]
             if let Rest::Missing { len, .. } = &self.rest {
                 check(r, *len)?;
+                if r.is_empty() {
+                    found.push(Some(Bytes::new()));
+                    continue;
+                }
             }
             let b = self.find(r);
             if b.is_none() {
@@ -292,16 +300,15 @@ const MAX_STEPS: usize = 8;
 /// Reads `columns` over `runs` with `read`, from a handle that has the bytes
 /// their plan names: fetched before, in one `read_ranges` call for each of
 /// its steps, and held until `read` returns. What the plan does not name,
-/// `read` fetches as it asks for it. One column is read as it is, there
-/// being nothing to join, and so are the columns of a file on a local disk.
+/// `read` fetches as it asks for it. The columns of a file on a local disk
+/// are read as they are.
 pub(super) fn at_once<H: SyncReadable, T>(
     handle: &H,
     columns: &[Request],
     runs: &[Range<u64>],
     read: impl FnOnce(&H) -> Result<T>,
 ) -> Result<T> {
-    let several = columns.len() > 1;
-    let Some(source) = handle.batch_source().filter(|_| several) else {
+    let Some(source) = handle.batch_source() else {
         return read(handle);
     };
     let store = Arc::new(Prefetched::of(Arc::clone(&source)));
@@ -378,7 +385,7 @@ mod tests {
         );
     }
 
-    /// An empty range inside fetched bytes reads as no bytes; an inverted
+    /// An empty range reads as no bytes, fetched or not; an inverted
     /// one is refused as such, not taken for bytes not fetched yet.
     #[cfg(feature = "async")]
     #[test]
@@ -386,7 +393,12 @@ mod tests {
         let p = Prefetched::new(100);
         p.insert(&[at(10, 20)], vec![Bytes::from(vec![7_u8; 10])])
             .expect("insert");
-        assert_eq!(p.read_at(at(12, 12)).expect("empty").len(), 0);
+        for empty in [at(12, 12), at(50, 50), at(100, 100)] {
+            assert_eq!(p.read_at(empty.clone()).expect("empty").len(), 0);
+            let read = p.read_ranges(&[empty, at(10, 12)]).expect("empty");
+            assert_eq!(read, [&[][..], &[7, 7]]);
+        }
+        assert_eq!(p.take_missing(), None);
         assert_eq!(
             p.read_at(at(15, 12)).expect_err("inverted").kind(),
             io::ErrorKind::InvalidInput
