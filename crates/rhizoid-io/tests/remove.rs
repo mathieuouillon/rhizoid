@@ -432,7 +432,8 @@ fn an_object_written_at_the_old_end_keeps_nothing() {
     let path = dir.0.join("f.root");
     std::fs::write(&path, SHARED).expect("write");
     let f = FileWriter::update(&path).expect("update");
-    let title: String = (0..3000_u32).map(|i| format!("{:x}", i * i)).collect();
+    let numbers: Vec<String> = (0..3000_u32).map(|i| (i * i).to_string()).collect();
+    let title = numbers.concat();
     f.put("long", &Named::new("long", title.as_str()))
         .expect("put");
     f.remove("kept").expect("remove");
