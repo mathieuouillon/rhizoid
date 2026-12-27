@@ -235,7 +235,7 @@ whole objects.
   refused.
 - `undecoded_moved.rs`: an object that is not decoded, put elsewhere than it was read
   from, holds what it did, as ROOT reads it, or is refused; tables of random numbers are
-  always written.
+  always written, and the elements of an RNTuple's streamed field are read and put.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
@@ -364,6 +364,7 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
 | `root_process_references_*.root`, `root_copied_objects.root` | ROOT, `root_process_references.C`, `root_copied_objects.C` | references to objects of two ROOT processes; trees that hold numbers of processes, are in a list, keep baskets elsewhere, are referred to, or hold an object that is not described; such an object that holds a tree, or a list |
 | `root_undecoded_moved.root` | ROOT, `root_undecoded_moved.C` (ACLiC) | lists, a histogram, trees, classes with members and a branch that hold objects of classes that are not described: with pointers to objects of a class named before, to objects before or after them, to their owner, and with numbers only |
+| `root_ntuple_undecoded.root` | ROOT 6.42, `root_ntuple_undecoded.C` (ACLiC) | an RNTuple with a field of lists that ROOT streams, each with an object of a class that is not described, which points to another item |
 | `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees; references without a table, in another file |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
 | `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts (of x twice or thrice too, `gaus[x,x]`), linear parts, sampled points, `CONV`, powers in parentheses beside a comma or a `:` |

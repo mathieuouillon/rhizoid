@@ -3330,6 +3330,9 @@ fn triangle(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::buffer::WBuffer;
+    use crate::streamer::encode::Encoder;
+    use crate::streamer::undecoded::Read;
 
     /// A `TList`'s link option: none before version 4; a byte of length
     /// (255 a length like another) in version 4; 255 then a 32-bit length
@@ -4246,6 +4249,11 @@ mod tests {
         // What is not read is kept, under its name: its bytes too.
         let kept = [0x40, 0, 0, 3, 0, 9, 7];
         assert_eq!(typed("queue<int>", true, &kept), 5 + 3 + 7);
+        // And what they name.
+        let one = undecoded_behind(Ok("A"), &[0, 1, 7]);
+        let kept = framed(9, &one);
+        let more = size_of::<Read>() + size_of::<(usize, Arc<str>)>();
+        assert_eq!(typed("queue<int>", true, &kept), 5 + 3 + kept.len() + more);
         // An object: its class, and its members by name.
         let mut d = decoder();
         let bytes = [0, 1, 7, 0x40, 0, 0, 6, 0, 9, 0, 0, 0, 0];
@@ -4395,6 +4403,130 @@ mod tests {
             "an object kept as its bytes ends at 15, before it starts at 25"
         );
         assert_eq!(d.mapped.len(), 1);
+    }
+
+    /// `body` behind a byte count and `version`.
+    fn framed(version: i16, body: &[u8]) -> Vec<u8> {
+        let count = u32::try_from(body.len() + 2).expect("small") | 0x4000_0000;
+        [&count.to_be_bytes()[..], &version.to_be_bytes(), body].concat()
+    }
+
+    /// An object behind a pointer: its class, by its name or its place, and
+    /// what it is, with its header.
+    fn behind(class: core::result::Result<&str, u32>, own: &[u8]) -> Vec<u8> {
+        let tag = match class {
+            Ok(name) => [&[0xFF; 4], name.as_bytes(), &[0]].concat(),
+            Err(at) => (at | 0x8000_0000).to_be_bytes().to_vec(),
+        };
+        let count = u32::try_from(tag.len() + own.len()).expect("small") | 0x4000_0000;
+        [&count.to_be_bytes(), tag.as_slice(), own].concat()
+    }
+
+    /// The same, of an object whose body is not described.
+    fn undecoded_behind(class: core::result::Result<&str, u32>, body: &[u8]) -> Vec<u8> {
+        let count = u32::try_from(body.len()).expect("small") | 0x4000_0000;
+        behind(class, &[&count.to_be_bytes(), body].concat())
+    }
+
+    /// The header of a `TObject`.
+    const OBJECT: [u8; 10] = [0, 1, 0, 0, 0, 0, 2, 0, 0, 0];
+
+    /// A `TNamed`, with its header.
+    fn a_named(name: &str) -> Vec<u8> {
+        let len = u8::try_from(name.len()).expect("short");
+        framed(1, &[&OBJECT, &[len][..], name.as_bytes(), &[0]].concat())
+    }
+
+    /// A `TList` of these. The byte count of the first is 21 bytes after its
+    /// start.
+    fn list_of(items: &[Vec<u8>]) -> Vec<u8> {
+        let count = i32::try_from(items.len()).expect("few");
+        let mut body = [&OBJECT, &[0][..], &count.to_be_bytes()].concat();
+        for item in items {
+            body.extend_from_slice(item);
+            body.push(0);
+        }
+        framed(5, &body)
+    }
+
+    /// The items of the list `d` reads in a buffer of its own.
+    fn items_of(d: &mut Decoder<'_>, bytes: &[u8]) -> (DynObject, Vec<Value>) {
+        let list = d.object(&mut RBuffer::new(bytes, 0), "TList");
+        let mut list = Value::from(list.expect("a list"));
+        d.note_named(&mut list);
+        let Value::Object(list) = list else {
+            unreachable!("an object")
+        };
+        let items = list.get("fObjects").and_then(Value::as_list);
+        let items = items.expect("items").to_vec();
+        (*list, items)
+    }
+
+    fn opaque_items(bytes: &[u8]) -> Vec<Value> {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        items_of(&mut d, bytes).1
+    }
+
+    /// `list` written with these items in a buffer of its own.
+    fn written(list: &DynObject, items: Vec<Value>) -> Result<Vec<u8>> {
+        let mut list = list.clone();
+        list.set("fObjects", Value::List(items));
+        let mut w = WBuffer::with_origin(0);
+        Encoder::new(super::super::builtin()).top(&mut w, &list)?;
+        Ok(w.into_inner())
+    }
+
+    /// What is kept undecoded in each of several buffers read by one decoder
+    /// names what is in its own: the same places are of others in each.
+    #[test]
+    fn undecoded_parts_name_what_is_in_their_buffer() {
+        let none = StreamerSet::default();
+        let mut d = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+        // The second says the class of the first (at 27), and points to it.
+        let one = |class: &str| {
+            let again = undecoded_behind(Err(27), &[0, 1, 7]);
+            let to = 23_u32.to_be_bytes();
+            let part = undecoded_behind(Ok("P"), &[again.as_slice(), &to].concat());
+            list_of(&[undecoded_behind(Ok(class), &[0, 1, 7]), part])
+        };
+        let mut read = |bytes: &[u8]| {
+            d.reset_map();
+            items_of(&mut d, bytes)
+        };
+        let lists = ["One", "Two", "One"].map(|class| {
+            let bytes = one(class);
+            let (list, items) = read(&bytes);
+            let same = written(&list, items.clone()).expect("written");
+            assert_eq!(same, bytes, "{class}");
+            (list, items)
+        });
+        // A part of one, among those of another of the same layout.
+        let [(_, others), _, (list, own)] = &lists;
+        let mixed = vec![own[0].clone(), others[1].clone()];
+        let e = written(list, mixed).expect_err("of another");
+        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+        assert!(e.to_string().contains("holds the number 23, "), "{e}");
+
+        // Of decoded objects, that whose place it was in the buffer before is
+        // elsewhere.
+        let to = |at: u32| undecoded_behind(Ok("P"), &at.to_be_bytes());
+        let first = behind(Ok("TNamed"), &a_named("first"));
+        let second = behind(Err(27), &a_named("second"));
+        let len = first.len() + 1 + second.len();
+        let mut other = undecoded_behind(Ok("Other"), &[]);
+        other = undecoded_behind(Ok("Other"), &vec![7; len - other.len()]);
+        assert_eq!(other.len(), len);
+        let at = u32::try_from(23 + len + 1).expect("small");
+        let bytes = [
+            list_of(&[other, behind(Ok("TNamed"), &a_named("a")), to(at)]),
+            list_of(&[first, second, behind(Err(27), &a_named("b")), to(at)]),
+        ];
+        for bytes in bytes {
+            let (list, items) = read(&bytes);
+            let same = written(&list, items).expect("where they were");
+            assert_eq!(same, bytes);
+        }
     }
 
     /// One decoder, two buffers, its map forgotten in between: a tag of

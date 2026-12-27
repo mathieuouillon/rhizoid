@@ -1101,6 +1101,16 @@ mod tests {
                         it is, with `copy_from`";
             assert!(e.to_string().starts_with(says), "{e}");
         }
+        // Before it is known where the key goes, it is nowhere.
+        let mut w = WBuffer::with_origin(ORIGIN);
+        w.write_bytes(&first);
+        let mut to = Written {
+            unplaced: true,
+            ..Written::default()
+        };
+        let part = Undecoded::new(part, read);
+        let e = to.write(&mut w, &tags, ("B", &part), None);
+        assert_eq!(e.expect_err("unplaced").kind(), ErrorKind::Unsupported);
     }
 
     /// Bytes from elsewhere say nothing of where they were.

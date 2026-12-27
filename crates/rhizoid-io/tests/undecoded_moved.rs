@@ -19,6 +19,7 @@ mod support {
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use rhizoid_io::columnar::Column;
 use rhizoid_io::streamer::Decoders;
 use rhizoid_io::{
     DynObject, ErrorKind, File, FileWriter, IfExists, ObjectIndex, ReadOptions, Result, Root,
@@ -765,6 +766,7 @@ fn trees_written_again_keep_their_user_info() {
         for done in done {
             let e = refused(key, done, why);
             assert!(e.contains("write these to a new tree"), "{e}");
+            assert!(e.contains("`copy_from`"), "{e}");
         }
         let to = j.copy();
         update(&to, |f| f.put(key, &read(key))).expect(key);
@@ -846,6 +848,57 @@ fn tables_of_random_numbers_are_written_anywhere() {
     j.puts("longer", "numbers_longer", &read, &expected);
     let rows = std::iter::once("rows 300".to_owned()).chain(expected);
     change_tree(&mut j, &made, "t_numbers", &rows.collect::<Vec<_>>());
+    j.end();
+}
+
+/// The elements of an `RNTuple`'s field that ROOT streams are each a buffer:
+/// what is not decoded names what is in its own, and is written as such.
+#[test]
+fn elements_of_an_rntuple_are_put_under_keys() {
+    let mut j = Judge::new("elements");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_undecoded.root");
+    let file = File::open(path).expect("open");
+    let nt = file.rntuple("nt").expect("nt");
+    let Column::Objects(lists) = nt.read("list", ..).expect("list") else {
+        unreachable!("objects")
+    };
+    assert_eq!(lists.len(), 3);
+    for (e, read) in lists.iter().enumerate() {
+        let class = ["TNamed", "TObjString"][e % 2];
+        let read = read.as_object().expect("a list");
+        let all = items(read);
+        assert!(matches!(all, [_, _, Value::Opaque { .. }]), "{all:?}");
+        // The key is before them, so they are not where they were: with a first
+        // object that is shorter by as much, the target is.
+        let mut there = 0;
+        for n in 0..200 {
+            let first = "f".repeat(n);
+            let mut all = all.to_vec();
+            let Value::Object(object) = &mut all[0] else {
+                unreachable!("an object")
+            };
+            object.set(["fName", "fString"][e % 2], first.as_str());
+            let object = with_items(read.clone(), |items| *items = all);
+            let to = j.path();
+            let done = put(&to, "list", &object);
+            if done.is_ok() {
+                there += 1;
+                let expected = [
+                    format!("{class}:{first}"),
+                    format!("{class}:target"),
+                    format!("pair {class}:target(#1) {class}:last"),
+                ];
+                j.reads(&format!("element {e}"), &to, "list", &expected);
+            } else {
+                refused(
+                    "moved",
+                    done,
+                    &format!("where an object of class {class} was"),
+                );
+            }
+        }
+        assert_eq!(there, 1, "element {e}");
+    }
     j.end();
 }
 

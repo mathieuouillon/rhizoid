@@ -25,12 +25,14 @@ root_member_wise_arrays.root
 root_odd_objects.root
 # Classes with hand-written streamers: root_empty.root's Hand, those of
 # root_custom_streamers.root, root_copied_objects.root's CoHidden, and
-# those of root_undecoded_moved.root (tests/copied_objects.rs and
-# tests/undecoded_moved.rs compare with ROOT's reading of the copies).
+# those of root_undecoded_moved.root and root_ntuple_undecoded.root
+# (tests/copied_objects.rs and tests/undecoded_moved.rs compare with ROOT's
+# reading of the copies).
 root_empty.root
 root_custom_streamers.root
 root_copied_objects.root
 root_undecoded_moved.root
+root_ntuple_undecoded.root
 # ROOT reads it, then crashes deleting its emulated objects, which point to
 # themselves (tests/geometry.rs checks what rhizoid reads of it).
 root_holders.root
