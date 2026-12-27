@@ -58,21 +58,13 @@ impl Pieces {
             got.next()
                 .ok_or_else(|| io::Error::other("a range was not read"))
         };
-        let mut lens = self.pieces.iter().map(|p| p.end - p.start);
         let mut out = Vec::with_capacity(self.counts.len());
         for n in self.counts {
-            let len: u64 = lens.by_ref().take(n).sum();
-            out.push(match n {
-                0 => Bytes::new(),
-                1 => next()?,
-                _ => {
-                    let len = usize::try_from(len).map_err(io::Error::other)?;
-                    let mut whole = Vec::with_capacity(len);
-                    for _ in 0..n {
-                        whole.extend_from_slice(&next()?);
-                    }
-                    whole.into()
-                }
+            out.push(if n == 1 {
+                next()?
+            } else {
+                let parts = (0..n).map(|_| next()).collect::<io::Result<Vec<_>>>()?;
+                parts.concat().into()
             });
         }
         Ok(out)
