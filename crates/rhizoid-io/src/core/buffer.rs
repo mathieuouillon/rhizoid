@@ -16,6 +16,8 @@ use super::error::{Context, Error, Result};
 #[derive(Debug, Clone)]
 pub(crate) struct RBuffer<'a> {
     data: &'a [u8],
+    /// `data`, and what is after it where it was cut ([`until`](Self::until)).
+    whole: &'a [u8],
     pos: usize,
     origin: u32,
     base: Option<FileOffset>,
@@ -26,6 +28,7 @@ impl<'a> RBuffer<'a> {
     pub(crate) fn new(data: &'a [u8], origin: u32) -> Self {
         Self {
             data,
+            whole: data,
             pos: 0,
             origin,
             base: None,
@@ -79,9 +82,10 @@ impl<'a> RBuffer<'a> {
         self.here()
     }
 
-    /// All the bytes, read or not, and where the first is in its key.
+    /// All the bytes, read or not, those after the [end](Self::until) of this
+    /// cursor too, and where the first is in its key.
     pub(crate) fn whole(&self) -> (&'a [u8], u32) {
-        (self.data, self.origin)
+        (self.whole, self.origin)
     }
 
     /// Reads the next `u32` without consuming it.

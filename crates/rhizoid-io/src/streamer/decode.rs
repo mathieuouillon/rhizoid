@@ -4529,6 +4529,35 @@ mod tests {
         }
     }
 
+    /// An undecoded part read by a decoder may point to what holds the object
+    /// of that decoder, which ends after it.
+    #[test]
+    fn undecoded_parts_in_a_decoder_name_what_is_around() {
+        let part = undecoded_behind(Ok("P"), &23_u32.to_be_bytes());
+        let inner = list_of(&[behind(Ok("Mine"), &framed(1, &part))]);
+        let bytes = list_of(&[behind(Ok("TList"), &inner)]);
+        let decoders = Decoders::new().register("Mine", |r| {
+            let header = r.read_header()?;
+            let to = r.read_pointer()?;
+            r.finish(header)?;
+            Ok(DynObject::new("Mine").with("fTo", to).into())
+        });
+        let none = StreamerSet::default();
+        for with in [Decoders::new(), decoders] {
+            let decoder = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let mut d = decoder.decoders(&with);
+            let (list, items) = items_of(&mut d, &bytes);
+            let inner = items[0].as_object().and_then(|o| o.get("fObjects"));
+            let mine = &inner.and_then(Value::as_list).expect("items")[0];
+            let part = mine.as_object().and_then(|o| o.get("fTo")).unwrap_or(mine);
+            assert!(matches!(part, Value::Opaque { .. }), "{part:?}");
+            let e = written(&list, vec![part.clone()]).expect_err("no list there");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+            let why = "holds the number 23, which is where an object of class TList was";
+            assert!(e.to_string().contains(why), "{e}");
+        }
+    }
+
     /// One decoder, two buffers, its map forgotten in between: a tag of
     /// the first names nothing in the second.
     #[test]
