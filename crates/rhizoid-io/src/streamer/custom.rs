@@ -312,6 +312,7 @@ pub(crate) trait Nested: Send {
     fn finish(&mut self, r: &mut RBuffer<'_>, end: Option<usize>, class: &str) -> Result<()>;
     fn note(&mut self, r: &RBuffer<'_>, message: String);
     fn pid_offset(&self) -> u16;
+    fn process(&mut self, r: &mut RBuffer<'_>) -> Result<u16>;
     fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()>;
     fn keep(&mut self, id: u32, what: Arc<dyn Any + Send + Sync>);
     fn kept(&self, id: u32) -> Option<Arc<dyn Any + Send + Sync>>;
@@ -511,6 +512,11 @@ impl ObjectReader<'_> {
     /// reads a process-ID index adds it, as `TRef::Streamer` does.
     pub fn pid_offset(&self) -> u16 {
         self.d.pid_offset()
+    }
+
+    /// Reads the index of a process ID, offset by the key's.
+    pub(super) fn read_process(&mut self) -> Result<u16> {
+        self.d.process(&mut self.r)
     }
 
     /// Notes an irregularity, which [`File::diagnostics`](crate::File::diagnostics)

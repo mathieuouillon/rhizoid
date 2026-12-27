@@ -361,7 +361,7 @@ impl Named {
 
     fn encode(&self, w: &mut WBuffer) -> Result<()> {
         let s = begin_object(w, self.version);
-        write_tobject(w, self.unique_id, self.bits);
+        write_tobject(w, self.unique_id, self.bits, None);
         w.write_string(&self.name)?;
         w.write_string(&self.title)?;
         w.patch_byte_count(s)
@@ -1618,7 +1618,7 @@ impl StreamerInfo {
         w.write_i32(self.class_version);
         write_tagged(w, tags, "TObjArray", |w, tags| {
             let a = begin_object(w, 3);
-            write_tobject(w, 0, TOBJECT_DEFAULT_BITS);
+            write_tobject(w, 0, TOBJECT_DEFAULT_BITS, None);
             w.write_string("")?;
             w.write_len32(
                 u32::try_from(self.elements.len())
@@ -1773,7 +1773,7 @@ pub(crate) fn encode_list(infos: &[&StreamerInfo], origin: u32) -> Result<Vec<u8
     let mut w = WBuffer::with_origin(origin);
     let mut tags = ClassTags::default();
     let s = begin_object(&mut w, 5);
-    write_tobject(&mut w, 0, TOBJECT_DEFAULT_BITS);
+    write_tobject(&mut w, 0, TOBJECT_DEFAULT_BITS, None);
     w.write_string("")?;
     w.write_len32(
         u32::try_from(infos.len()).map_err(|_| Error::limit_exceeded("too many classes"))?,

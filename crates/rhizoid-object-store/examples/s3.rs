@@ -36,13 +36,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
     // The runtime the requests run on: two threads, until it is dropped.
     let rt = Runtime::start()?;
-    let file = rhizoid_io::File::from_source(
-        ReadCache::new(Coalesce::new(
-            ObjectStoreSource::new(&rt, Arc::new(store), key)?,
-            CoalesceOptions::new(),
-        )),
-        rhizoid_io::ReadOptions::new(),
-    )?;
+    let file = rhizoid_io::File::from_source(ReadCache::new(Coalesce::new(
+        ObjectStoreSource::new(&rt, Arc::new(store), key)?,
+        CoalesceOptions::new(),
+    )))?;
     for key in file.keys() {
         println!("{};{}  {}", key.name(), key.cycle(), key.class_name());
     }

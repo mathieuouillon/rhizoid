@@ -13,9 +13,9 @@ name, with their values.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("hists.root", ReadOptions::new())?;
+let file = File::open("hists.root")?;
 let obj = file.get_dyn("h1d")?;
 
 assert_eq!(obj.class(), "TH1D");
@@ -44,7 +44,7 @@ println!("{} cells of {}", cells.len(), cells.type_name());
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{DynObject, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, File, Value};
 
 fn print(obj: &DynObject, depth: usize) {
     for base in obj.bases() {
@@ -64,7 +64,7 @@ fn print(obj: &DynObject, depth: usize) {
     }
 }
 
-print(&File::open("hists.root", ReadOptions::new())?.get_dyn("g")?, 0);
+print(&File::open("hists.root")?.get_dyn("g")?, 0);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -98,9 +98,9 @@ The descriptions themselves can be listed:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_user.root"), "events.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("events.root", ReadOptions::new())?;
+let file = File::open("events.root")?;
 for info in file.streamer_infos()? {
     println!("{} v{} (checksum {:#x})", info.class_name(), info.class_version(), info.checksum());
     for e in info.elements() {
@@ -123,13 +123,13 @@ in the bases they belong; members you do not set are zero or empty.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{DynObject, File, FileWriter};
 
 let note = DynObject::new("TNamed").with("fName", "note").with("fTitle", "built by hand");
-let f = FileWriter::create("dyn.root", WriteOptions::new())?;
+let f = FileWriter::create("dyn.root")?;
 f.put("note", &note)?;
 f.finish()?;
-assert_eq!(File::open("dyn.root", ReadOptions::new())?.get_dyn("note")?.str("fTitle")?, "built by hand");
+assert_eq!(File::open("dyn.root")?.get_dyn("note")?.str("fTitle")?, "built by hand");
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -144,16 +144,16 @@ can be copied:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_user.root"), "events.root")?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 
-let mut event = File::open("events.root", ReadOptions::new())?.get_dyn("ev0")?;
+let mut event = File::open("events.root")?.get_dyn("ev0")?;
 assert_eq!(event.class(), "UserEvent");
 event.set("fRun", 4242);
 
-let f = FileWriter::create("edited.root", WriteOptions::new())?;
+let f = FileWriter::create("edited.root")?;
 f.put("ev0", &event)?;
 f.finish()?;
-let back = File::open("edited.root", ReadOptions::new())?.get_dyn("ev0")?;
+let back = File::open("edited.root")?.get_dyn("ev0")?;
 assert_eq!(back.f64("fRun")?, 4242.0);
 assert_eq!(back.str("fTag")?, event.str("fTag")?);
 # std::env::set_current_dir(std::env::temp_dir())?;
@@ -181,7 +181,11 @@ So is the object of a key of a class the file does not describe, or of a
 hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
 gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
 there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
-out for its key: `copy_from`, `compact` and `merge` copy the key as it is.
+out for its key: `copy_from`, `compact` and `merge` copy the key as it is. All
+three refuse it if it may hold a tree (it names a class of branches), whose
+baskets would stay behind; `copy_from` and `merge`, if its file has processes
+(`TProcessID`s) that have other numbers in the new file, as a reference in it
+may name one. Copied first, into a new file, it brings them with their numbers.
 
 ## Classes with hand-written streamers
 
@@ -195,7 +199,7 @@ split or not, are read as the file describes the class, as ROOT wrote them.
 
 ```rust,no_run
 use rhizoid_io::streamer::Decoders;
-use rhizoid_io::{DynObject, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, ReadOptions, Value};
 
 // `Point::Streamer` writes a header, then `x` and `y`; versions 1 and 2.
 let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
@@ -206,7 +210,7 @@ let decoders = Decoders::new().register_versions("Point", 1..=2, |r| {
     r.finish(header)?;
     Ok(Value::Object(Box::new(point)))
 });
-let file = File::open("points.root", ReadOptions::new().decoders(decoders))?;
+let file = ReadOptions::new().decoders(decoders).open("points.root")?;
 let point = file.get_dyn("point")?;
 # let _ = point;
 # Ok::<(), rhizoid_io::Error>(())
@@ -279,7 +283,8 @@ member for either.
 Objects a decoder read cannot be written, nor objects that hold one: what
 rhizoid would write is the file's description of their class, which is not what
 their streamer reads. Writing one is an `Unsupported` error; copy its key whole
-instead, with `copy_from`, `compact` or `merge`. Nor can an object built anew of
+instead, with `copy_from`, `compact` or `merge` ([what they
+refuse](#opaque-members)). Nor can an object built anew of
 a class a built-in decoder reads be written. `TQObject` streams as nothing and no
 decoder reads it, so a `TPad` (or a canvas's `TPad` part, taken out of it) is
 written as its description says, edited or not. An object you build of a class
@@ -338,9 +343,9 @@ without one, read the branches that hold the objects as
 whole objects and collect them with `References::from_values`.
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let file = File::open("refs.root", ReadOptions::new())?;
+let file = File::open("refs.root")?;
 let refs = file.references()?;
 let r#ref = file.get_dyn("ref")?;
 if let Some(object) = refs.get(&r#ref) {
@@ -368,9 +373,11 @@ node points to the volume it is in, a `TPieSlice` to its `TPie`. An
 `ObjectIndex` finds the object a reference names:
 
 ```rust,no_run
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::ReadOptions;
 
-let file = File::open("geometry.root", ReadOptions::new().deep_threads(true))?;
+let file = ReadOptions::new()
+    .deep_threads(true)
+    .open("geometry.root")?;
 let geometry = file.get_dyn("geometry")?;
 let index = geometry.index();
 let top = index.follow(&geometry, "fMasterVolume")?;

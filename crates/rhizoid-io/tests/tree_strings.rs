@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -72,13 +72,13 @@ fn collections_of_strings_round_trip_in_a_tree() {
     let dir = Dir::new("round");
     let path = dir.0.join("strings.root");
     let written: Vec<Event> = (0..900).map(event).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = TreeOptions::new().cluster_entries(64).basket_bytes(700);
     let mut tree = f.tree::<Event>("events", options).expect("write");
     tree.extend(&written[..500]).expect("write");
     tree.finish().expect("write");
     f.finish().expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     let mut tree = f
         .tree::<Event>(
             "events",
@@ -89,7 +89,7 @@ fn collections_of_strings_round_trip_in_a_tree() {
     tree.finish().expect("extend");
     f.finish().expect("extend");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(rows(&file), written);
     let tree = file.tree("events").expect("tree");
@@ -112,7 +112,7 @@ fn root_reads_collections_of_strings_from_a_tree() {
     let dir = Dir::new("root");
     let path = dir.0.join("strings.root");
     let written: Vec<Event> = (0..120).map(event).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut tree = f
         .tree::<Event>("events", TreeOptions::new())
         .expect("write");

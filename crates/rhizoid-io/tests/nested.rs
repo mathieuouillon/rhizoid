@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -53,7 +53,7 @@ fn nested_arrays_are_written_and_read_back() {
     let dir = dir("round");
     let path = dir.join("f.root");
     let events: Vec<Event> = (0..90).map(event).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = TreeOptions::new().cluster_entries(25).basket_bytes(300);
     let mut tree = f.tree::<Event>("t", options).expect("write");
     let mut ntuple = f
@@ -65,7 +65,7 @@ fn nested_arrays_are_written_and_read_back() {
     ntuple.finish().expect("write");
     f.finish().expect("write");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     assert_eq!(file.diagnostics().len(), 0, "{:?}", file.diagnostics());
     let tree = file.tree("t").expect("tree");
@@ -92,7 +92,7 @@ fn nested_arrays_are_written_and_read_back() {
 
     // An update extends both.
     let more: Vec<Event> = (90..120).map(event).collect();
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     let mut tree = f
         .tree::<Event>(
             "t",
@@ -110,7 +110,7 @@ fn nested_arrays_are_written_and_read_back() {
     tree.finish().expect("update");
     ntuple.finish().expect("update");
     f.finish().expect("update");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     let all: Vec<Event> = events.iter().chain(&more).cloned().collect();
     assert_eq!(

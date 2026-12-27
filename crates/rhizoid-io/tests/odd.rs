@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Column;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, Tree, UpdateOptions, Value};
+use rhizoid_io::{DynObject, File, FileWriter, Tree, Value};
 
 fn file(name: &str) -> File {
-    File::open(path(name), ReadOptions::new()).expect("open")
+    File::open(path(name)).expect("open")
 }
 
 fn path(name: &str) -> PathBuf {
@@ -541,7 +541,7 @@ fn files_like_these_are_rewritten() {
     let dir = Dir::new();
     let all: Vec<usize> = (0..100).collect();
     let check_all = |path: &Path| {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         assert!(file.check().expect("check").is_ok());
         for name in ["kept", "saved", "clusters", "friends"] {
             check_tree(&file, name, &all);
@@ -549,22 +549,16 @@ fn files_like_these_are_rewritten() {
         check_tree(&file, "fast", &[all.clone(), all.clone()].concat());
     };
     let copy = dir.0.join("copy.root");
-    rhizoid_io::compact(path("layout"), &copy, rhizoid_io::CompactOptions::new())
-        .expect("compacted");
+    rhizoid_io::compact(path("layout"), &copy).expect("compacted");
     check_all(&copy);
-    let f = FileWriter::update(&copy, UpdateOptions::new()).expect("updated");
+    let f = FileWriter::update(&copy).expect("updated");
     f.remove("saved;1").expect("updated");
     f.put("more", &Named::new("more", "")).expect("updated");
     f.finish().expect("updated");
     check_all(&copy);
     let merged = dir.0.join("merged.root");
-    rhizoid_io::merge(
-        [path("layout"), path("layout")],
-        &merged,
-        rhizoid_io::MergeOptions::new(),
-    )
-    .expect("merged");
-    let file = File::open(&merged, ReadOptions::new()).expect("open");
+    rhizoid_io::merge([path("layout"), path("layout")], &merged).expect("merged");
+    let file = File::open(&merged).expect("open");
     assert!(file.check().expect("check").is_ok());
     let twice = [all.clone(), all.clone()].concat();
     for name in ["kept", "saved", "clusters", "friends"] {
@@ -572,8 +566,8 @@ fn files_like_these_are_rewritten() {
     }
     check_tree(&file, "fast", &[twice.clone(), twice].concat());
     let leaves = [path("leaves"), path("leaves")];
-    rhizoid_io::merge(&leaves, &merged, rhizoid_io::MergeOptions::new()).expect("merged");
-    let file = File::open(&merged, ReadOptions::new()).expect("open");
+    rhizoid_io::merge(&leaves, &merged).expect("merged");
+    let file = File::open(&merged).expect("open");
     for name in ["counted", "fixed", "packed", "strings", "nt"] {
         let alone = self::file("leaves").tree(name).expect(name);
         let tree = file.tree(name).expect(name);

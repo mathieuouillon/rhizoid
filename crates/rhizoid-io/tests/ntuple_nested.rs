@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -144,7 +144,7 @@ fn nested_types_round_trip() {
     let riches: Vec<Rich> = (0..600).map(rich).collect();
     // Small clusters: every offset and every variant index starts again.
     let options = || RNTupleOptions::new().cluster_bytes(10_000).page_bytes(256);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f.rntuple::<Plain>("plain", options()).expect("write");
     nt.extend(&plains).expect("write");
     nt.finish().expect("write");
@@ -153,7 +153,7 @@ fn nested_types_round_trip() {
     nt.finish().expect("write");
     f.finish().expect("write");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     let read = |name: &str| file.rntuple(name).expect("rntuple");
     assert!(read("plain").clusters().len() > 3 && read("rich").clusters().len() > 3);
@@ -247,7 +247,7 @@ fn nested_types_round_trip() {
 fn nested_types_are_extended_and_refused_by_trees() {
     let dir = Dir::new("extend");
     let path = dir.0.join("nested.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Rich>("rich", RNTupleOptions::new())
         .expect("write");
@@ -262,7 +262,7 @@ fn nested_types_are_extended_and_refused_by_trees() {
     // Collections of strings go to a tree; an optional value does not.
     assert!(err.to_string().contains("maybe"), "{err}");
     f.finish().expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     let mut nt = f
         .rntuple::<Rich>(
             "rich",
@@ -273,7 +273,7 @@ fn nested_types_are_extended_and_refused_by_trees() {
         .expect("extend");
     nt.finish().expect("extend");
     f.finish().expect("extend");
-    let back: Vec<Rich> = File::open(&path, ReadOptions::new())
+    let back: Vec<Rich> = File::open(&path)
         .expect("open")
         .rntuple("rich")
         .expect("rntuple")
@@ -354,7 +354,7 @@ fn root_reads_the_nested_types() {
     let dir = Dir::new("root");
     let path = dir.0.join("nested.root");
     let rows: Vec<Plain> = (0..80).map(plain).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Plain>("plain", RNTupleOptions::new())
         .expect("write");
@@ -455,13 +455,13 @@ fn sets_pairs_and_tuples_round_trip() {
     let dir = Dir::new("tuples");
     let path = dir.0.join("tuples.root");
     let rows: Vec<Tuples> = (0..500).map(tuples).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
     let mut nt = f.rntuple::<Tuples>("tuples", options).expect("write");
     nt.extend(&rows).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("tuples").expect("rntuple");
     assert!(nt.clusters().len() > 3);
@@ -508,7 +508,7 @@ fn root_reads_sets_pairs_and_tuples() {
     let dir = Dir::new("root-tuples");
     let path = dir.0.join("tuples.root");
     let rows: Vec<Tuples> = (0..60).map(tuples).collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Tuples>("tuples", RNTupleOptions::new())
         .expect("write");

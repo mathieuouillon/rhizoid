@@ -1,7 +1,7 @@
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 fn main() {
-    let file = File::open("f.root", ReadOptions::new()).unwrap();
+    let file = File::open("f.root").unwrap();
     let tree = file.tree("t").unwrap();
     let _ = tree.column::<Vec<String>>("names");
     let _ = tree.column::<Vec<Vec<f32>>>("hits");

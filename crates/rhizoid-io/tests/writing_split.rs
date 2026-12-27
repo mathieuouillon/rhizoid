@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rhizoid_io::IfExists;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 #[derive(Root, Clone, Debug, PartialEq, Default)]
 #[root(class = "WsPart", version = 1)]
@@ -135,7 +135,7 @@ fn rows() -> Vec<Row> {
 }
 
 fn write(path: &Path) -> rhizoid_io::Result<()> {
-    let file = FileWriter::create(path, WriteOptions::new())?;
+    let file = FileWriter::create(path)?;
     let mut tree = file.tree::<Row>("t", TreeOptions::new())?;
     tree.extend(rows())?;
     tree.finish()?;
@@ -146,7 +146,7 @@ fn write(path: &Path) -> rhizoid_io::Result<()> {
 fn what_is_written_is_read() {
     let path = std::env::temp_dir().join(format!("rhizoid-wsplit-{}.root", std::process::id()));
     write(&path).expect("written");
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let tree = file.tree("t").expect("tree");
     let back: Vec<Row> = tree
         .rows()
@@ -190,13 +190,13 @@ fn what_is_written_is_read() {
         assert!(names(whole).is_empty(), "{whole}");
     }
     // It is extended like any other.
-    let file = FileWriter::update(&path, UpdateOptions::new()).expect("extended");
+    let file = FileWriter::update(&path).expect("extended");
     let options = TreeOptions::new().if_exists(IfExists::Extend);
     let mut tree = file.tree::<Row>("t", options).expect("extended");
     tree.extend(rows()).expect("extended");
     tree.finish().expect("extended");
     file.finish().expect("extended");
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let tree = file.tree("t").expect("tree");
     let back: Vec<Row> = tree
         .rows()
@@ -264,7 +264,7 @@ type Split = (i32, (i32, f32, u8));
 #[test]
 fn tuples_are_split_or_refused() {
     let path = std::env::temp_dir().join(format!("rhizoid-wsplit-t-{}.root", std::process::id()));
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("written");
+    let file = FileWriter::create(&path).expect("written");
     let options = || TreeOptions::new().column_names(["x"]);
     let object = "split into the branches of a tree, or to an RNTuple, or copy the key";
     let tree = "write it to an RNTuple, or as a field or a `Vec` of its own";
@@ -297,10 +297,10 @@ fn tuples_are_split_or_refused() {
 #[test]
 fn objects_hold_maps() {
     let path = std::env::temp_dir().join(format!("rhizoid-wsplit-p-{}.root", std::process::id()));
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("written");
+    let file = FileWriter::create(&path).expect("written");
     file.put("m", &row(4).maps).expect("written");
     file.finish().expect("written");
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     assert_eq!(file.get::<Maps>("m").expect("maps"), row(4).maps);
     let body = "auto o = f.Get(\"m\"); printf(\"read\");";
     assert!(root(&path, body).is_none_or(|out| out.contains("read")));
@@ -316,7 +316,7 @@ fn what_trees_have_no_branch_for_is_refused() {
             std::process::id(),
             std::thread::current().id()
         ));
-        let file = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let file = FileWriter::create(&path).expect("create");
         let options = TreeOptions::new().column_names(["x"]);
         let e = file.tree::<(T,)>("t", options).expect_err("no such branch");
         file.abort().expect("abort");
@@ -362,14 +362,14 @@ fn unsigned_members_keep_every_bit() {
             many: vec![Flags { bits }; 2],
         })
         .collect();
-    let file = FileWriter::create(&path, WriteOptions::new()).expect("written");
+    let file = FileWriter::create(&path).expect("written");
     let mut tree = file
         .tree::<Flagged>("t", TreeOptions::new())
         .expect("written");
     tree.extend(rows.clone()).expect("written");
     tree.finish().expect("written");
     file.finish().expect("written");
-    let file = File::open(&path, ReadOptions::new()).expect("file");
+    let file = File::open(&path).expect("file");
     let tree = file.tree("t").expect("tree");
     let back: Vec<Flagged> = tree
         .rows()

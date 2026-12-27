@@ -11,16 +11,14 @@ use std::path::{Path, PathBuf};
 use rhizoid_io::columnar::Column;
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::objects::{Hist1, Named, Object};
-use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, ReadOptions, Root, Tree, Value, WriteOptions,
-};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, Root, Tree, Value};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_member_wise.root")
 }
 
 fn file() -> File {
-    File::open(fixture(), ReadOptions::new()).expect("open")
+    File::open(fixture()).expect("open")
 }
 
 fn tree() -> Tree {
@@ -340,10 +338,10 @@ fn collections_of_pairs_are_rewritten() {
     assert_eq!(one.f64("first").expect("alpha"), 2.0);
     assert_eq!(one.f64("second").expect("beta"), 3.0);
     let path = std::env::temp_dir().join(format!("rhizoid-pairs-{}.root", std::process::id()));
-    let w = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let w = FileWriter::create(&path).expect("write");
     w.put("eff", &eff).expect("write");
     w.finish().expect("write");
-    let copy = File::open(&path, ReadOptions::new()).expect("open");
+    let copy = File::open(&path).expect("open");
     let raw = |f: &File| f.root().read_raw("eff").expect("bytes");
     assert_eq!(raw(&copy), raw(&f));
     std::fs::remove_file(&path).ok();

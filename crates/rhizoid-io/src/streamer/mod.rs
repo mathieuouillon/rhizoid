@@ -24,11 +24,14 @@ pub use custom::{Decoders, ObjectHeader, ObjectReader};
 pub use info::{ElementKind, Packing, StreamerElement, StreamerInfo};
 
 pub(crate) use decode::{
-    CppType, Decoder, MAX_DIAGNOSTICS, names_collection, pair_value, read_array, read_array_into,
-    sequence_of, split_template, weight,
+    CppType, Decoder, MAX_DIAGNOSTICS, Watched, names_collection, pair_value, read_array,
+    read_array_into, sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE, Used};
-pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
+pub(crate) use frame::{
+    BYTE_COUNT_MASK, CLASS_MASK, MAP_OFFSET, MEMBER_WISE, OnMismatch, finish, named_places,
+    read_header, words,
+};
 pub(crate) use info::{
     Fallback, LayoutKey, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules,
     encode_list, read_with, where_they_differ,
@@ -597,8 +600,7 @@ mod tests {
             "root_classes.root",
             "root_function_kinds.root",
         ] {
-            let file = crate::File::open(data.join(name), crate::ReadOptions::new())
-                .expect("ROOT-written file");
+            let file = crate::File::open(data.join(name)).expect("ROOT-written file");
             for info in file.streamer_infos().expect("descriptions") {
                 if !only(name, info.class_name()) {
                     continue;

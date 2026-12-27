@@ -21,6 +21,7 @@ exclude_re = [
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
+    "replace \\| with \\^ in named_places",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
@@ -34,7 +35,11 @@ exclude_re = [
     "replace is_compressed -> bool with (true|false)",
     "(replace (!= with ==|\\+ with (-|\\*))|delete match arm \\(Some\\(nbytes\\), Some\\(obj_len\\), Some\\(key_len\\)\\)) in is_compressed",
     "replace declared_len -> u64 with (0|1)",
-    "replace (\\+ with (-|\\*)|> with (==|<|>=)|>= with <|\\|\\| with &&) in Tree::decode_window",
+    "replace (< with <=|<= with >) in Tree::decode_window",
+    # Whether the bytes of a basket not kept are copied: the memory.
+    "replace && with \\|\\| in Tree::whole_basket",
+    # What is worth reading on several threads: the speed.
+    "replace (\\|\\| with &&|- with \\+) in read_each",
     # Capacity hints: they change allocations, not results.
     "replace / with (%|\\*) in decode_key_list",
     "replace Le<'a>::remaining -> usize with (0|1)",
@@ -79,7 +84,7 @@ exclude_re = [
     # `checked` above.
     "replace - with \\+ in ReaderBuilder<H>::checked",
     # A batch of more than 4096 dependent requests: no file asks for one.
-    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+ with \\*) in <impl Stream for BatchStream<H>>::poll_next",
+    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+=? with \\*=?) in <impl Stream for BatchStream<H>>::poll_next",
     # Guards that cannot fail: a `<` is never at the index of a `>`, nor
     # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
@@ -140,7 +145,7 @@ exclude_re = [
     # the mutants' build, which has every feature. Their text is that of the
     # arms they stand for; tests/dcap.rs checks the `dcap` one's message in a
     # build without it.
-    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in File::open_url",
+    "delete match arm (\"http\" \\| \"https\" \\| \"dav\" \\| \"davs\"|\"root\" \\| \"xroot\" \\| \"roots\" \\| \"xroots\"|\"dcap\" \\| \"gsidcap\") in ReadOptions::open_url",
     # The decoders of a decoder given none: an empty set, shared or leaked.
     "replace no_decoders -> &'static Decoders with Box::leak\\(Box::new\\(Default::default\\(\\)\\)\\)",
     # A test's padding, all of one value, indexed with any number below its
@@ -164,6 +169,10 @@ exclude_re = [
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
+    # A number never points into the 8 bytes an object starts with: a few
+    # bytes more or less before it are the same.
+    "used\\.rs:\\d+:42: replace \\+ with - in Pointers::of",
+    "replace < with <= in Pointers::of",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
     # A field has one parent, and `_userData` is its own: nothing under it

@@ -22,10 +22,10 @@ Every read takes a selection. Ranges convert to one:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::File;
 use rhizoid_io::read::EntrySelection;
-use rhizoid_io::{File, ReadOptions};
 
-let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("events.root")?.tree("events")?;
 let x = tree.column::<f32>("f32")?;
 
 assert_eq!(x.read(0..10)?.len(), 10);
@@ -71,10 +71,10 @@ entries that pass. Baskets without any such entry are never fetched:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::File;
 use rhizoid_io::read::EntrySelection;
-use rhizoid_io::{File, ReadOptions};
 
-let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("events.root")?.tree("events")?;
 
 let f = tree.column::<f32>("f32")?.read(..)?;
 let passing: Vec<u64> = (0_u64..).zip(&f).filter(|(_, v)| **v > 240.0).map(|(i, _)| i).collect();
@@ -100,9 +100,9 @@ one cluster by default, so each basket is fetched and decompressed once:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("events.root")?.tree("events")?;
 let mut entries = 0;
 for batch in tree.reader().projection(["f32", "jet_pt"]).build()? {
     let batch = batch?;
@@ -138,10 +138,10 @@ reader is built (`build`, `rows`, `par_batches`), before anything is read.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
+use rhizoid_io::File;
 use rhizoid_io::read::{BatchSize, EntrySelection};
-use rhizoid_io::{File, ReadOptions};
 
-let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("events.root")?.tree("events")?;
 let sizes: Vec<usize> = tree
     .reader()
     .projection(["f32"])
@@ -169,10 +169,12 @@ them, and the next begins where it ended:
 | | What is cut | Cost |
 |---|---|---|
 | `RNTuple` | a page | none: the reader keeps the page, decoded, for the next batch. At most one for each column |
-| tree | a basket | it is fetched and decompressed again for each batch that holds part of it |
+| tree | a basket | none: the reader keeps the basket, decompressed, for the next batch. One for each branch, and two while a batch goes from one basket to the next; no more together than an object may take (`ReadLimits::max_object_bytes`): past that, a basket is read again for each batch that holds part of it |
 
-So small batches of an `RNTuple` are nearly free, and those of a tree should hold a few
-baskets: `rhizoid tree FILE:tree` shows how many entries one has.
+So small batches are nearly free, and a reader takes the memory of a basket or a page
+for each column until its last batch. `par_batches` and `par_rows` of a tree keep none, as
+its batches may be read in any order: there, a batch should hold a few baskets
+(`rhizoid tree FILE:tree` shows how many entries one has), or a cluster, the default.
 
 ## In parallel
 
@@ -184,9 +186,9 @@ With the `rayon` feature, batches are independent pieces of work:
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/uproot_trees.root"), "events.root")?;
 use rayon::iter::ParallelIterator;
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
-let tree = File::open("events.root", ReadOptions::new())?.tree("events")?;
+let tree = File::open("events.root")?.tree("events")?;
 let sum: f64 = tree
     .reader()
     .projection(["f32"])
@@ -206,9 +208,28 @@ It runs on the rayon pool you are in, so `ThreadPool::install` chooses how many
 threads are used. Batches keep their order: `collect` gives them as `build`
 would.
 
-With the feature, every read also decompresses and decodes its baskets and pages on
-that pool, a few per thread at a time, `column` and `read` included; baskets stored
-uncompressed are read as without it.
+With the feature, every read also uses that pool. `reader().build()`, `rows` and
+`read_columns` read the columns of a batch in parallel, one on each thread. Where that
+is quicker, as for one column much larger than the others or for a few more columns than
+threads, those of several baskets are read one after the other, the baskets of each
+decompressed in parallel, as `column` and `read` do, a few per thread at a time. The
+values are the same, and so is the error when several columns have one: that of the
+first of them.
+
+Reading 200 branches of 32,000 events of a CMS file takes 0.19 s with `build` on 8
+threads, and 1.0 s on one (Ryzen 7 9700X, December 2026). More is in memory meanwhile:
+each thread holds the compressed bytes of its column and one unpacked basket, or its
+unpacked pages. The unpacked baskets take no more than an object may, all threads
+together: a column whose basket does not fit beside the others is read again, alone.
+`par_batches` holds whole batches, about one for each thread, or more where a column has
+several compressed baskets or pages in a batch: a thread that waits for them may begin
+another batch.
+
+If you read several files in parallel yourself, with a `par_iter` over their names, a
+thread that waits for the columns of one may begin another, and hold both, and in that
+one another. The `par_batches` of a [chain](reading-trees.md#chains) of the files, with
+as many batches as threads or more, reads the columns of each in turn: a thread waits
+only for the baskets of a column that has several in a batch, as above.
 
 Nothing needs rayon to be parallel, though: `Tree` is `Send + Sync`, so
 `std::thread::scope` with one branch per thread works as well.

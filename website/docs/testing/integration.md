@@ -109,6 +109,11 @@ Real files, compared with uproot and ROOT: [cross-checks](cross-checks.md).
 
 - `other_files.rs`: a branch that keeps its baskets in another file, read next to the
   tree's file or from where `ReadOptions::other_files` allows, and refused elsewhere.
+- `kept_baskets.rs`: batches that end inside baskets, of every small tree of the test
+  data: each is what its entries are, each basket is fetched and unpacked once, and what
+  is kept stays within the limits.
+- `peak_memory.rs`: the most memory a batch takes, on one thread and on eight, against
+  the limit (Linux).
 - `switched_off.rs`, `unread.rs`: branches that hold none of their tree's entries;
   branches ROOT writes that rhizoid once could not read.
 - `chain.rs`, `reading.rs`, `tolerant.rs`, `bounds.rs`: chains of files; patterns,
@@ -225,9 +230,14 @@ whole objects.
   but for the baskets another tree is on; random sessions of updates keep all that is left;
   compacted and merged files hold what they did, of ROOT and uproot too; what does not go
   together is refused, and nothing written.
+- `copied_objects.rs`: what names a place or a process of its file still does once copied:
+  a tree in a list its baskets, a reference its object, as ROOT follows it; what cannot is
+  refused.
 - `update.rs`: what is there stays; a failed update changes nothing; trees and RNTuples
   extended; freed space listed and marked; locking; copy on write; ROOT reads our updates
   and updates them itself.
+- `options.rs`: each method of the options that opens or makes a file does what they
+  say, over each URL scheme too, and the call without options what the default ones say.
 - `replace_on_finish.rs`: the file at the path is as it was until the new one is
   finished, and after an error, an abort, a drop, a panic or a second writer; a
   file made there meanwhile; links, permissions, what is not a file; jobs that race.
@@ -349,7 +359,8 @@ Replayed findings ([fuzzing](fuzzing.md)); WASM against native, and files writte
 | `paths/trees/root_paths.root` | ROOT, `root_paths.C` | a branch whose baskets are in a file of a sibling directory, named with `..` |
 | `root_tuples.root` | ROOT 6.38 on Linux, `root_tuples.C` (ACLiC) | a class with a `std::tuple` and a vector of them, under a key and in a tree, split and kept whole: their members last first, as libstdc++ lays them out |
 | `root_references.root`, `root_tree_references.root`, `root_stl_references.root`, `root_referenced.root` | ROOT, macros of the same names | `TRef`s and `TRefArray`s in keys, trees and STL collections; a tree's table of references; referenced split objects |
-| `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees |
+| `root_process_references_*.root`, `root_copied_objects.root` | ROOT, `root_process_references.C`, `root_copied_objects.C` | references to objects of two ROOT processes; trees that hold numbers of processes, are in a list, keep baskets elsewhere, are referred to, or hold an object that is not described; such an object that holds a tree, or a list |
+| `root_branch_ref*.root`, `root_friend_references*.root` | ROOT, `root_branch_ref.C`, `root_friend_references.C` | tables of references, with baskets elsewhere, and in friend trees; references without a table, in another file |
 | `root_member_wise_arrays.root`, `root_object_arrays.root` | ROOT, macros of the same names | fixed arrays of member-wise collections; fixed arrays of objects in a split `TClonesArray` |
 | `root_function_kinds.root` | ROOT, `root_function_kinds.C` | a `TF1` of each kind rhizoid builds: shortcuts (of x twice or thrice too, `gaus[x,x]`), linear parts, sampled points, `CONV`, powers in parentheses beside a comma or a `:` |
 | `root_rules.root` | ROOT, `root_rules.C` | a schema rule embedded in the class descriptions |

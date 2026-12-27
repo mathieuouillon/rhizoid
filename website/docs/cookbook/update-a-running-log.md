@@ -13,13 +13,13 @@ whenever it opens the file.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rhizoid_io::{IfExists, TreeOptions};
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root};
 
 #[derive(Root)]
 struct Sample { time: u64, temperature: f32 }
 
 fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
-    let f = FileWriter::update(path, UpdateOptions::new())?;
+    let f = FileWriter::update(path)?;
     let options = TreeOptions::new().if_exists(IfExists::Extend);
     let mut t = f.tree::<Sample>("samples", options)?;
     t.extend(samples)?;
@@ -27,7 +27,7 @@ fn append(path: &str, samples: &[Sample]) -> rhizoid_io::Result<()> {
     f.finish()
 }
 
-let f = FileWriter::create("log.root", WriteOptions::new())?;
+let f = FileWriter::create("log.root")?;
 f.tree::<Sample>("samples", TreeOptions::new())?.finish()?;
 f.finish()?;
 
@@ -37,7 +37,7 @@ for minute in 0..5_u64 {
     append("log.root", &batch)?;
 }
 
-let tree = File::open("log.root", ReadOptions::new())?.tree("samples")?;
+let tree = File::open("log.root")?.tree("samples")?;
 assert_eq!(tree.len(), 300);
 let times = tree.column::<u64>("time")?.read(..)?;
 assert!(times.windows(2).all(|w| w[0] < w[1]));

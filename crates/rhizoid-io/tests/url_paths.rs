@@ -7,10 +7,7 @@ mod temp_dir;
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{
-    Chain, CompactOptions, Error, File, FileWriter, MergeOptions, RNTupleChain, ReadOptions,
-    UpdateOptions, WriteOptions,
-};
+use rhizoid_io::{Chain, Error, File, FileWriter, RNTupleChain, WriteOptions};
 
 use temp_dir::TempDir;
 
@@ -44,7 +41,7 @@ fn opening_a_url_names_open_url_and_its_feature() {
         ("gsidcap", "dcap-gsi"),
     ] {
         let url = format!("{scheme}://host.example/run.root");
-        let opened = File::open(&url, ReadOptions::new());
+        let opened = File::open(&url);
         // As before the hint: what a program matches is still the kind.
         #[cfg(unix)]
         assert_eq!(
@@ -56,8 +53,8 @@ fn opening_a_url_names_open_url_and_its_feature() {
             format!("open it with `File::open_url` (rhizoid-io's `{feature}` feature)")
         );
         for chained in [
-            Chain::open([&url], "t", ReadOptions::new()).map(drop),
-            RNTupleChain::open([&url], "t", ReadOptions::new()).map(drop),
+            Chain::open([&url], "t").map(drop),
+            RNTupleChain::open([&url], "t").map(drop),
         ] {
             assert_eq!(
                 hint(chained, &format!("cannot open `{url}`: ")),
@@ -75,12 +72,12 @@ fn opening_a_url_no_feature_reads_says_what_does() {
     for scheme in ["s3", "s3a", "gs", "az", "adl", "azure", "abfs", "abfss"] {
         let url = format!("{scheme}://bucket/run.root");
         assert_eq!(
-            hint(File::open(&url, ReadOptions::new()), "cannot open"),
+            hint(File::open(&url), "cannot open"),
             "it is read by the `rhizoid-object-store` crate (`ObjectStoreSource::from_url`, then \
              `File::from_source`)"
         );
         assert_eq!(
-            hint(Chain::open([&url], "t", ReadOptions::new()), "cannot open"),
+            hint(Chain::open([&url], "t"), "cannot open"),
             "chain the files of an object store with `from_fn`, which opens each with the \
              `rhizoid-object-store` crate (`ObjectStoreSource::from_url`, then \
              `File::from_source`)"
@@ -100,14 +97,14 @@ fn opening_a_url_no_feature_reads_says_what_does() {
     ] {
         let url = format!("{scheme}://host.example/run.root");
         assert_eq!(
-            hint(File::open(&url, ReadOptions::new()), "cannot open"),
+            hint(File::open(&url), "cannot open"),
             format!(
                 "rhizoid does not read `{scheme}://`: open the file over {over} with \
                  `File::open_url`, or copy it here"
             )
         );
         assert_eq!(
-            hint(Chain::open([&url], "t", ReadOptions::new()), "cannot open"),
+            hint(Chain::open([&url], "t"), "cannot open"),
             format!(
                 "rhizoid does not read `{scheme}://`: chain the files over {over} with \
                  `from_fn`, which opens each with `File::open_url`, or copy them here"
@@ -116,11 +113,8 @@ fn opening_a_url_no_feature_reads_says_what_does() {
     }
     let ftp = "rhizoid does not read `svn+ssh://`: copy the file here, and open the copy";
     let url = "svn+ssh://host.example/run.root";
-    assert_eq!(
-        hint(File::open(url, ReadOptions::new()), "cannot open"),
-        ftp
-    );
-    let chained = Chain::open([url], "t", ReadOptions::new());
+    assert_eq!(hint(File::open(url), "cannot open"), ftp);
+    let chained = Chain::open([url], "t");
     assert_eq!(hint(chained, "cannot open"), ftp);
 }
 
@@ -129,20 +123,14 @@ fn opening_a_url_no_feature_reads_says_what_does() {
 fn a_file_url_is_told_the_path_it_names() {
     let path = "give the path it names, `/no/my run.root`";
     for url in ["file:///no/my%20run.root", "FILE:///no/my%20run.root"] {
-        assert_eq!(
-            hint(File::open(url, ReadOptions::new()), "cannot open"),
-            path
-        );
-        let created = FileWriter::create(url, WriteOptions::new());
+        assert_eq!(hint(File::open(url), "cannot open"), path);
+        let created = FileWriter::create(url);
         assert_eq!(hint(created, "cannot create"), path);
-        let updated = FileWriter::update(url, UpdateOptions::new());
+        let updated = FileWriter::update(url);
         assert_eq!(hint(updated, "cannot update"), path);
     }
     assert_eq!(
-        hint(
-            File::open("file://host.example/run.root", ReadOptions::new()),
-            "cannot open"
-        ),
+        hint(File::open("file://host.example/run.root"), "cannot open"),
         "it names a file of another host: copy it here first"
     );
 }
@@ -157,7 +145,7 @@ fn a_pattern_of_urls_says_how_remote_files_are_chained() {
         ("https://host.example/run.root", "no file matches"),
     ] {
         assert_eq!(
-            hint(Chain::glob(pattern, "t", ReadOptions::new()), starts),
+            hint(Chain::glob(pattern, "t"), starts),
             "chain remote files with `from_fn`, which opens each with `File::open_url` \
              (rhizoid-io's `http` feature)",
             "{pattern}"
@@ -204,9 +192,9 @@ fn writing_to_a_url_names_what_writes_there() {
         ),
     ] {
         let url = format!("{scheme}://host.example/run.root");
-        let created = FileWriter::create(&url, WriteOptions::new());
+        let created = FileWriter::create(&url);
         assert_eq!(hint(created, &format!("cannot create `{url}`: ")), says);
-        let replaced = FileWriter::create(&url, WriteOptions::new().replace_on_finish(true));
+        let replaced = WriteOptions::new().replace_on_finish(true).create(&url);
         let message = replaced.as_ref().map(drop).expect_err("a URL").to_string();
         assert!(!message.contains("its directory"), "{message}");
         assert_eq!(hint(replaced, &format!("cannot create `{url}`: ")), says);
@@ -224,13 +212,13 @@ fn writing_to_a_url_names_what_writes_there() {
         ),
     ] {
         let url = format!("{scheme}://host.example/run.root");
-        let updated = FileWriter::update(&url, UpdateOptions::new());
+        let updated = FileWriter::update(&url);
         assert_eq!(hint(updated, &format!("cannot update `{url}`: ")), says);
     }
 }
 
 fn note(path: &Path) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(path).expect("create");
     f.put("note", &Named::new("note", "")).expect("put");
     f.finish().expect("finish");
 }
@@ -242,15 +230,14 @@ fn merge_and_compact_take_local_files() {
     note(&here);
     let url = PathBuf::from("https://host.example/run.root");
     let from = "`merge` and `compact` read local files: copy it here first";
-    let (merging, compacting) = (MergeOptions::new, CompactOptions::new);
-    let merged = rhizoid_io::merge([&here, &url], &to, merging());
+    let merged = rhizoid_io::merge([&here, &url], &to);
     assert_eq!(hint(merged, "cannot open"), from);
-    let compacted = rhizoid_io::compact(&url, &to, compacting());
+    let compacted = rhizoid_io::compact(&url, &to);
     assert_eq!(hint(compacted, "cannot open"), from);
     let into = "`merge` and `compact` write a local file: write it here, then copy it there";
-    let merged = rhizoid_io::merge([&here], &url, merging());
+    let merged = rhizoid_io::merge([&here], &url);
     assert_eq!(hint(merged, "cannot create"), into);
-    let compacted = rhizoid_io::compact(&here, &url, compacting());
+    let compacted = rhizoid_io::compact(&here, &url);
     assert_eq!(hint(compacted, "cannot create"), into);
 }
 
@@ -265,7 +252,7 @@ fn a_path_that_is_no_url_gets_no_hint() {
         "C://no/run.root",
         "/no/https://run.root",
     ] {
-        let e = File::open(path, ReadOptions::new()).expect_err("no such file");
+        let e = File::open(path).expect_err("no such file");
         assert!(!e.to_string().contains("URL"), "{path}: {e}");
     }
 }
@@ -280,14 +267,10 @@ fn a_local_path_that_looks_like_a_url_still_opens() {
     std::env::set_current_dir(dir.path("")).expect("enter");
     let path = Path::new("data://run.root");
     note(path);
-    assert!(
-        File::open(path, ReadOptions::new())
-            .expect("open")
-            .contains("note")
-    );
-    rhizoid_io::merge([path], "data://all.root", MergeOptions::new()).expect("merge");
+    assert!(File::open(path).expect("open").contains("note"));
+    rhizoid_io::merge([path], "data://all.root").expect("merge");
     // One that is not there is a missing file, not a URL.
-    let e = File::open("data://no.root", ReadOptions::new()).expect_err("no such file");
+    let e = File::open("data://no.root").expect_err("no such file");
     assert!(!e.to_string().contains("URL"), "{e}");
     std::env::set_current_dir(std::env::temp_dir()).expect("leave");
 }
