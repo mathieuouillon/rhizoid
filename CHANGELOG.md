@@ -171,6 +171,10 @@ All notable changes, per release.
   refused it. A number that may be the place of an object that has moved is
   refused (`Unsupported`), before a tree takes any row: `copy_from` copies
   its key as it is.
+- **An RNTuple field of objects that ROOT streams is read whole.** What its
+  elements decode to was counted together against the limit of one object:
+  past 64 MiB, reading many was an error (`objects expand too far`). The
+  limit is for each, and that of the read for all.
 - **The key of a list has the title ROOT gives it.** A `TList`, a `THashList`
   or a `TObjArray` that is put has no title of its own: ROOT titles its key
   with its class's (`Doubly linked list`), and rhizoid left it empty, so that a

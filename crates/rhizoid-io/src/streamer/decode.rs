@@ -223,6 +223,9 @@ pub(crate) struct Decoder<'s> {
     next_id: u32,
     /// The bytes decoded to, and the most allowed.
     spent: usize,
+    /// What it had decoded to before the buffer it reads: each may decode to
+    /// as much ([`reset_map`](Self::reset_map)), the budget is for all.
+    spent_before: usize,
     budget: usize,
     /// The bytes gone back over, where objects read past their byte counts.
     rewound: usize,
@@ -403,6 +406,7 @@ impl<'s> Decoder<'s> {
             placed: Vec::new(),
             next_id: 1,
             spent: 0,
+            spent_before: 0,
             budget: usize::MAX,
             rewound: 0,
             on_mismatch,
@@ -494,6 +498,7 @@ impl<'s> Decoder<'s> {
         self.named.clear();
         self.next_id = 1;
         self.own = Own::None;
+        self.spent_before = self.spent;
         // What was gone back over is the other buffer's.
         self.rewound = 0;
     }
@@ -609,7 +614,7 @@ impl<'s> Decoder<'s> {
     fn spend(&mut self, r: &RBuffer<'_>, bytes: usize) -> Result<()> {
         self.spent = self.spent.saturating_add(bytes);
         let most = DECODED.saturating_add(r.len().saturating_mul(DECODED_PER_BYTE));
-        if self.spent > most.min(self.budget) {
+        if self.spent - self.spent_before > most || self.spent > self.budget {
             return Err(Error::limit_exceeded("objects expand too far"));
         }
         Ok(())
@@ -4565,6 +4570,32 @@ mod tests {
             assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
             let why = "holds the number 23, which is where an object of class TList was";
             assert!(e.to_string().contains(why), "{e}");
+        }
+    }
+
+    /// What an object may decode to is for each buffer of a decoder: many are
+    /// bounded by the read's budget.
+    #[test]
+    fn each_buffer_may_decode_to_as_much() {
+        let none = StreamerSet::default();
+        let bytes = list_of(&[undecoded_behind(Ok("A"), &[7; 100])]);
+        let most = DECODED + bytes.len() * DECODED_PER_BYTE;
+        let read = |spent: usize, reset: bool, budget: usize| {
+            let decoder = Decoder::new(&none, super::super::builtin(), OnMismatch::Fail);
+            let mut d = decoder.within(u64::try_from(budget).expect("64 bits"));
+            d.spent = spent;
+            if reset {
+                d.reset_map();
+            }
+            let read = d.object(&mut RBuffer::new(&bytes, 0), "TList");
+            read.map(|_| d.spent() - u64::try_from(spent).expect("64 bits"))
+        };
+        let one = read(0, false, usize::MAX).expect("small");
+        assert!(one > 100);
+        assert_eq!(read(3 * most, true, usize::MAX).expect("another"), one);
+        for (reset, budget) in [(false, usize::MAX), (true, 3 * most)] {
+            let e = read(3 * most, reset, budget).expect_err("too much");
+            assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
         }
     }
 
