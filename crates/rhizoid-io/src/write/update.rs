@@ -1424,6 +1424,10 @@ mod tests {
                 ],
             ),
             (vec![seg(1, 1000)], vec![seg(1, 1000)]),
+            (
+                vec![seg(100, 120)],
+                vec![seg(100, 120), seg(121, 199), seg(300, 300)],
+            ),
         ] {
             assert_eq!(with_unproven(&w, &free), listed);
         }
@@ -2509,6 +2513,17 @@ mod tests {
         };
         assert_eq!(freed(|w| w.remove("other")), 0);
         assert!(freed(|w| w.remove("lie").and_then(|()| w.remove("other"))) > 1000);
+        // What only objects had is freed whatever the keys of others say.
+        let differ = with_keys(&bytes, |keys| {
+            let mut key = named(keys, "other").clone();
+            (key.name, key.class_name) = ("lie".to_owned(), "TNamed".to_owned());
+            keys.push(key);
+        });
+        let out = update(&differ, UpdateOptions::default(), |w| w.remove("e/3"));
+        let at = open(bytes.clone()).root().subdir("e").expect("e");
+        let at = at.key("3", None).expect("3").offset();
+        let free = open(out.expect("update")).free_list().expect("free list");
+        assert!(free.iter().any(|s| s.first <= at && at <= s.last));
     }
 
     /// A key inside a page, or on the key of one alone, frees none of it.

@@ -334,7 +334,7 @@ impl Mover {
                 return out.copy_object(at, &key, &object, compression);
             }
             Ok(mut object) if self.there.is_some() => {
-                let named = self.named(&key, &object)?;
+                let named = self.named(&key, &object);
                 if self.rename_processes(out, &mut key, &mut object, named)? {
                     let compression = self.compression_of(&key, out)?;
                     return out.copy_object(at, &key, &object, compression);
@@ -391,16 +391,10 @@ impl Mover {
 
     /// Where the references in `object`, that of `key`, name processes, or
     /// `None` if it is not all decoded.
-    ///
-    /// # Errors
-    ///
-    /// Those of the source.
-    pub(super) fn named(&self, key: &KeyHeader, object: &[u8]) -> Result<Named> {
-        match self.decode(key, object, true) {
-            Ok(decoded) => Ok(decoded.processes),
-            Err(e) if e.source_failed() => Err(e),
-            Err(_) => Ok(None),
-        }
+    pub(super) fn named(&self, key: &KeyHeader, object: &[u8]) -> Named {
+        // The source is not read for it: the class descriptions were before
+        // anything is copied.
+        self.decode(key, object, true).ok()?.processes
     }
 
     /// Makes the references in `object`, that of `key`, `decoded`, a tree or
@@ -628,7 +622,7 @@ impl Mover {
         })?;
         let all = match baskets_in(&tree, None) {
             // What a decoder reads may be in what is kept as it is stored.
-            Err(e) if e.kind() == ErrorKind::Unsupported => {
+            Err(e) => {
                 let object = self.file.read_object(key, &key.name)?;
                 let tags = branch_tags(&object, key.key_len);
                 match self.file.object_at(key, key.name.clone(), true)? {
@@ -636,7 +630,7 @@ impl Mover {
                     _ => return Err(e),
                 }
             }
-            all => all?,
+            Ok(all) => all,
         };
         if all.len() > own {
             return Err(Error::unsupported(
