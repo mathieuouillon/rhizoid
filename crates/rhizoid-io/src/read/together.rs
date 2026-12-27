@@ -346,14 +346,14 @@ mod tests {
         });
     }
 
-    /// The columns of a batch are read on several threads: two that wait for
-    /// one another are both read.
+    /// The columns of a batch are read on several threads: those that wait
+    /// for one another are all read, two on two threads, or three on three.
     #[test]
     fn columns_are_read_at_the_same_time() {
-        let options = TreeOptions::new().column_names(["a", "b"]);
+        let options = TreeOptions::new().column_names(["a", "b", "c"]);
         let bytes = written("meet", |f| {
-            let mut t = f.tree::<(u64, u64)>("t", options)?;
-            t.extend((0..20_000).map(|i| (i, i + 1)))?;
+            let mut t = f.tree::<(u64, u64, u64)>("t", options)?;
+            t.extend((0..20_000).map(|i| (i, i + 1, i + 2)))?;
             t.finish()
         });
         let meeting: &'static Meeting = Box::leak(Box::new(Meeting {
@@ -364,13 +364,15 @@ mod tests {
         // As from a disk: each column asks for its bytes.
         let file = File::from_source(meeting).expect("open");
         let tree = file.on_disk().tree("t").expect("tree");
-        *meeting.calls.lock().expect("lock") = (2, 0);
-        let batch = pool(2).install(|| {
-            let mut batches = tree.reader().limit(6000).build().expect("reader");
-            batches.next().expect("a batch")
-        });
-        let b: Vec<u64> = batch.expect("both at once").get::<u64>("b").expect("b");
-        assert_eq!(b.first(), Some(&1));
+        for columns in [&["a", "b"][..], &["a", "b", "c"]] {
+            *meeting.calls.lock().expect("lock") = (columns.len(), 0);
+            let batch = pool(columns.len()).install(|| {
+                let reader = tree.reader().projection(columns).limit(6000);
+                reader.build().expect("reader").next().expect("a batch")
+            });
+            let b: Vec<u64> = batch.expect("all at once").get::<u64>("b").expect("b");
+            assert_eq!(b.first(), Some(&1));
+        }
     }
 
     /// Read beside others, a column keeps to its thread, and holds one

@@ -238,16 +238,24 @@ fn objects_past_the_limit_are_refused() {
     f.put("long", &long).expect("put");
     f.finish().expect("finish");
     let limits = rhizoid_io::ReadLimits::new().max_object_bytes(100_000);
-    let from = ReadOptions::new().limits(limits).open(&path).expect("open");
     let f = FileWriter::create(dir.path("out.root")).expect("create");
-    let e = f.copy_from(&from, "long").expect_err("refused");
-    assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
-    assert!(
-        e.to_string()
-            .contains("byte limit (`ReadLimits::max_object_bytes`)"),
-        "{e}"
-    );
-    assert!(e.to_string().contains("in key `long`"), "{e}");
+    let plain = dir.path("plain.root");
+    let options = rhizoid_io::WriteOptions::new().compression(rhizoid_io::Compression::NONE);
+    let whole = options.create(&plain).expect("create");
+    whole.put("long", &long).expect("put");
+    whole.finish().expect("finish");
+    for path in [&path, &plain] {
+        let options = ReadOptions::new().limits(limits);
+        let from = options.open(path).expect("open");
+        let e = f.copy_from(&from, "long").expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
+        assert!(
+            e.to_string()
+                .contains("byte limit (`ReadLimits::max_object_bytes`)"),
+            "{e}"
+        );
+        assert!(e.to_string().contains("in key `long`"), "{e}");
+    }
 }
 
 const FILES: [&str; 2] = [
@@ -363,6 +371,21 @@ fn the_same_bytes_of_two_processes_are_two_objects() {
     assert_eq!((number(1), number(2)), (Some(0), Some(1)));
     let cycles = |name: &str| file.keys().filter(|k| k.name() == name).count();
     assert_eq!((cycles("obj1"), cycles("plain1")), (2, 1));
+}
+
+/// So are those of a file that lost its process: they refer to nothing there.
+#[test]
+fn the_same_bytes_without_their_process_are_another_object() {
+    let dir = Dir::new("same-bytes-lost");
+    let (from, lost, to) = (data(FILES[0]), dir.path("lost.root"), dir.path("out.root"));
+    std::fs::copy(&from, &lost).expect("copy");
+    let f = FileWriter::update(&lost).expect("update");
+    f.remove("ProcessID0").expect("remove");
+    f.finish().expect("finish");
+    for files in [[&from, &lost], [&lost, &from]] {
+        let e = rhizoid_io::merge(files, &to).expect_err("two objects");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists, "{e}");
+    }
 }
 
 /// So do those of objects copied into one file, one by one or by directory,

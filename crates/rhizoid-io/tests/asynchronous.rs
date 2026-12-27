@@ -461,6 +461,27 @@ fn rows_of_objects_are_one_request_a_batch() {
     assert!(block_on(batches.next_cluster()).expect("fetch").is_none());
 }
 
+/// A page in several keys says where the others are in the first: a batch
+/// takes a request more for them, and reads the same.
+#[test]
+fn batches_of_pages_in_several_keys_read() {
+    let bytes = std::fs::read(data("root_ntuple_chunked.root")).expect("read");
+    let sync = File::from_source(bytes.clone()).expect("open");
+    let sync = sync.rntuple("nt").expect("nt");
+    let source = Counted::new(bytes);
+    let stats = source.stats_handle();
+    let file = block_on(File::open_async(source)).expect("open");
+    let ntuple = block_on(file.rntuple("nt")).expect("nt");
+    let mut batches = ntuple.reader().build().expect("reader");
+    for wanted in sync.reader().build().expect("reader") {
+        let before = stats().calls;
+        let batch = next(&mut batches).expect("a batch").expect("read");
+        assert!(stats().calls - before > 1, "one request is not enough");
+        assert_eq!(format!("{batch:?}"), format!("{:?}", wanted.expect("read")));
+    }
+    assert!(next(&mut batches).is_none());
+}
+
 /// Batches of an `RNTuple` that end inside pages fetch each page once.
 #[test]
 fn pages_cut_by_batches_are_fetched_once() {

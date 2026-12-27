@@ -313,6 +313,27 @@ pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32, process:
 mod tests {
     use super::*;
 
+    /// The number of a process is written, and the bit that says so, only of
+    /// an object that references name: it reads back, and nothing is after.
+    #[test]
+    fn only_referenced_objects_name_a_process() {
+        for (bits, process, wanted) in [
+            (IS_REFERENCED, Some(3), (IS_REFERENCED, Some(3))),
+            (0x0300_0010, Some(3), (0x0300_0010, Some(3))),
+            (0x0300_0010, None, (0x0300_0000, None)),
+            (0x0300_0000, Some(3), (0x0300_0000, None)),
+            (0, Some(3), (0, None)),
+        ] {
+            let mut w = WBuffer::new();
+            write_tobject(&mut w, 7, bits, process);
+            let bytes = w.into_inner();
+            let mut r = RBuffer::new(&bytes, 0);
+            let (id, bits, process) = read_tobject(&mut r).expect("read");
+            assert_eq!((id, (bits, process.map(|(n, _)| n))), (7, wanted));
+            assert_eq!(r.remaining(), 0);
+        }
+    }
+
     /// Too short for a byte count, a version alone is read; the start of
     /// a byte count cut short, or a count past the end, is not.
     #[test]

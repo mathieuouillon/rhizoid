@@ -764,7 +764,7 @@ impl Merge {
                 let named = if no_process {
                     Some(Vec::new())
                 } else {
-                    mover.named(key, &bytes)?
+                    mover.named(key, &bytes)
                 };
                 match named {
                     Some(named) => {

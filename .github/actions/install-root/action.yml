@@ -9,7 +9,7 @@ inputs:
     description: The release, as root.cern names it (6.42.00)
     required: true
   cache:
-    description: Keep it in the Actions cache ("true" for the version every push uses; others are downloaded, about 300 MB)
+    description: Keep it in the Actions cache ("true" for the version every pull request uses; others are downloaded, about 300 MB)
     default: "false"
 runs:
   using: composite

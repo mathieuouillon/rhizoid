@@ -461,6 +461,27 @@ fn a_longer_answer_is_an_error() {
     }
 }
 
+/// An answer that is whole, and shorter than was asked for, is an error, not
+/// the bytes.
+#[test]
+fn a_shorter_answer_is_an_error() {
+    let url = server(|asked, out| {
+        let data = pattern();
+        let [(a, b)] = asked.ranges()[..] else {
+            return out.write_all(&serve(asked, &data, &[]));
+        };
+        let range = format!("bytes {a}-{b}/{LEN}");
+        let headers = [("Content-Range", range.as_str())];
+        out.write_all(&answer("206 Partial Content", &headers, &data[a..b]))
+    });
+    for (name, open) in SOURCES {
+        let source = open(&url).expect("open");
+        let e = source.read_ranges(&[at(5, 15)]).expect_err("shorter");
+        let said = "9 bytes received for 5..15 (after 1 retries)";
+        assert!(e.to_string().starts_with(said), "{name}: {e}");
+    }
+}
+
 /// An answer of more bytes than were asked for is not kept whole: one range
 /// is an error, several are asked for one by one.
 #[test]

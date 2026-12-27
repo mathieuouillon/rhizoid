@@ -159,6 +159,26 @@ fn async_reads_match_sync_reads() {
     });
 }
 
+/// As of the other sources: a range that ends past the object is an error,
+/// without bytes in it too.
+#[test]
+fn a_range_past_the_end_is_refused() {
+    let rt = runtime();
+    let store = Arc::new(InMemory::new());
+    let path = object_store::path::Path::from("f");
+    rt.block_on(store.put(&path, b"0123456789".to_vec().into()))
+        .expect("put");
+    let sync_rt = Runtime::start().expect("runtime");
+    let source = ObjectStoreSource::new(&sync_rt, store, "f").expect("source");
+    let read = |a, b| source.read_at(FileOffset::new(a)..FileOffset::new(b));
+    assert_eq!(read(8, 10).expect("the end")[..], b"89"[..]);
+    assert_eq!(read(10, 10).expect("nothing").len(), 0);
+    for (a, b) in [(8, 11), (11, 11)] {
+        let e = read(a, b).expect_err("past the end");
+        assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof, "{e}");
+    }
+}
+
 #[test]
 fn a_replaced_object_is_refused() {
     let rt = tokio::runtime::Builder::new_current_thread()

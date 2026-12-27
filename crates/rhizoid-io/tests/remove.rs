@@ -387,6 +387,64 @@ fn a_removed_tree_leaves_the_baskets_of_what_the_update_wrote() {
     trees_are_whole(&path, &["kept", "d/t"]);
 }
 
+/// Of two trees extended by the update, the one it removes leaves the baskets
+/// it had before free, and the other keeps its own.
+#[test]
+fn a_tree_extended_then_removed_frees_its_old_baskets() {
+    #[derive(Root)]
+    struct Row {
+        x: i32,
+    }
+    let dir = Dir::new("extended");
+    let path = dir.0.join("f.root");
+    let numbers = || (0..1000).map(|e| e * 7919 % 1000);
+    let f = FileWriter::create(&path).expect("create");
+    for name in ["gone", "left"] {
+        let x: Vec<i32> = numbers().collect();
+        f.put_tree(name, [("x", x.into())], TreeOptions::new())
+            .expect("write");
+    }
+    f.finish().expect("write");
+    let file = File::open(&path).expect("open");
+    let baskets = file.tree("gone").expect("gone").branches()[0].compressed_bytes();
+    drop(file);
+    let f = FileWriter::update(&path).expect("update");
+    for name in ["gone", "left"] {
+        let how = TreeOptions::new().if_exists(rhizoid_io::IfExists::Extend);
+        let mut t = f.tree::<Row>(name, how).expect("extend");
+        t.fill(&Row { x: 1 }).expect("fill");
+        t.finish().expect("extend");
+    }
+    f.remove("gone").expect("remove");
+    f.finish().expect("update");
+    let free = gap_bytes(&path);
+    assert!(free > baskets, "{free} of {baskets}");
+    let left = File::open(&path).expect("open").tree("left").expect("left");
+    let x = left.column::<i32>("x").expect("x").read(..).expect("read");
+    assert!(x.iter().copied().eq(numbers().chain([1])));
+}
+
+/// An object the update wrote right after the old file's end is not looked
+/// for in the old file: what is removed beside it is free.
+#[test]
+fn an_object_written_at_the_old_end_keeps_nothing() {
+    let dir = Dir::new("old-end");
+    let path = dir.0.join("f.root");
+    std::fs::write(&path, SHARED).expect("write");
+    let f = FileWriter::update(&path).expect("update");
+    let numbers: Vec<String> = (0..3000_u32).map(|i| (i * i).to_string()).collect();
+    let title = numbers.concat();
+    f.put("long", &Named::new("long", title.as_str()))
+        .expect("put");
+    f.remove("kept").expect("remove");
+    f.remove("elsewhere").expect("remove");
+    assert_eq!(f.finish_reported().expect("update"), None);
+    let file = File::open(&path).expect("open");
+    let at = file.root().key("long", None).expect("long").offset();
+    assert_eq!(at.get(), SHARED.len() as u64, "at the old end");
+    trees_are_whole(&path, &["t", "backup", "d/t"]);
+}
+
 /// While a tree that stays cannot be read, no basket is freed: it may be on
 /// any. What only the removed keys had still is. While a directory cannot,
 /// nothing is.

@@ -207,6 +207,13 @@ struct Candidate {
     data: bool,
 }
 
+impl Candidate {
+    /// How many bytes it has.
+    fn len(&self) -> u64 {
+        self.place.last.get() - self.place.first.get() + 1
+    }
+}
+
 /// The candidates, in file order and apart, and which are in use. What uses
 /// them is not kept, however much it is: each use adds one to `changes` at
 /// the first candidate it has a byte of, and takes one after the last.
@@ -245,13 +252,12 @@ impl Candidates {
     fn mark(&mut self, used: &FreeSegment) {
         let from = self.all.partition_point(|c| c.place.last < used.first);
         let to = self.all.partition_point(|c| c.place.first <= used.last);
-        if from < to {
-            if let Some(n) = self.changes.get_mut(from) {
-                *n += 1;
-            }
-            if let Some(n) = self.changes.get_mut(to) {
-                *n -= 1;
-            }
+        // Of none, the two are one place, and nothing changes.
+        if let Some(n) = self.changes.get_mut(from) {
+            *n += 1;
+        }
+        if let Some(n) = self.changes.get_mut(to) {
+            *n -= 1;
         }
     }
 
@@ -338,8 +344,7 @@ pub(super) fn garbage(
 /// What is said of the records `kept` though nothing is known to use them,
 /// if there are any: something was not read, for the reason `why`.
 fn said_kept(kept: &[Candidate], why: &Error) -> Option<Diagnostic> {
-    let len = |c: &Candidate| c.place.last.get() - c.place.first.get() + 1;
-    let bytes: u64 = kept.iter().map(len).sum();
+    let bytes: u64 = kept.iter().map(Candidate::len).sum();
     let message = format!(
         "up to {bytes} bytes this update no longer needs are kept, as what could not be read may \
          use them: {why}"
@@ -363,8 +368,8 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
     // As much of each as most keys take: more is read of one whose title is
     // a text.
     let head = |c: &Candidate| {
-        let len = c.place.last.get() - c.place.first.get();
-        (c.place.first, u32::try_from(len.min(4095)).unwrap_or(0) + 1)
+        let len = u32::try_from(c.len()).unwrap_or(u32::MAX);
+        (c.place.first, len.min(4096))
     };
     let mut out = Vec::with_capacity(candidates.len());
     for batch in batches(candidates, head) {
@@ -374,8 +379,7 @@ fn are_keys(u: &UpdateState, candidates: &[Candidate]) -> Result<Vec<bool>> {
             let mut bytes = reader.stored_record(at, n)?;
             let key_len = key_len(&bytes);
             if key_len > n {
-                let len = c.place.last.get().saturating_sub(at.get());
-                let len = u32::try_from(len).unwrap_or(u32::MAX).saturating_add(1);
+                let len = u32::try_from(c.len()).unwrap_or(u32::MAX);
                 bytes = reader.stored_record(at, key_len.min(len))?;
             }
             let key = KeyHeader::decode(&mut RBuffer::new(&bytes, 0).at(at));

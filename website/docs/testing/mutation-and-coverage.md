@@ -53,9 +53,10 @@ The tests of the limits check what a read decodes to, counted to the byte, not o
 
 ## Coverage {#coverage}
 
-Line coverage of the whole suite, uproot included, is measured on every push with
-`cargo llvm-cov`: **88.9 %** when the floor was set (27 November 2026, before 1.1.0), **92.8 %**
-on `main` on 9 December 2026; the job fails under **88 %**. The
+Line coverage of the whole suite, uproot included, is measured on every pull request with
+`cargo llvm-cov`: **88.9 %** on 27 November 2026, before 1.1.0, **92.8 %** on 9 December and
+**94.7 %** on 26 December. The job fails under **94 %**, a floor raised by hand when the
+figure has stayed a point above it for some weeks. The
 run's summary shows each crate, and an artifact has the report line by line.
 
 The badge on the README is published by CI itself, to a branch that holds a single JSON
@@ -63,3 +64,13 @@ file. There is no third-party service.
 
 ROOT cross-checks run in another job and are not counted, so the figure is lower than it would be with them:
 lines that only ROOT's files reach count as missed.
+
+The run's summary also lists the library lines that a pull request changes (on `main`, the last
+merge) and that no test ran, without those of the test modules. The list fails nothing, since
+some are checks that cannot fail: the reviewer decides which need a test. Lines that only the
+ROOT and corpus jobs run are in it, as neither job is measured. On a checkout of a merge, with
+the reports of `cargo llvm-cov` for it:
+
+```bash
+python tools/coverage.py coverage.json --changed lcov.info
+```
