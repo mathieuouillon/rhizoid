@@ -137,8 +137,8 @@ jobs:
   # Line coverage of the whole suite (with the uproot oracle and the
   # compile-fail tests; the ROOT cross-checks run in their own job): the
   # Linux run of the tests. Fails below the floor, keeps the reports, and
-  # shows the total per crate in the run's summary. Measured at 88.9% when
-  # the floor was set.
+  # shows the total per crate in the run's summary. Measured at 94.7% when
+  # the floor was set at 94 (26 December 2026).
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -176,7 +176,7 @@ jobs:
           python tools/coverage.py coverage.json --badge badge.json >> "$GITHUB_STEP_SUMMARY"
           echo "badge=$(cat badge.json)" >> "$GITHUB_OUTPUT"
       - name: Check the floor
-        run: cargo llvm-cov report --summary-only --fail-under-lines 88
+        run: cargo llvm-cov report --summary-only --fail-under-lines 94
       - uses: actions/upload-artifact@v7
         if: always()
         with:

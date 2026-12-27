@@ -23,7 +23,7 @@ CI also runs, on every pull request:
   depends on C cryptography (aws-lc-rs, ring, OpenSSL);
 - the public API against the latest release (`cargo-semver-checks`);
 - the fuzz findings;
-- a line coverage floor of 88 % (`cargo llvm-cov`; the run's summary has the
+- a line coverage floor of 94 % (`cargo llvm-cov`; the run's summary has the
   coverage of each crate, its `coverage` artifact the report line by
   line);
 - that each exclusion of `.cargo/mutants.toml` still names a mutant (the
