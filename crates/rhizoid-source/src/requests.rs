@@ -54,17 +54,20 @@ impl Pieces {
     /// If there are fewer than there are pieces.
     pub fn join(self, got: Vec<Bytes>) -> io::Result<Vec<Bytes>> {
         let mut got = got.into_iter();
-        let mut next = || {
-            got.next()
-                .ok_or_else(|| io::Error::other("a range was not read"))
-        };
+        let missing = || io::Error::other("a range was not read");
         let mut out = Vec::with_capacity(self.counts.len());
         for n in self.counts {
             out.push(if n == 1 {
-                next()?
+                got.next().ok_or_else(missing)?
             } else {
-                let parts = (0..n).map(|_| next()).collect::<io::Result<Vec<_>>>()?;
-                parts.concat().into()
+                let len = got.as_slice().iter().take(n).map(Bytes::len).sum();
+                let mut whole = Vec::with_capacity(len);
+                for _ in 0..n {
+                    // Freed once copied: all of them until the end would take
+                    // the memory of the range twice.
+                    whole.extend_from_slice(&got.next().ok_or_else(missing)?);
+                }
+                whole.into()
             });
         }
         Ok(out)
