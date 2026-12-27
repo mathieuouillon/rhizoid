@@ -35,7 +35,7 @@ runs on 27 December 2026, for `test`:
 | | build | tests | whole job |
 |---|---:|---:|---:|
 | Windows | 140 s | 101 s | 334 s |
-| macOS | 113 s | 94 s | 276 s |
+| macOS | 113 s | 94 s | 271 s |
 
 On Windows the build took 227 s and the tests 119 s the day before (10 runs), without three
 settings: files and line numbers as the only debug information, `rust-lld` for the linker
