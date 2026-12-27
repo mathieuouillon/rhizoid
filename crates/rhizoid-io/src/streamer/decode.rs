@@ -84,7 +84,7 @@ pub(crate) fn weight(v: &Value) -> Weight {
             Value::Array(a) => 8 * a.len(),
             Value::String(s) => s.len(),
             Value::Ref(r) => r.class().len(),
-            Value::Opaque { class, bytes } => class.len() + bytes.len(),
+            Value::Opaque { class, bytes } => class.len() + bytes.weight(),
             _ => 0,
         };
         bytes = bytes.saturating_add(own);
@@ -3332,7 +3332,7 @@ mod tests {
     use super::*;
     use crate::core::buffer::WBuffer;
     use crate::streamer::encode::Encoder;
-    use crate::streamer::undecoded::Read;
+    use crate::streamer::undecoded::{Read, Unsure};
 
     /// A `TList`'s link option: none before version 4; a byte of length
     /// (255 a length like another) in version 4; 255 then a 32-bit length
@@ -3712,6 +3712,16 @@ mod tests {
             bytes: vec![0; 7].into(),
         };
         assert_eq!(bytes(&opaque), value + 5 + 7);
+        // What its bytes name is held by each copy of it.
+        let one = undecoded_behind(Ok("A"), &[0, 1, 7]);
+        let named = opaque_items(&list_of(std::slice::from_ref(&one))).remove(0);
+        let more = size_of::<Read>();
+        assert_eq!(bytes(&named), value + 1 + 7 + more);
+        let part = undecoded_behind(Ok("P"), &[one.as_slice(), &23_u32.to_be_bytes()].concat());
+        let own = part.len() - 10;
+        let part = opaque_items(&list_of(&[one, part])).remove(1);
+        let more = more + size_of::<(usize, Arc<str>)>() + size_of::<Unsure>();
+        assert_eq!(bytes(&part), value + 1 + own + more);
         assert_eq!(bytes(&Value::Ref(ObjectRef::new(1, "TPie"))), value + 4);
         let list = Value::List(vec![Value::Null, Value::String("ab".to_owned())]);
         assert_eq!(bytes(&list), 3 * value + 2);

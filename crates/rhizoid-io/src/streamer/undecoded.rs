@@ -144,6 +144,16 @@ impl Undecoded {
     pub(super) fn names(&self) -> Option<&Names> {
         self.names.as_deref()
     }
+
+    /// What it holds in memory, about: its bytes, and what they name.
+    pub(super) fn weight(&self) -> usize {
+        let names = match self.names() {
+            None => 0,
+            Some(Names::Unknown) => size_of::<Names>(),
+            Some(Names::Read(read)) => read.weight(),
+        };
+        self.bytes.len().saturating_add(names)
+    }
 }
 
 impl Deref for Undecoded {
