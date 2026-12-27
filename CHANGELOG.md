@@ -118,10 +118,10 @@ All notable changes, per release.
   `par_rows`, of a tree, an `RNTuple` or a chain, and `read_columns`. 152
   branches of 8,000 events of a CMS file at CERN take 0.5 s over XRootD
   instead of 3.4 s. The compressed bytes of a batch are in memory until it
-  is decoded. An `RNTuple`'s cluster read in part takes one more request
-  for each level of collections. So is a batch of a single `RNTuple` field,
-  which took a request for each column it is made of. Files on a local disk
-  are read as before.
+  is decoded. A batch of a single `RNTuple` field is one request too, where
+  it took one for each column the field is made of. An `RNTuple`'s cluster
+  read in part takes one more request for each level of collections. Files on
+  a local disk are read as before.
 - The HTTP sources ask for at most 8 MiB at a time, in one request or in
   several single ranges, so that a long read that fails is made again in
   part. `Coalesce` merges up to that size, and object stores make a request
