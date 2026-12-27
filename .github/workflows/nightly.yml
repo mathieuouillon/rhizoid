@@ -219,7 +219,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Not saved: its key has the version of the nightly compiler, which
+          # changes almost every day (18 of 20 jobs found none on 26 December
+          # 2026), one found saves about a minute, and it pushes the caches
+          # that pull requests use out of the repository's 10 GB.
+          save-if: false
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-fuzz@0.13.2

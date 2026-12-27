@@ -78,7 +78,7 @@ that a change is done when the other implementations agree:
   with ROOT 6.42 on 2130 branches and with uproot on 4178 branches and 1938
   `RNTuple` fields of real files, from ROOT 5.23 on (December 2026).
 - No `unsafe` code of its own. 21 fuzz targets run every night, and every input that
-  ever broke a decoder is replayed on every push.
+  ever broke a decoder is replayed on every pull request.
 
 [Testing](testing/overview.md) describes every test, and
 [Benchmarks](benchmarks/results.mdx) gives the measurements, including the
@@ -96,7 +96,7 @@ ones rhizoid loses.
 :::info[Every example is a test]
 
 Each Rust example on this site is compiled by the project's test suite on
-every push, and run too, except the few that need a network or a file you
+every pull request, and run too, except the few that need a network or a file you
 have and we do not.
 
 :::

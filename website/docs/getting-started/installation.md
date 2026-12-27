@@ -83,7 +83,7 @@ See [the command line](../guides/command-line.md).
 
 ## Platforms
 
-Every push is tested on Linux, macOS and Windows and on
+Every pull request is tested on Linux, macOS and Windows and on
 `wasm32-unknown-unknown`.
 
 ## From source

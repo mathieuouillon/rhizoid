@@ -7,7 +7,7 @@ sidebar_position: 6
 21 targets, run by [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) (libFuzzer).
 Every night, each runs for five minutes, starting from the corpus the nights before grew
 on `main` (minimized, and kept as an artifact of the run for 90 days). The findings of
-every target are replayed on every push.
+every target are replayed on every pull request.
 
 ## Decoders
 
@@ -70,7 +70,7 @@ A fuzzer that changes one bit of a checksummed page learns nothing. Fuzz builds
 ## Findings
 
 An input that breaks a target goes to `tests/data/fuzz`, with the fix, named after what it
-hit. `fuzz_regressions.rs` replays all of them on every push, in two builds: the ordinary
+hit. `fuzz_regressions.rs` replays all of them on every pull request, in two builds: the ordinary
 one and one with `--cfg fuzzing`, as the fuzzer ran it.
 An input of a target that decodes something other than a whole file is named
 `<target>-<what it hit>.bin`; with `_fuzz`, it is also given to that target (a line in
