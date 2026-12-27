@@ -2396,7 +2396,9 @@ impl Reading<'_> {
             let mut value =
                 decoder.object(&mut crate::core::buffer::RBuffer::new(object, 0), class)?;
             value.set_source(Arc::clone(&set));
-            out.push(Value::Object(Box::new(value)));
+            let mut value = Value::Object(Box::new(value));
+            decoder.note_named(&mut value);
+            out.push(value);
             prev = e;
         }
         self.spend(decoder.spent(), 1)?;

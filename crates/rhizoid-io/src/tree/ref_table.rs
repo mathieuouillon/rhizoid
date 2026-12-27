@@ -527,7 +527,7 @@ mod tests {
         // Three rows of one size.
         let basket = Value::Opaque {
             class: "TBasket".to_owned(),
-            bytes: embedded(4, &[0; 12], None),
+            bytes: embedded(4, &[0; 12], None).into(),
         };
         let baskets = obj_array(0, vec![basket]);
         assert!(changed("fBaskets", Value::Object(Box::new(baskets))).is_none());

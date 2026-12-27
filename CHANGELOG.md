@@ -53,6 +53,13 @@ All notable changes, per release.
 
 ### Changed
 
+- **The `bytes` of `Value::Opaque` are an `Undecoded`**, not a `Vec<u8>`:
+  they know what they name by its place in the key they were read from (see
+  Fixed). It is read as a `[u8]`. Where a `Vec<u8>` is needed, write
+  `bytes.to_vec()`; where a value is made of one, `bytes.into()`. A value made
+  so is refused when it is written if its bytes say a class by its place: put
+  the value that was read, or a clone of it. Compare as slices
+  (`*bytes == *vec`).
 - **Files open without options.** `File::open("a.root")`, and
   `ReadOptions::new().limits(l).open("a.root")` when something is set, as
   `std::fs::File` and `OpenOptions` do. The same for `open_url`,
@@ -159,6 +166,25 @@ All notable changes, per release.
 
 ### Fixed
 
+- **Objects that are not decoded name what they did, wherever they are
+  written.** ROOT says a class it named before, and an object, by its place
+  in the key. An object kept as its bytes (`Value::Opaque`) had those places
+  written as they were read: put under a longer name, after another item of
+  a list, or in the user info of a tree that is extended or given a branch,
+  it pointed to nothing or to another object in ROOT, which said nothing or
+  crashed. The place of a class is now written anew, in `merge` too, which
+  refused it. A number that may be the place of an object that has moved is
+  refused (`Unsupported`), before a tree takes any row: `copy_from` copies
+  its key as it is.
+- **An RNTuple field of objects that ROOT streams is read whole.** What its
+  elements decode to was counted together against the limit of one object:
+  past 64 MiB, reading many was an error (`objects expand too far`). The
+  limit is for each, and that of the read for all.
+- **The key of a list has the title ROOT gives it.** A `TList`, a `THashList`
+  or a `TObjArray` that is put has no title of its own: ROOT titles its key
+  with its class's (`Doubly linked list`), and rhizoid left it empty, so that a
+  list put back under its own name was 18 bytes nearer to its key's start than
+  ROOT had it.
 - The async streams of an `RNTuple` read batches with a page in several keys
   (one larger than the file's largest key, 1 GiB in what ROOT writes), which
   failed with "a batch needed more than 4096 dependent requests".
@@ -201,11 +227,10 @@ All notable changes, per release.
   of references was refused, and that even if both files had the same
   processes.
 - `merge` refuses a tree with an object that is not decoded in its user info,
-  if that object names a class or another object by its place in the tree's
-  key and the place changes: of two pointers to objects of one class, ROOT
-  read the second as null. `compact` and `copy_from` do so for a tree they
-  write again, one with baskets in another file. A pointer to a branch, a leaf
-  or the user info list of the tree is not noticed.
+  if that object points to another by its place in the tree's key and the place
+  changes: ROOT read another object, or none. `compact` and `copy_from` do so
+  for a tree they write again, one with baskets in another file. A pointer to
+  a branch, a leaf or the user info list of the tree is not noticed.
 - A list with an object that is not decoded, and after it one whose class was
   first named inside that object, is read: it was an error (`reference to
   unknown class tag`).

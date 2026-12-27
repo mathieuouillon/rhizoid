@@ -1916,7 +1916,7 @@ MUST keep the information marked "kept for losslessness".
 | **Collection** | STL items. Pairs, both in maps and in sequences of `pair`, are plain `(first, second)` tuples in either storage mode. | **The wrapper version**, which is the writing ROOT's `TStreamerInfo` version (10 in 6.36+), stored without the `0x4000` bit. **The storage mode**: object-wise, or member-wise with the value class, its version and checksum; changing it changes the encoding on write. **Pair metadata**: the per-element pair header (version 0 + checksum) and the wrapper versions of pair members. |
 | **String member** | A `std::string` member | Its wrapper version (§6.5) |
 | **Pointer** | **Null**, **Ref**(the identical Object node, shared), or **Unresolved**(the raw tag) | Sharing is identity. Two pointers to one object MUST be the same node, so the writer re-creates back-references. |
-| **Opaque** | Class name and raw bytes, delimited by a byte count | The bytes, verbatim. |
+| **Opaque** | Class name and raw bytes, delimited by a byte count | The bytes, verbatim; the position they were at, the class tags in them, and the integers that may be back-references (§14.9). |
 | Hand-written classes | Their own fields (A.2), e.g. `TList` items with their **option strings**, and the `TClonesArray` storage-mode bit in its `TObject` bits | As listed in A.2 |
 
 ### 14.4 Schema normalisation (compile step)
@@ -1983,7 +1983,7 @@ write_key(object, KeyLen):
   write_object(object)
 
 write_object(o):
-  Opaque → copy bytes;  registry has o.class → registry write
+  Opaque → copy bytes, class tags re-pointed, or refuse (§14.9);  registry has o.class → registry write
   else: reserve 4 bytes if o.counted; write version (+checksum if foreign); run program; back-patch the count
 
 write_tagged(p):
@@ -2065,7 +2065,7 @@ ROOT then read 4 bins with contents 1, 2.5, 4 and `GetEntries() == 8`.
 
 | Limit | Consequence | Rule |
 |---|---|---|
-| **Opaque bytes are position-dependent** when they contain back-references (map offsets are key-relative) | Moving them to a different offset (a different `KeyLen`, or different bytes before them) silently corrupts their references. | Rewrite opaque content only at the same key-relative position: same key class, name and title, unchanged preceding content. Otherwise the codec MUST refuse to write it. |
+| **Opaque bytes are position-dependent** when they contain back-references (map offsets are key-relative) | Moving them to a different offset (a different `KeyLen`, or different bytes before them) silently corrupts their references. | **Class tags** can be recognised, and rewritten for the new position: a byte count that fits the bytes, then `position \| 0x80000000` of a class named earlier in the key behind a byte count of its own, then a byte count exactly 8 less than the first. Fewer signs are not enough: a `double` between 2 and 32 starts like a byte count. **Object references** are plain integers: one that is the position of an object in the key MUST be written only where that object is at the same position, and refused otherwise. Any four bytes may be one: those of a `TObject` header look like a small position (`00 00 02 00`, 512), but two integers and a pointer look like such a header. Not detected: position 1 (the key's object), and a class tag without a byte count. |
 | **Objects holding file offsets** (`TTree`/`TBranch` `fBasketSeek`, `TDirectory` records, RNTuple anchor seeks) | They round-trip byte-identically but point into the *original* file. | Copy them together with the data they point to, relocating the offsets, or rebuild them (§7, §8). They are therefore not relocatable by the codec alone. |
 | **Classes with custom streamers not in A.2** (A.3) | Kept opaque, so their content cannot be edited. | Add registry codecs per class. |
 | **Non-deterministic re-serialization** | ROOT's own re-serialization of a `TCanvas` differs between two reads of the *same* file. | Judge a rewritten canvas by its payload bytes, not by re-serializing it in ROOT. |

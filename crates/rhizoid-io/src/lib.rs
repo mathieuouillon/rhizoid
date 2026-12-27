@@ -271,6 +271,7 @@ pub use crate::other_files::OtherFiles;
 pub use crate::read::chain::{Chain, RNTupleChain};
 pub use crate::references::References;
 pub use crate::streamer::refs::{ObjectIndex, ObjectRef};
+pub use crate::streamer::undecoded::Undecoded;
 pub use crate::streamer::value::{DynObject, Value};
 pub use crate::streamer::{FromDyn, RootClass, ToDyn};
 pub use crate::tree::{Tree, TreeOptions};

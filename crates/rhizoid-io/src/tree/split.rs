@@ -626,7 +626,7 @@ impl Node {
         let count = match (&self.counted_by, &self.branch_count) {
             (Some(parent), _) => Value::Opaque {
                 class: format!("{}TBranchElement", streamer::REFERENCE),
-                bytes: parent.as_bytes().to_vec(),
+                bytes: parent.as_bytes().to_vec().into(),
             },
             (None, Some(p)) => root.at(p).map_or(Value::Null, |n| {
                 Value::Object(Box::new(n.branch_object(root, entries, compress)))

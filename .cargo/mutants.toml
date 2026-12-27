@@ -21,7 +21,7 @@ exclude_re = [
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
-    "replace \\| with \\^ in named_places",
+    "replace \\| with \\^ in (count_at|is_tag|Written::write)",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
@@ -171,10 +171,21 @@ exclude_re = [
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
-    # A number never points into the 8 bytes an object starts with: a few
-    # bytes more or less before it are the same.
-    "used\\.rs:\\d+:42: replace \\+ with - in Pointers::of",
-    "replace < with <= in Pointers::of",
+    # A place that is where the number itself is: the number would have to be
+    # the tag of a name, or a byte count past 1 GiB, at once.
+    "replace < with <= in Reads::(scan|object)",
+    # A place more to look at, that is then passed over; and whether a map is
+    # emptied or made again: the speed.
+    "replace < with <= in next_place",
+    "replace > with (==|<|>=) in Reads::reset",
+    # A step of the search for numbers that may be places that stays where it
+    # is or goes back: it loops for ever. (At 49, a longer block to have left:
+    # the last ones are looked at byte by byte, which is the speed.)
+    "replace next_place -> Option<usize> with Some\\((0|1)\\)",
+    "replace \\+= with (-=|\\*=) in next_place",
+    "undecoded\\.rs:\\d+:(15|49): replace \\+ with \\* in next_place",
+    "undecoded\\.rs:\\d+:(23|27|31): replace \\+ with - in Reads::scan",
+    "undecoded\\.rs:\\d+:23: replace \\+ with \\* in Reads::scan",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
     # A field has one parent, and `_userData` is its own: nothing under it

@@ -15,6 +15,7 @@ pub(crate) mod info;
 mod known;
 pub(crate) mod refs;
 mod stack;
+pub(crate) mod undecoded;
 pub(crate) mod value;
 
 use std::borrow::Cow;
@@ -28,10 +29,7 @@ pub(crate) use decode::{
     read_array_into, sequence_of, split_template, weight,
 };
 pub(crate) use encode::{Encoder, REFERENCE, Used};
-pub(crate) use frame::{
-    BYTE_COUNT_MASK, CLASS_MASK, MAP_OFFSET, MEMBER_WISE, OnMismatch, finish, named_places,
-    read_header, words,
-};
+pub(crate) use frame::{MEMBER_WISE, OnMismatch, finish, read_header};
 pub(crate) use info::{
     Fallback, LayoutKey, Said, Scalar, StreamerSet, append_to_list, decode_list, decode_rules,
     encode_list, read_with, where_they_differ,
@@ -42,7 +40,8 @@ pub(crate) use stack::counting_steps;
 pub(crate) use stack::on_small_stack;
 pub(crate) use stack::{Deep, deeper};
 
-pub(crate) use value::{DynObject, Scalars, Value};
+pub(crate) use undecoded::{Undecoded, holds_pointers};
+pub(crate) use value::{DynObject, Scalars, Value, each_object};
 
 use crate::core::error::Result;
 

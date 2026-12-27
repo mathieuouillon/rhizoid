@@ -56,7 +56,7 @@ use crate::file::{Beside, File, Room};
 use crate::read::{EntrySelection, inside};
 use crate::streamer::{
     self, Decoder, Deep, DynObject, ElementKind, Fallback, OnMismatch, Packing, Said, Scalar,
-    Scalars, StreamerInfo, StreamerSet, Value, deeper,
+    Scalars, StreamerInfo, StreamerSet, Value, deeper, each_object,
 };
 
 /// A `TTree`: its branches, basket tables and clusters.
@@ -3597,6 +3597,7 @@ fn decoded(
     set: &Arc<StreamerSet>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Value {
+    decoder.note_named(&mut value);
     keep_source(&mut value, set);
     if decoder.kept_layout() {
         each_object(&mut value, &mut |o| {
@@ -3634,29 +3635,6 @@ pub(super) fn keep_source(value: &mut Value, set: &Arc<StreamerSet>) {
                 Value::List(inner) => nested.push(inner),
                 _ => {}
             }
-        }
-    }
-}
-
-/// Calls `f` on each object in `value`, its bases and the objects in its
-/// members included.
-pub(super) fn each_object(value: &mut Value, f: &mut dyn FnMut(&mut DynObject)) {
-    let mut values = vec![value];
-    let mut objects: Vec<&mut DynObject> = Vec::new();
-    loop {
-        if let Some(o) = objects.pop() {
-            f(o);
-            let (bases, members) = o.parts_mut();
-            objects.extend(bases.iter_mut());
-            values.extend(members.iter_mut().map(|(_, v)| v));
-        } else if let Some(v) = values.pop() {
-            match v {
-                Value::Object(o) => objects.push(o),
-                Value::List(items) => values.extend(items.iter_mut()),
-                _ => {}
-            }
-        } else {
-            return;
         }
     }
 }
@@ -3796,7 +3774,7 @@ pub(crate) fn basket_refs(obj: &DynObject, entries: u64) -> Result<Vec<BasketRef
         .iter()
         .enumerate()
         .filter_map(|(slot, item)| match item {
-            Value::Opaque { class, bytes } if class == "TBasket" => Some((slot, bytes.as_slice())),
+            Value::Opaque { class, bytes } if class == "TBasket" => Some((slot, &**bytes)),
             _ => None,
         })
         .collect();
@@ -4771,7 +4749,7 @@ mod tests {
                 if slots.contains(&slot) {
                     Value::Opaque {
                         class: class.to_owned(),
-                        bytes: embedded.to_vec(),
+                        bytes: embedded.to_vec().into(),
                     }
                 } else {
                     Value::Null

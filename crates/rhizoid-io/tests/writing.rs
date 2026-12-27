@@ -13,7 +13,7 @@ use rhizoid_io::columnar::{Column, FieldType, JaggedVec, Scalar};
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::tree::{TreeOptions, TreeWriter};
-use rhizoid_io::{Compression, ErrorKind, File, FileWriter, Root, Value, WriteOptions};
+use rhizoid_io::{Compression, DynObject, ErrorKind, File, FileWriter, Root, Value, WriteOptions};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 struct Event {
@@ -643,5 +643,47 @@ fn types_read_are_the_types_written() {
         assert_eq!(&field.field_type().expect(name), ty);
         let first = nt.find_field(name).expect(name);
         assert_eq!(field.type_name(), first.type_name());
+    }
+}
+
+/// The key of a list has the title ROOT gives it, its class's (from its
+/// `ClassDef`): the key is then as long as ROOT's, and what is in the list
+/// where it was.
+#[test]
+fn keys_of_lists_are_titled_as_root_does() {
+    let dir = Dir::new("list-titles");
+    let path = dir.path("lists.root");
+    let titles = [
+        ("TList", "Doubly linked list"),
+        ("THashList", "Doubly linked list with hashtable for lookup"),
+        ("TObjArray", "An array of objects"),
+        // Has a title of its own, or none.
+        ("TNamed", "mine"),
+        ("TArrayI", ""),
+    ];
+    let f = FileWriter::create(&path).expect("create");
+    for (class, title) in titles {
+        let mut object = DynObject::new(class);
+        if class == "TNamed" {
+            object.set("fTitle", title);
+        }
+        f.put(class, &object).expect(class);
+    }
+    f.finish().expect("finish");
+    let file = File::open(&path).expect("open");
+    let keys: Vec<_> = file.keys().collect();
+    let found: Vec<_> = keys.iter().map(|k| (k.name(), k.title())).collect();
+    assert_eq!(found, titles);
+    let body = "for (auto k : *f.GetListOfKeys()) { auto o = f.Get(k->GetName()); \
+         if (o) printf(\"\\nSAYS %s|%s\\n\", k->GetTitle(), o->GetTitle()); }";
+    if let Some(said) = root(&path, body) {
+        let said: Vec<_> = said
+            .lines()
+            .filter_map(|l| l.strip_prefix("SAYS "))
+            .collect();
+        let same = titles[..4]
+            .iter()
+            .map(|(_, title)| format!("{title}|{title}"));
+        assert_eq!(said, same.collect::<Vec<_>>());
     }
 }

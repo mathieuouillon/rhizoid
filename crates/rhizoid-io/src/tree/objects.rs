@@ -11,7 +11,7 @@ use crate::columnar::{Column, Interpretation, budget_of};
 use crate::core::error::{Diagnostic, DiagnosticKind, Error, Result};
 use crate::streamer::{
     DynObject, ElementKind, Fallback, Said, Scalars, StreamerElement, StreamerInfo, StreamerSet,
-    Value, read_with,
+    Value, each_object, read_with,
 };
 
 /// `kIsOnHeap | kNotDeleted`: split branches do not store them in `fBits`;
@@ -583,7 +583,7 @@ impl<'s> Layouts<'s> {
     /// the checksum of the one they were built with, and the descriptions
     /// of their file, `set`, so that they are written with it again.
     fn keep(&self, value: &mut Value, set: &std::sync::Arc<StreamerSet>) {
-        super::each_object(value, &mut |o| {
+        each_object(value, &mut |o| {
             if o.layout_checksum().is_none()
                 && let Ok(Some(info)) = self.get(o.class(), Said::Nothing)
                 && set.has_other_layout(&info)

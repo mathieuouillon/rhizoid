@@ -934,7 +934,7 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
     match file.get::<Value>("s").expect("kept") {
         Value::Opaque { class, bytes } => {
             assert_eq!(class, "XObjString");
-            assert_eq!(bytes, raw);
+            assert_eq!(*bytes, *raw);
         }
         other => unreachable!("kept as bytes, not {other:?}"),
     }

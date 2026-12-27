@@ -2,6 +2,11 @@
 //! file: a tree in a list names its baskets, a reference the process of its
 //! object. Files ROOT wrote; with `RHIZOID_ROOT`, ROOT reads the copies.
 
+mod support {
+    #[path = "../support/aclic.rs"]
+    pub(crate) mod aclic;
+}
+
 use std::path::{Path, PathBuf};
 
 use rhizoid_io::columnar::Scalars;
@@ -9,6 +14,7 @@ use rhizoid_io::streamer::Decoders;
 use rhizoid_io::{
     DynObject, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, Repeated, Value,
 };
+use support::aclic::{BuildDir, slashes};
 
 struct Dir(PathBuf);
 
@@ -855,37 +861,94 @@ fn user_info(path: &Path, key: &str) -> Vec<Value> {
     }
 }
 
+/// The strings of the first `CoPair` in the user info of `pairs`, as ROOT reads
+/// them with its dictionary, if there is a ROOT.
+fn root_pair(path: &Path) -> Option<Vec<String>> {
+    let root = std::env::var("RHIZOID_ROOT").ok()?;
+    let build = BuildDir::new("pairs");
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross/root_copied_objects.C");
+    let body = format!(
+        "{{ TFile f(\"{}\"); auto p = (CoPair *)f.Get<TTree>(\"pairs\")->GetUserInfo()->At(0); \
+         for (auto s : {{p->fFirst, p->fSecond}}) \
+         printf(\"\\nSAYS %s\\n\", s ? s->GetName() : \"null\"); }}",
+        slashes(path)
+    );
+    let run = std::process::Command::new(root)
+        .args(["-b", "-q", "-l", "-e", &build.set_build_dir()])
+        .args(["-e", &format!(".L {}+", slashes(&script)), "-e", &body])
+        .output()
+        .expect("run root");
+    let [out, err] = [&run.stdout, &run.stderr].map(|b| String::from_utf8_lossy(b));
+    assert!(!err.contains("Error") && !err.contains("Warning"), "{err}");
+    let lines = out.lines().filter_map(|l| l.strip_prefix("SAYS "));
+    Some(lines.map(str::to_owned).collect())
+}
+
 /// An object that is not decoded and says a class again by its place in the
-/// key is kept where a tree is written again and nothing moves, and refused
-/// where it would: ROOT would read its second pointer as null.
+/// key says it by its new place where a tree is written again.
 #[test]
-fn undecoded_objects_that_name_places_are_refused_where_they_move() {
+fn undecoded_objects_that_name_classes_are_merged() {
     let dir = Dir::new("pairs");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["pairs"]).expect("copy");
-    rhizoid_io::merge([&one], &to).expect("nothing moves");
-    let is_pair = |v: &Value| matches!(v, Value::Opaque { class, .. } if class == "CoPair");
-    let items = user_info(&to, "pairs");
-    assert!(is_pair(&items[0]) && items.len() == 2);
-    assert_eq!(items[0], user_info(&one, "pairs")[0]);
-    let e = rhizoid_io::merge([&one, &one], &to).expect_err("it moves");
-    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
-    let why = "a tree with an object of class CoPair that is not decoded (in its `fUserInfo`) \
-               and names a TObjString by its place in the tree's key";
-    assert!(e.to_string().contains(why), "{e}");
-    assert!(e.to_string().contains("in key `pairs`"), "{e}");
+    let decoders = Decoders::new().register("CoPair", |r| {
+        let header = r.read_header()?;
+        let (first, second) = (r.read_pointer()?, r.read_pointer()?);
+        r.finish(header)?;
+        let pair = DynObject::new("CoPair").with("fFirst", first);
+        Ok(pair.with("fSecond", second).into())
+    });
+    for n in [1, 2] {
+        rhizoid_io::merge(vec![&one; n], &to).expect("merge");
+        let items = user_info(&to, "pairs");
+        let Value::Opaque { class, bytes } = &items[0] else {
+            unreachable!("undecoded")
+        };
+        assert_eq!((class.as_str(), items.len()), ("CoPair", 2));
+        // The number of the class moved with it.
+        let was = &user_info(&one, "pairs")[0];
+        let moved = !matches!(was, Value::Opaque { bytes: was, .. } if was == bytes);
+        assert_eq!(moved, n == 2);
+        let read = ReadOptions::new().decoders(decoders.clone());
+        let tree = read.open(&to).expect("open").get_dyn("pairs");
+        let tree = tree.expect("pairs");
+        let info = tree.get("fUserInfo").and_then(Value::as_object);
+        let items = info.and_then(|i| i.get("fObjects")?.as_list());
+        let pair = items.expect("a list")[0].as_object().expect("a pair");
+        let strings = ["fFirst", "fSecond"].map(|m| {
+            let string = pair.get(m).and_then(Value::as_object).expect(m);
+            string.get("fString").and_then(Value::as_str)
+        });
+        assert_eq!(strings, [Some("first"), Some("second")]);
+        if let Some(strings) = root_pair(&to) {
+            assert_eq!(strings, ["first", "second"]);
+        }
+    }
 }
 
-/// The same where an object of the same class is at the old place of the one
-/// pointed to, as it is with three files.
+/// One that may point to another object by its place is refused where that
+/// moves, though an object of the same class is at its old place, as it is
+/// with three files.
 #[test]
 fn undecoded_objects_that_would_name_another_are_refused() {
     let dir = Dir::new("strings");
     let [one, to] = ["one.root", "out.root"].map(|n| dir.path(n));
     copied(&one, &[], &["strings"]).expect("copy");
     let e = rhizoid_io::merge([&one; 3], &to).expect_err("it moves");
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
+    let e = e.to_string();
     assert!(
-        e.to_string().contains("names a TObjString by its place"),
+        e.contains("which is where an object of class TObjString was in the key"),
+        "{e}"
+    );
+    assert!(e.contains("in key `strings`"), "{e}");
+    // What can be done of a tree that is merged.
+    let advice = "Take the object that is not decoded out of the user info of the tree first, \
+                  with ROOT";
+    assert!(e.contains(advice), "{e}");
+    assert!(
+        !e.contains("copy_from") && !e.contains("again from its bytes"),
         "{e}"
     );
 }
@@ -898,10 +961,8 @@ fn undecoded_objects_that_point_to_their_owner_are_refused_where_they_move() {
     copied(&one, &[], &["owner"]).expect("copy");
     rhizoid_io::merge([&one], &to).expect("nothing moves");
     let e = rhizoid_io::merge([&one, &one], &to).expect_err("it moves");
-    assert!(
-        e.to_string().contains("names a CoKeeper by its place"),
-        "{e}"
-    );
+    let why = "which is where an object of class CoKeeper was in the key";
+    assert!(e.to_string().contains(why), "{e}");
 }
 
 /// Integers in an object that is not decoded are not taken for pointers.

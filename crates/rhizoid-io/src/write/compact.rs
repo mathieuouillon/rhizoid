@@ -18,7 +18,7 @@ use crate::core::key::KeyHeader;
 use crate::file::{Directory, File, ReadOptions};
 use crate::ntuple::format;
 use crate::streamer::{
-    self, Decoder, Deep, DynObject, Scalar, Scalars, StreamerSet, Value, Watched,
+    self, Decoder, Deep, DynObject, Scalar, Scalars, StreamerSet, Value, Watched, holds_pointers,
 };
 use crate::tree::basket::Basket;
 use crate::tree::stored::{
@@ -29,7 +29,7 @@ use crate::url_hint::PathUse;
 use rhizoid_source::FileOffset;
 
 use super::merge::{Named, There, each_branch, has, processes_of};
-use super::used::{Pointers, baskets_in, branch_tags, branches_in, hidden, names_a_branch};
+use super::used::{baskets_in, branch_tags, branches_in, hidden, names_a_branch};
 use super::{BasketRecord, PreparedBasket, WritableFile, WriteOptions};
 
 /// The member of a branch that names its baskets.
@@ -142,7 +142,8 @@ impl CompactOptions {
 /// was not closed, for a branch with more entries than its tree or with
 /// entries in no basket, and for a tree with references that keeps
 /// baskets in another file with processes (`TProcessID`s) that its own has
-/// not; `Malformed` for a
+/// not, or with a part that is not decoded and may name an object that is elsewhere now
+/// ([`Value::Opaque`](crate::Value::Opaque)); `Malformed` for a
 /// tree that names a basket where its file has none; `LimitExceeded` for a record with a short key, or a basket a tree
 /// of ROOT 3's layout names in 32 bits, that would move past 2 GiB, and for an object past
 /// [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes),
@@ -587,12 +588,12 @@ impl Mover {
         let compression = self.compression_of(key, out)?;
         // A walk of what was read: no limit on threads, as for writes.
         if names_another_file(&mut read, self.file.deep().unlimited())? {
-            let (mut tree, pointers) = self.tree_alone(dir, key)?;
+            let mut tree = self.tree_alone(dir, key)?;
             let entries = tree_entries(&tree)?;
             self.tree_baskets(out, at, &mut tree, entries)?;
             self.renumber(out, &mut tree)?;
-            let how = (u32::from(key.key_len), Some(&pointers));
-            let encoded = out.encode_dyn(at, &key.name, &tree, how)?;
+            let key_len = u32::from(key.key_len);
+            let encoded = out.encode_dyn(at, &key.name, &tree, key_len, true)?;
             return out.copy_object(at, &moved_key, &encoded, compression);
         }
         in_this_file(&read, &branch_tags(&object, key.key_len))?;
@@ -601,18 +602,13 @@ impl Mover {
     }
 
     /// The tree under `key` of `dir`, read to be written again with its
-    /// baskets elsewhere (see [`tree_baskets`](Self::tree_baskets)), and what
-    /// its undecoded parts point to.
+    /// baskets elsewhere (see [`tree_baskets`](Self::tree_baskets)).
     ///
     /// # Errors
     ///
     /// `Unsupported` for a tree that holds another, in its user info: it
     /// would be written again as it is read, its baskets left behind.
-    pub(super) fn tree_alone(
-        &self,
-        dir: &Directory,
-        key: &KeyHeader,
-    ) -> Result<(DynObject, Pointers)> {
+    pub(super) fn tree_alone(&self, dir: &Directory, key: &KeyHeader) -> Result<DynObject> {
         let mut tree = dir.get_dyn_undecoded(&format!("{};{}", key.name, key.cycle))?;
         let mut own = 0;
         each_branch(&mut tree, self.file.deep().unlimited(), &mut |branch| {
@@ -640,13 +636,7 @@ impl Mover {
                  ROOT",
             ));
         }
-        let pointers = if holds_opaque(&tree) {
-            let object = self.file.read_object(key, &key.name)?;
-            Pointers::of(&tree, &object, key.key_len)
-        } else {
-            Pointers::default()
-        };
-        Ok((tree, pointers))
+        Ok(tree)
     }
 
     /// Copies the baskets that `object`, named `name`, lists at `watched`
@@ -1438,7 +1428,7 @@ pub(super) fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> b
         left.extend(o.members().map(|(_, value)| value));
         while let Some(value) = left.pop() {
             match value {
-                Value::Opaque { class, bytes } if f(Part::Opaque(class, bytes)) => return true,
+                Value::Opaque { class, .. } if f(Part::Opaque(class)) => return true,
                 Value::Object(o) => objects.push(o),
                 Value::List(items) => left.extend(items),
                 _ => {}
@@ -1451,15 +1441,8 @@ pub(super) fn any_in<'o>(object: &'o DynObject, mut f: impl FnMut(Part<'o>) -> b
 /// A part of a value: see [`any_in`].
 pub(super) enum Part<'a> {
     Object(&'a DynObject),
-    /// The class of what is not decoded, and its bytes.
-    Opaque(&'a str, &'a [u8]),
-}
-
-/// Whether what is not decoded, of `class`, may point to other objects: not a
-/// tree's baskets and its index. These hold no reference (`TRef`) either that
-/// is not looked for elsewhere.
-pub(super) fn holds_pointers(class: &str) -> bool {
-    !matches!(class, "TTreeIndex" | "TBasket")
+    /// The class of what is not decoded.
+    Opaque(&'a str),
 }
 
 /// Whether a part of `object` is not decoded, but for a tree's baskets and
@@ -1467,7 +1450,7 @@ pub(super) fn holds_pointers(class: &str) -> bool {
 pub(super) fn holds_opaque(object: &DynObject) -> bool {
     any_in(
         object,
-        |part| matches!(part, Part::Opaque(class, _) if holds_pointers(class)),
+        |part| matches!(part, Part::Opaque(class) if holds_pointers(class)),
     )
 }
 
@@ -1779,7 +1762,7 @@ mod tests {
                 "fObjects",
                 Value::List(vec![Value::Opaque {
                     class: class.to_owned(),
-                    bytes: Vec::new(),
+                    bytes: Vec::new().into(),
                 }]),
             ))),
             watched: Vec::new(),

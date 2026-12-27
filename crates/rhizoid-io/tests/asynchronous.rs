@@ -1246,3 +1246,33 @@ fn undescribed_objects_are_kept_async() {
     assert!(matches!(&kept, Value::Opaque { class, .. } if class == "XObjString"));
     assert_eq!(kept, sync.get::<Value>("s").expect("kept"));
 }
+
+/// What such an object names by its place in its key is known of one read
+/// through the async API too: put elsewhere, it is written as one read
+/// through the sync one, and refused as it is.
+#[test]
+fn undecoded_objects_read_async_are_put_elsewhere() {
+    let name = "root_undecoded_moved.root";
+    let sync = File::open(data(name)).expect("open");
+    let bytes = std::fs::read(data(name)).expect("read");
+    let file = block_on(File::open_async(bytes)).expect("open");
+    let path =
+        std::env::temp_dir().join(format!("rhizoid-async-moved-{}.root", std::process::id()));
+    let put = |object: &rhizoid_io::DynObject| {
+        let f = FileWriter::create(&path).expect("create");
+        f.put("a_longer_name", object)?;
+        f.finish()?;
+        File::open(&path)?.get_dyn("a_longer_name")
+    };
+    let sync_tag = sync.get_dyn("tag").expect("sync");
+    let written = put(&sync_tag).expect("put");
+    assert_eq!(
+        put(&block_on(file.get_dyn("tag")).expect("async")).expect("put"),
+        written
+    );
+    // Its class is said by another number.
+    assert_ne!(written.get("fObjects"), sync_tag.get("fObjects"));
+    let e = put(&block_on(file.get_dyn("many")).expect("async")).expect_err("refused");
+    assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{e}");
+    std::fs::remove_file(&path).ok();
+}

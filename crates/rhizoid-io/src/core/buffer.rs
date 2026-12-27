@@ -16,6 +16,8 @@ use super::error::{Context, Error, Result};
 #[derive(Debug, Clone)]
 pub(crate) struct RBuffer<'a> {
     data: &'a [u8],
+    /// `data`, and what is after it where it was cut ([`until`](Self::until)).
+    whole: &'a [u8],
     pos: usize,
     origin: u32,
     base: Option<FileOffset>,
@@ -26,6 +28,7 @@ impl<'a> RBuffer<'a> {
     pub(crate) fn new(data: &'a [u8], origin: u32) -> Self {
         Self {
             data,
+            whole: data,
             pos: 0,
             origin,
             base: None,
@@ -77,6 +80,12 @@ impl<'a> RBuffer<'a> {
     /// The file offset of the current position, when known.
     pub(crate) fn file_offset(&self) -> Option<FileOffset> {
         self.here()
+    }
+
+    /// All the bytes, read or not, those after the [end](Self::until) of this
+    /// cursor too, and where the first is in its key.
+    pub(crate) fn whole(&self) -> (&'a [u8], u32) {
+        (self.whole, self.origin)
     }
 
     /// Reads the next `u32` without consuming it.
@@ -279,6 +288,24 @@ impl WBuffer {
     pub(crate) fn write_map_ref(&mut self, tag: u32) {
         self.map_refs.push(self.data.len());
         self.write_u32(tag);
+    }
+
+    /// Writes such a tag over the four bytes at `at` (a position in this
+    /// buffer).
+    pub(crate) fn patch_map_ref(&mut self, at: usize, tag: u32) -> Result<()> {
+        self.patch_u32(at, tag)?;
+        self.map_refs.push(at);
+        Ok(())
+    }
+
+    /// What was written.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Where the first byte is in its key.
+    pub(crate) fn origin(&self) -> u32 {
+        self.origin
     }
 
     /// Where such tags were written, in the buffer.

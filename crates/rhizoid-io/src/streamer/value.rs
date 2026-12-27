@@ -1,6 +1,7 @@
 //! Objects without a Rust model: [`DynObject`], [`Value`], [`Scalars`].
 
 use super::refs::ObjectRef;
+use super::undecoded::{Named, Undecoded};
 use super::{Scalar, StreamerSet};
 use core::fmt;
 use core::num::NonZeroU32;
@@ -81,6 +82,9 @@ struct Kept {
     /// The checksum of the layout it was read with, of a class described
     /// with two at its version: what it is written with again.
     layout: Option<u32>,
+    /// Where it was in the key it was read from, if something undecoded there
+    /// may point to it.
+    named: Option<Named>,
 }
 
 impl PartialEq for Bookkeeping {
@@ -100,6 +104,7 @@ impl Bookkeeping {
                 source: Source::None,
                 decoded: false,
                 layout: None,
+                named: None,
             })
         })
     }
@@ -201,6 +206,18 @@ impl DynObject {
     /// Whether a decoder of a hand-written streamer read the object.
     pub(crate) fn is_decoded(&self) -> bool {
         self.source.0.as_ref().is_some_and(|b| b.decoded)
+    }
+
+    /// Notes where the object was in its key, which something undecoded
+    /// there may name.
+    pub(crate) fn set_named(&mut self, named: Named) {
+        self.source.get().named = Some(named);
+    }
+
+    /// Where the object was in its key, if something undecoded there may
+    /// name it.
+    pub(crate) fn named(&self) -> Option<&Named> {
+        self.source.0.as_ref().and_then(|b| b.named.as_ref())
     }
 
     /// Notes the checksum of the layout the object was read with, of a
@@ -610,12 +627,28 @@ pub enum Value {
     /// first, and [`ObjectIndex`](crate::ObjectIndex) finds it.
     Ref(ObjectRef),
     /// A member, or the object of a key, this version cannot decode, kept
-    /// as its bytes so that it can be written back unchanged.
+    /// as its bytes, and written back with them.
+    ///
+    /// Bytes that say a class by its place in the key, as ROOT does from the
+    /// second time on, say it by its new place where they are written. Those
+    /// with a number that may be the place of another object, a pointer to
+    /// it, are written only where that object is at the same place: else the
+    /// write is refused with `Unsupported`, as nothing tells a pointer from
+    /// an integer, or from four bytes of other data that happen to be such a
+    /// number. Not noticed are a pointer to the key's own object (the
+    /// number 1), which is to that of the key it is written in, and in a
+    /// tree, pointers to its branches, its leaves and the list of its user
+    /// info; nor a class said by its place without the byte count ROOT
+    /// writes before it, which may be any number. The number of a process in
+    /// a reference (`TRef`) stays that of the file it was read from. A
+    /// pointer of another object to one inside these bytes is read as null.
+    /// Where several pointers name these bytes, each has a copy of them, and
+    /// is written with its own.
     Opaque {
         /// The member's class or type name.
         class: String,
         /// The streamed bytes, header included.
-        bytes: Vec<u8>,
+        bytes: Undecoded,
     },
 }
 
@@ -737,6 +770,29 @@ impl Value {
                  objects referred to in place"
             )),
             _ => Error::type_mismatch(format!("expected {expected}, found {}", self.type_name())),
+        }
+    }
+}
+
+/// Calls `f` on each object in `value`, its bases and the objects in its
+/// members included.
+pub(crate) fn each_object(value: &mut Value, f: &mut dyn FnMut(&mut DynObject)) {
+    let mut values = vec![value];
+    let mut objects: Vec<&mut DynObject> = Vec::new();
+    loop {
+        if let Some(o) = objects.pop() {
+            f(o);
+            let (bases, members) = o.parts_mut();
+            objects.extend(bases.iter_mut());
+            values.extend(members.iter_mut().map(|(_, v)| v));
+        } else if let Some(v) = values.pop() {
+            match v {
+                Value::Object(o) => objects.push(o),
+                Value::List(items) => values.extend(items.iter_mut()),
+                _ => {}
+            }
+        } else {
+            return;
         }
     }
 }
