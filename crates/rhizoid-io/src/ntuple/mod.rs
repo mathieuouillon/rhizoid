@@ -1293,7 +1293,7 @@ impl RNTuple {
     /// the one before, which may be in another cluster.
     fn elements_in(&self, alts: &[u32], within: &dyn Fn(&Cluster) -> bool) -> Vec<Range<u64>> {
         let m = &self.inner.model;
-        let mut out: Vec<Range<u64>> = Vec::new();
+        let mut out = Vec::new();
         for cl in m.clusters.iter().filter(|cl| within(cl)) {
             let first = alts.iter().find_map(|&col| {
                 let cp = cl.columns.get(usize::try_from(col).ok()?)?;
@@ -1306,14 +1306,9 @@ impl RNTuple {
             let end = held.fold(first, u64::saturating_add);
             let offsets = m.column(col).is_some_and(|c| pages::is_index(c.kind));
             let start = first.saturating_sub(u64::from(offsets));
-            match out.last_mut() {
-                Some(last) if last.end >= start && last.start <= start => {
-                    last.end = last.end.max(end);
-                }
-                _ => out.push(start..end),
-            }
+            out.push(start..end);
         }
-        out
+        union(out)
     }
 
     fn plan_field(&self, id: u32, need: Need, out: &mut Needs<'_>, level: usize, depth: usize) {

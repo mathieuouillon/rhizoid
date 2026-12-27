@@ -27,6 +27,7 @@ exclude_re = [
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
     "replace \\| with \\^ in tlv",
     "replace \\| with \\^ in base64_(en|de)code",
+    "replace \\| with \\^ in branch_tags",
     # With the `rayon` feature, how many baskets are decoded at once and
     # whether threads are woken for them: the speed, not the values (a
     # window of 0 panics in `chunks`, and is caught).
@@ -84,7 +85,7 @@ exclude_re = [
     # `checked` above.
     "replace - with \\+ in ReaderBuilder<H>::checked",
     # A batch of more than 4096 dependent requests: no file asks for one.
-    "replace (match guard round \\+ 1 >= MAX_ROUNDS with false|\\+=? with \\*=?) in <impl Stream for BatchStream<H>>::poll_next",
+    "replace (match guard batch\\.round \\+ 1 >= MAX_ROUNDS with false|\\+=? with \\*=?) in <impl Stream for BatchStream<H>>::poll_next",
     # Guards that cannot fail: a `<` is never at the index of a `>`, nor
     # key fields longer than the key ends on a byte of them.
     "replace < with <= in split_template",
@@ -166,6 +167,7 @@ exclude_re = [
     # Two keys of one name and one cycle, which no file has: which of them
     # is merged.
     "replace > with >= in (sets_written_again|Merge::directory)",
+    "replace < with <= in processes_of",
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
@@ -570,4 +572,29 @@ exclude_re = [
     "formula\\.rs:\\d+:22: replace \\+ with \\* in scan$",
     # Of two equal integers, taking the new one changes nothing.
     "replace > with >= in take_larger$",
+    # The uses of what may be freed, counted down from 0 and not up: a
+    # candidate with none has 0 either way.
+    "replace \\+= with -= in Candidates::unused",
+    # A key that ends where the bytes read of its record do: the same bytes
+    # are taken again, from memory.
+    "replace > with >= in are_keys",
+    # Looking for references in what is copied where there are no other
+    # processes: each keeps its number, and the object is copied as it is
+    # stored. The speed.
+    "replace match guard self\\.there\\.is_some\\(\\) with true in Mover::object",
+    # The last of the sorted pages the values are looked for in: one that
+    # starts where they end has none of them.
+    "ntuple/mod\\.rs:\\d+:\\d+: replace < with <= in Reading<'_>::held_as",
+    # Loops for ever: a window of no baskets, or none for one larger than the
+    # limit, is taken again and again.
+    "replace File::par_window -> usize with 0",
+    "replace (< with (==|>)|\\|\\| with &&) in Tree::decode_window",
+    # Loops for ever: a server that refused several ranges in one request is
+    # asked for them again.
+    "replace && with \\|\\| in (HttpSource|AsyncHttpSource)::read$",
+    # Loops for ever: an object that changed is asked for again without end.
+    "replace -= with (\\+=|/=) in Object::get",
+    # Loops for ever on nothing removed; else frees none of what the removed
+    # keys refer to, which tests find.
+    "used\\.rs:\\d+:11: delete ! in refers",
 ]

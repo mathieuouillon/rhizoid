@@ -505,7 +505,8 @@ them, took 3.4 s (December 2026).
 - A chain takes a request for each batch, or for each file with `read_columns`.
 - In an `RNTuple`, a batch that ends inside a cluster takes one more request for each
   level of collections or strings in it: their offsets say which pages to fetch.
-- A single column takes a request for each branch or `RNTuple` column it is made of.
+- A column read by itself (`read`, `column`) takes a request for each branch or `RNTuple`
+  column it is made of.
 - Branches whose baskets are in another file are fetched from it one by one.
 
 ## Coalescing

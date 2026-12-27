@@ -324,15 +324,12 @@ impl Object {
         ranges: &[Range<FileOffset>],
     ) -> impl Future<Output = io::Result<Vec<Bytes>>> + Send + use<> {
         let ranges: Vec<_> = ranges.iter().map(|r| r.start.get()..r.end.get()).collect();
-        let past = ranges
-            .iter()
-            .find(|r| r.start < r.end && r.end > self.len)
-            .map(|r| {
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!("{r:?} is beyond the {} bytes of the object", self.len),
-                )
-            });
+        let past = ranges.iter().find(|r| r.end > self.len).map(|r| {
+            io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{r:?} is beyond the {} bytes of the object", self.len),
+            )
+        });
         // Nothing is cut, however long, that is not in the object.
         let pieces = Pieces::new(if past.is_none() { &ranges } else { &[] });
         let requests: Vec<_> = pieces

@@ -2295,8 +2295,10 @@ mod tests {
         let at = |a: u64, n: u32| (FileOffset::new(a), n);
         let before = stats().calls;
         let past = at(bytes.len() as u64 - 1, 2);
-        let held = file.holding(&[at(200, 50), at(100, 20), at(100, 20), past]);
-        let held = held.expect("held");
+        // One said to have no bytes does not hide the one it is in.
+        let places = [at(200, 50), at(100, 20), at(100, 20), at(205, 0), past];
+        let held = file.holding(&places).expect("held");
+        assert_eq!(held.source().len().expect("a length"), bytes.len() as u64);
         assert_eq!(stats().calls, before + 1);
         let read = |a: usize, b: usize| {
             let range = FileOffset::new(a as u64)..FileOffset::new(b as u64);
