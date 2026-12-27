@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use rhizoid_io::columnar::Scalars;
 use rhizoid_io::tree::Branch;
-use rhizoid_io::{DynObject, File, FileWriter, ReadOptions, Value, WriteOptions};
+use rhizoid_io::{DynObject, File, ReadOptions, Value, WriteOptions};
 
 /// Inspect and check CERN ROOT files: local, or over HTTP(S), XRootD or dcap.
 #[derive(Debug, Parser)]
@@ -23,6 +23,11 @@ struct Cli {
     /// read.
     #[arg(long, global = true, value_name = "DIR_OR_URL")]
     other_files: Vec<String>,
+
+    /// The largest object that is read, in bytes, decompressed; without it,
+    /// 1 GiB.
+    #[arg(long, global = true, value_name = "BYTES")]
+    max_object_bytes: Option<u64>,
 }
 
 impl Cli {
@@ -51,6 +56,9 @@ impl Cli {
         // geometry's volumes and nodes) are read on threads of rhizoid's
         // own, not refused.
         let mut read = ReadOptions::new().other_files(places).deep_threads(true);
+        if let Some(most) = self.max_object_bytes {
+            read = read.limits(rhizoid_io::ReadLimits::new().max_object_bytes(most));
+        }
         if xrootd {
             read = read.xrootd(xrootd_options()?);
         }
@@ -181,6 +189,12 @@ fn main() -> ExitCode {
                      `--other-files DIR_OR_URL`"
                 );
             }
+            if text.contains("`ReadLimits::max_object_bytes`") {
+                let _ = writeln!(
+                    err,
+                    "rhizoid: from the command line, allow more with `--max-object-bytes BYTES`"
+                );
+            }
             // Nor is there a sink here.
             if text.contains("`FileWriter::create_in`") {
                 let _ = writeln!(
@@ -256,19 +270,19 @@ fn dcap_options() -> Result<rhizoid_io::io::DcapOptions> {
 fn open_file(path: &std::path::Path, read: &ReadOptions) -> Result<File> {
     let s = path.to_string_lossy();
     if s.starts_with("file:") {
-        return Ok(File::open_url(&s, read.clone())?);
+        return Ok(read.clone().open_url(&s)?);
     }
     if is_url(&s) {
         // The grid's credentials, for XRootD and gsidcap:// only.
         if is_xrootd(&s) {
-            return Ok(File::open_url(&s, read.clone().xrootd(xrootd_options()?))?);
+            return Ok(read.clone().xrootd(xrootd_options()?).open_url(&s)?);
         }
         if is_gsidcap(&s) {
-            return Ok(File::open_url(&s, read.clone().dcap(dcap_options()?))?);
+            return Ok(read.clone().dcap(dcap_options()?).open_url(&s)?);
         }
-        return Ok(File::open_url(&s, read.clone())?);
+        return Ok(read.clone().open_url(&s)?);
     }
-    Ok(File::open(path, read.clone())?)
+    Ok(read.clone().open(path)?)
 }
 
 /// The file a target names, and the path in it.
@@ -359,15 +373,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file: path,
             reproducible,
         } => {
-            FileWriter::create(&path, WriteOptions::new().reproducible(reproducible))?.finish()?;
+            WriteOptions::new()
+                .reproducible(reproducible)
+                .create(&path)?
+                .finish()?;
             writeln!(out, "wrote {}", path.display())?;
         }
         Command::Compact { from, to } => {
-            let after = rhizoid_io::compact(
-                &from,
-                &to,
-                rhizoid_io::CompactOptions::new().read(read.clone()),
-            )?;
+            let after = rhizoid_io::CompactOptions::new()
+                .read(read.clone())
+                .compact(&from, &to)?;
             let before = std::fs::metadata(&from)
                 .with_context(|| format!("cannot open {}", from.display()))?
                 .len();
@@ -382,7 +397,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let options = rhizoid_io::MergeOptions::new()
                 .repeated(repeated)
                 .read(read.clone());
-            let len = rhizoid_io::merge(&from, &to, options)
+            let len = options
+                .merge(&from, &to)
                 .with_context(|| format!("cannot merge into {}", to.display()))?;
             let files = from.len();
             writeln!(
@@ -785,7 +801,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../rhizoid-io/tests/data")
             .join(name);
-        File::open(path, ReadOptions::new()).expect("fixture")
+        File::open(path).expect("fixture")
     }
 
     /// Columns are as wide as their widest cell: the first two to the left,

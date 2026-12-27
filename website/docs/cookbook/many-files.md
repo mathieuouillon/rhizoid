@@ -13,13 +13,13 @@ This reads each file on its own; to read their trees as one, use a
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root", "c.root"].iter().enumerate() {
-#     let f = FileWriter::create(name, WriteOptions::new())?;
+#     let f = FileWriter::create(name)?;
 #     let mut t = f.tree::<Event>("events", TreeOptions::new())?;
 #     for k in 0..10 { t.fill(&Event { run: i as i32, x: f64::from(k) })?; }
 #     t.finish()?;
@@ -27,7 +27,7 @@ struct Event { run: i32, x: f64 }
 # }
 let mut sum = 0.0;
 for path in ["a.root", "b.root", "c.root"] {
-    let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    let tree = File::open(path)?.tree("events")?;
     sum += tree.column::<f64>("x")?.read(..)?.iter().sum::<f64>();
 }
 assert_eq!(sum, 135.0);
@@ -43,13 +43,13 @@ In parallel, one file per thread, with rayon:
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 use rayon::prelude::*;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root", "c.root"].iter().enumerate() {
-#     let f = FileWriter::create(name, WriteOptions::new())?;
+#     let f = FileWriter::create(name)?;
 #     let mut t = f.tree::<Event>("events", TreeOptions::new())?;
 #     for k in 0..10 { t.fill(&Event { run: i as i32, x: f64::from(k) })?; }
 #     t.finish()?;
@@ -58,7 +58,7 @@ struct Event { run: i32, x: f64 }
 let sum = ["a.root", "b.root", "c.root"]
     .par_iter()
     .map(|path| {
-        let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+        let tree = File::open(path)?.tree("events")?;
         Ok(tree.column::<f64>("x")?.read(..)?.iter().sum::<f64>())
     })
     .sum::<rhizoid_io::Result<f64>>()?;
@@ -77,28 +77,28 @@ writing them again, as here, is for changing them on the way:
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, TreeOptions};
 
 #[derive(Root)]
 struct Event { run: i32, x: f64 }
 
 # for (i, name) in ["a.root", "b.root"].iter().enumerate() {
-#     let f = FileWriter::create(name, WriteOptions::new())?;
+#     let f = FileWriter::create(name)?;
 #     let mut t = f.tree::<Event>("events", TreeOptions::new())?;
 #     for k in 0..10 { t.fill(&Event { run: i as i32, x: f64::from(k) })?; }
 #     t.finish()?;
 #     f.finish()?;
 # }
-let f = FileWriter::create("all.root", WriteOptions::new())?;
+let f = FileWriter::create("all.root")?;
 let mut out = f.tree::<Event>("events", TreeOptions::new())?;
 for path in ["a.root", "b.root"] {
-    for event in File::open(path, ReadOptions::new())?.tree("events")?.rows::<Event>()? {
+    for event in File::open(path)?.tree("events")?.rows::<Event>()? {
         out.fill(&event?)?;
     }
 }
 out.finish()?;
 f.finish()?;
-assert_eq!(File::open("all.root", ReadOptions::new())?.tree("events")?.len(), 20);
+assert_eq!(File::open("all.root")?.tree("events")?.len(), 20);
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -116,14 +116,14 @@ from the bins; adding what is stored would give the mean of the one that has the
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::{Axis, Hist1, HistStats, Histogram};
 
 # for name in ["a.root", "b.root"] {
 #     let h = Hist1::<f64>::new("h", "", Axis::uniform(2, 0.0, 2.0)?)
 #         .with_values_flow(vec![0.0, 1.0, 2.0, 3.0])?
 #         .with_entries(6.0);
-#     let f = FileWriter::create(name, WriteOptions::new())?;
+#     let f = FileWriter::create(name)?;
 #     f.put("h", &h)?;
 #     f.finish()?;
 # }
@@ -153,9 +153,9 @@ fn add(into: &mut Hist1<f64>, other: &Hist1<f64>) -> rhizoid_io::Result<()> {
     Ok(())
 }
 
-let mut sum: Hist1<f64> = File::open("a.root", ReadOptions::new())?.get("h")?;
-add(&mut sum, &File::open("b.root", ReadOptions::new())?.get("h")?)?;
-let f = FileWriter::create("sum.root", WriteOptions::new())?;
+let mut sum: Hist1<f64> = File::open("a.root")?.get("h")?;
+add(&mut sum, &File::open("b.root")?.get("h")?)?;
+let f = FileWriter::create("sum.root")?;
 f.put("h", &sum)?;
 f.finish()?;
 

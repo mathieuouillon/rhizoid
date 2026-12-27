@@ -24,7 +24,7 @@ use crate::tree::Tree;
 /// [`AsyncRNTuple`]. Sealed; its items are internal.
 pub trait AsyncReadable: Readable + Unpin {
     #[doc(hidden)]
-    type Sync: SyncReadable;
+    type Sync: SyncReadable + Unpin;
     #[doc(hidden)]
     type Source: AsyncSource;
     #[doc(hidden)]
@@ -112,17 +112,22 @@ impl<S: AsyncSource> ReaderBuilder<AsyncRNTuple<S>> {
     }
 }
 
-/// A batch's runs, its fetched bytes, and the round it is in.
-type Fetched = (Vec<Range<u64>>, Arc<Prefetched>, usize);
+/// A batch being read.
+struct Reading<H> {
+    runs: Vec<Range<u64>>,
+    /// Its fetched bytes, and the handle that reads them.
+    store: Arc<Prefetched>,
+    handle: H,
+    /// The round it is in.
+    round: usize,
+}
 
-enum State<F> {
+enum State<H, F> {
     Idle,
     Fetching {
-        runs: Vec<Range<u64>>,
-        store: Arc<Prefetched>,
+        batch: Reading<H>,
         ranges: Vec<Range<FileOffset>>,
         fetch: F,
-        round: usize,
     },
 }
 
@@ -133,12 +138,19 @@ enum State<F> {
 /// in one `read_ranges` call, then decoded. To decode on other threads
 /// while the next batch is fetched, take batches with
 /// [`next_cluster`](Self::next_cluster) instead.
+///
+/// The basket or page of each column that a batch ends inside of is kept,
+/// as [the sync reader](ReaderBuilder::build) keeps it, and is not fetched
+/// again; by batches taken with `next_cluster`, if the one before was
+/// decoded when the next is asked for.
 pub struct BatchStream<H: AsyncReadable> {
     handle: H,
+    /// The sync handle, keeping what one batch shares with the next.
+    sync: H::Sync,
     columns: Arc<[Request]>,
     names: Arc<[String]>,
     plan: std::vec::IntoIter<Vec<Range<u64>>>,
-    state: State<<H::Source as AsyncSource>::Fetch>,
+    state: State<H::Sync, <H::Source as AsyncSource>::Fetch>,
 }
 
 impl<H: AsyncReadable> fmt::Debug for BatchStream<H> {
@@ -155,6 +167,7 @@ impl<H: AsyncReadable> BatchStream<H> {
         let names = builder.columns().to_vec();
         let (handle, columns, plan) = builder.into_plan();
         Self {
+            sync: handle.parts().0.keeping(),
             handle,
             names: names.into(),
             columns: columns.into(),
@@ -168,70 +181,67 @@ impl<H: AsyncReadable> BatchStream<H> {
         &self.names
     }
 
-    /// Starts fetching `ranges` into `store` for `runs`.
-    fn start(
-        &mut self,
-        runs: Vec<Range<u64>>,
-        store: Arc<Prefetched>,
-        ranges: Vec<Range<FileOffset>>,
-        round: usize,
-    ) {
-        let (sync, source) = self.handle.parts();
-        sync.count_requests(1);
-        let fetch = source.fetch(ranges.clone());
+    /// Starts fetching `ranges` for `batch`.
+    fn start(&mut self, batch: Reading<H::Sync>, ranges: Vec<Range<FileOffset>>) {
+        self.sync.count_requests(1);
+        let fetch = self.handle.parts().1.fetch(ranges.clone());
         self.state = State::Fetching {
-            runs,
-            store,
+            batch,
             ranges,
             fetch,
-            round,
         };
     }
 
-    /// Polls until the next batch's planned bytes are fetched: its runs,
-    /// its bytes, and the round it is in.
-    fn poll_fetched(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Fetched>>> {
+    /// Polls until the next batch's planned bytes are fetched.
+    fn poll_fetched(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Reading<H::Sync>>>> {
         loop {
             match core::mem::replace(&mut self.state, State::Idle) {
                 State::Idle => {
                     let Some(runs) = self.plan.next() else {
                         return Poll::Ready(Ok(None));
                     };
-                    let sync = self.handle.parts().0;
+                    let last = self.plan.len() == 0;
+                    let len = self.sync.file_().len();
+                    let store = Arc::new(Prefetched::new(len));
+                    let handle = self
+                        .sync
+                        .next_batch(last)
+                        .with_source(Arc::clone(&store) as _);
                     let plan = self
                         .columns
                         .iter()
-                        .flat_map(|c| sync.plan(&c.name, c.wanted, &runs));
-                    let ranges = normalize(within(plan.collect(), sync.file_len()));
-                    let store = Arc::new(Prefetched::new(sync.file_len()));
+                        .flat_map(|c| handle.plan(&c.name, c.wanted, &runs));
+                    let ranges = normalize(within(plan.collect(), len));
+                    let batch = Reading {
+                        runs,
+                        store,
+                        handle,
+                        round: 0,
+                    };
                     if ranges.is_empty() {
-                        return Poll::Ready(Ok(Some((runs, store, 0))));
+                        return Poll::Ready(Ok(Some(batch)));
                     }
-                    self.start(runs, store, ranges, 0);
+                    self.start(batch, ranges);
                 }
                 State::Fetching {
-                    runs,
-                    store,
+                    batch,
                     ranges,
                     mut fetch,
-                    round,
                 } => match Pin::new(&mut fetch).poll(cx) {
                     Poll::Pending => {
                         self.state = State::Fetching {
-                            runs,
-                            store,
+                            batch,
                             ranges,
                             fetch,
-                            round,
                         };
                         return Poll::Pending;
                     }
                     Poll::Ready(Err(e)) => return Poll::Ready(Err(e.into())),
                     Poll::Ready(Ok(bytes)) => {
-                        if let Err(e) = store.insert(&ranges, bytes) {
+                        if let Err(e) = batch.store.insert(&ranges, bytes) {
                             return Poll::Ready(Err(e));
                         }
-                        return Poll::Ready(Ok(Some((runs, store, round))));
+                        return Poll::Ready(Ok(Some(batch)));
                     }
                 },
             }
@@ -252,11 +262,11 @@ impl<H: AsyncReadable> BatchStream<H> {
     /// The source's errors.
     pub async fn next_cluster(&mut self) -> Result<Option<ClusterReader<H::Sync>>> {
         let fetched = core::future::poll_fn(|cx| self.poll_fetched(cx)).await?;
-        Ok(fetched.map(|(runs, store, _)| ClusterReader {
-            handle: self.handle.parts().0.with_source(Arc::clone(&store) as _),
+        Ok(fetched.map(|batch| ClusterReader {
+            handle: batch.handle,
             columns: Arc::clone(&self.columns),
-            runs,
-            store,
+            runs: batch.runs,
+            store: batch.store,
         }))
     }
 }
@@ -267,21 +277,23 @@ impl<H: AsyncReadable> Stream for BatchStream<H> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Batch>>> {
         let this = self.get_mut();
         loop {
-            let (runs, store, round) = match ready!(this.poll_fetched(cx)) {
+            let mut batch = match ready!(this.poll_fetched(cx)) {
                 Err(e) => return Poll::Ready(Some(Err(e))),
                 Ok(None) => return Poll::Ready(None),
                 Ok(Some(f)) => f,
             };
-            let handle = this.handle.parts().0.with_source(Arc::clone(&store) as _);
-            let out = read_batch(&handle, &this.columns, runs.clone());
-            match store.take_missing() {
+            let out = read_batch(&batch.handle, &this.columns, batch.runs.clone());
+            match batch.store.missing_for(&out) {
                 None => return Poll::Ready(Some(out)),
-                Some(_) if round + 1 >= MAX_ROUNDS => {
+                Some(_) if batch.round + 1 >= MAX_ROUNDS => {
                     return Poll::Ready(Some(Err(Error::limit_exceeded(format!(
                         "a batch needed more than {MAX_ROUNDS} dependent requests"
                     )))));
                 }
-                Some(missing) => this.start(runs, store, normalize(missing), round + 1),
+                Some(missing) => {
+                    batch.round += 1;
+                    this.start(batch, normalize(missing));
+                }
             }
         }
     }
@@ -383,7 +395,7 @@ impl<H: SyncReadable> ClusterReader<H> {
     /// them).
     pub fn decode(self) -> Result<Batch> {
         let out = read_batch(&self.handle, &self.columns, self.runs);
-        match self.store.take_missing() {
+        match self.store.missing_for(&out) {
             None => out,
             Some(missing) => Err(Error::new(
                 ErrorKind::Io,

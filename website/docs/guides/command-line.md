@@ -42,6 +42,9 @@ those baskets into the file they write. An XRootD or `gsidcap://` prefix takes t
 credentials from the environment, as such a file does; a directory is given as a path, not
 a `file:` URL.
 
+Every command takes `--max-object-bytes BYTES`, the largest object it reads, decompressed
+(1 GiB without it), as `ReadLimits::max_object_bytes` sets it.
+
 Objects nested deep (a geometry's volumes and nodes) are read, and written by `compact`
 and `merge`, on threads of rhizoid's own, named `rhizoid-deep`, as
 `ReadOptions::deep_threads(true)` reads them.

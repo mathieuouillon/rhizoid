@@ -8,10 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    Directory, File, FileWriter, IfExists, MergeOptions, ReadOptions, Repeated, Root,
-    UpdateOptions, WriteOptions,
-};
+use rhizoid_io::{Directory, File, FileWriter, IfExists, MergeOptions, Repeated, Root};
 
 /// A directory of the test's files, removed when the test ends.
 struct Dir(PathBuf);
@@ -55,7 +52,7 @@ fn title(dir: &Directory, name: &str) -> String {
 
 /// The order of keys of the root directory and of `d`.
 fn orders(path: &Path) -> (Vec<String>, Vec<String>) {
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{}: {report:?}", path.display());
     let d = file.root().subdir("d").expect("d");
@@ -74,7 +71,7 @@ fn put(f: &FileWriter, dir: &str, name: &str, title: &str) -> rhizoid_io::Result
 
 /// Writes `a` twice at the top and in `d`, with `b` between.
 fn two_cycles(path: &Path) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     put(&f, "", "a", "first").expect("write");
     put(&f, "", "b", "only").expect("write");
     put(&f, "d", "a", "first in d").expect("write");
@@ -142,7 +139,7 @@ fn new_files_list_the_newest_cycle_first() {
     let (top, d) = orders(&path);
     assert_eq!(top, ["a;2", "a;1", "b;1", "d;1"]);
     assert_eq!(d, ["a;2", "a;1"]);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_eq!(title(&file.root(), "a"), "second");
     assert_eq!(title(&file.root(), "a;1"), "first");
     assert_eq!(
@@ -161,7 +158,7 @@ fn updates_list_the_newest_cycle_first() {
     let dir = Dir::new("update");
     let path = dir.out("updated.root");
     two_cycles(&path);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     put(&f, "", "a", "third").expect("update");
     put(&f, "d", "a", "third in d").expect("update");
     put(&f, "", "b", "again").expect("update");
@@ -171,7 +168,7 @@ fn updates_list_the_newest_cycle_first() {
     let (top, d) = orders(&path);
     assert_eq!(top, ["a;3", "a;1", "b;2", "b;1", "d;1"]);
     assert_eq!(d, ["a;3", "a;2", "a;1"]);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(!file.contains("a;2"));
     assert_eq!(title(&file.root(), "a"), "third");
     assert_eq!(title(&file.root(), "b"), "again");
@@ -194,17 +191,17 @@ fn updates_of_roots_files_list_the_newest_cycle_first() {
     let path = dir.out("theirs.root");
     std::fs::copy(data("root_dirs.root"), &path).expect("copy");
     let (top_before, a_before) = {
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         let a = order(&file.root().subdir("a").expect("a"));
         (order(&file.root()), a)
     };
     assert_eq!(top_before.first().map(String::as_str), Some("n;1"));
     assert_eq!(a_before.first().map(String::as_str), Some("n;1"));
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     put(&f, "", "n", "top, cycle 2").expect("update");
     put(&f, "a", "n", "in a, cycle 2").expect("update");
     f.finish().expect("update");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let a = file.root().subdir("a").expect("a");
     let newest_first = |before: &[String]| {
         let mut want = vec!["n;2".to_owned()];
@@ -236,7 +233,7 @@ fn copies_list_the_newest_cycle_first() {
     let path = dir.out("to_copy.root");
     two_cycles(&path);
     let compacted = dir.out("compacted.root");
-    rhizoid_io::compact(&path, &compacted, rhizoid_io::CompactOptions::new()).expect("compact");
+    rhizoid_io::compact(&path, &compacted).expect("compact");
     let (top, d) = orders(&compacted);
     assert_eq!(top, ["a;2", "a;1", "b;1", "d;1"]);
     assert_eq!(d, ["a;2", "a;1"]);
@@ -248,21 +245,19 @@ fn copies_list_the_newest_cycle_first() {
 
     // Merged, each file gives the last cycle of a name, as a new cycle.
     let other = dir.out("other.root");
-    let f = FileWriter::create(&other, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&other).expect("write");
     put(&f, "", "a", "other").expect("write");
     put(&f, "d", "a", "other in d").expect("write");
     f.finish().expect("write");
     let merged = dir.out("merged.root");
-    rhizoid_io::merge(
-        [&path, &other],
-        &merged,
-        MergeOptions::new().repeated(Repeated::Cycles),
-    )
-    .expect("merge");
+    MergeOptions::new()
+        .repeated(Repeated::Cycles)
+        .merge([&path, &other], &merged)
+        .expect("merge");
     let (top, d) = orders(&merged);
     assert_eq!(top, ["a;2", "a;1", "b;1", "d;1"]);
     assert_eq!(d, ["a;2", "a;1"]);
-    let file = File::open(&merged, ReadOptions::new()).expect("open");
+    let file = File::open(&merged).expect("open");
     let (root, d) = (file.root(), file.root().subdir("d").expect("d"));
     assert_eq!(title(&root, "a"), "other");
     assert_eq!(title(&root, "a;1"), "second");
@@ -287,13 +282,13 @@ struct X {
 fn extended_trees_are_listed_first() {
     let dir = Dir::new("extend");
     let path = dir.out("extend.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<X>("t", TreeOptions::new()).expect("write");
     t.extend((0..20).map(|x| X { x }).collect::<Vec<_>>())
         .expect("write");
     t.finish().expect("write");
     f.finish().expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     put(&f, "", "b", "after t").expect("extend");
     let mut t = f
         .tree::<X>("t", TreeOptions::new().if_exists(IfExists::Extend))
@@ -304,12 +299,12 @@ fn extended_trees_are_listed_first() {
     f.remove("b").expect("extend");
     f.finish().expect("extend");
     // Small objects go into what was freed.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("fill");
+    let f = FileWriter::update(&path).expect("fill");
     for i in 0..20 {
         put(&f, "", &format!("n{i}"), "x").expect("fill");
     }
     f.finish().expect("fill");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let report = file.check().expect("check");
     assert!(report.is_ok(), "{report:?}");
     assert_eq!(order(&file.root()).first().map(String::as_str), Some("t;2"));

@@ -8,7 +8,7 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::read::BatchSize;
-use rhizoid_io::{File, FileWriter, RNTupleOptions, ReadOptions, Root, TreeOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, RNTupleOptions, Root, TreeOptions};
 
 #[derive(Root, Clone)]
 struct Event {
@@ -28,7 +28,7 @@ fn event(i: u16) -> Event {
 
 fn main() -> rhizoid_io::Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-events.root");
-    let f = FileWriter::create(&path, WriteOptions::new())?;
+    let f = FileWriter::create(&path)?;
     let mut tree = f.tree::<Event>("Events", TreeOptions::new())?;
     let mut ntuple = f.rntuple::<Event>("EventsNT", RNTupleOptions::new())?;
     for i in 0..1000 {
@@ -40,7 +40,7 @@ fn main() -> rhizoid_io::Result<()> {
     f.finish()?;
     println!("wrote {}", path.display());
 
-    let file = File::open(&path, ReadOptions::new())?;
+    let file = File::open(&path)?;
     let tree = file.tree("Events")?;
     for b in tree.branches() {
         println!("  {}: {}", b.name(), b.field_type()?);

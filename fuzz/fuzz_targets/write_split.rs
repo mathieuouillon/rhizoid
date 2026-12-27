@@ -13,7 +13,7 @@ use rhizoid_fuzz::Shared;
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::Object;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{File, Root, WriteOptions};
 
 /// A user class, split in trees as ROOT splits it.
 #[derive(Root, Clone, Debug, Default)]
@@ -143,12 +143,10 @@ fuzz_target!(|input: Input| {
     let wide: Vec<Wide> = input.wide.into_iter().take(64).collect();
     let deep: Vec<Deep> = input.deep.into_iter().take(16).collect();
     let sink = Shared::default();
-    let file = FileWriter::create_in(
-        sink.clone(),
-        "fuzz.root",
-        WriteOptions::default().reproducible(true),
-    )
-    .expect("create");
+    let file = WriteOptions::default()
+        .reproducible(true)
+        .create_in(sink.clone(), "fuzz.root")
+        .expect("create");
     let mut t = file
         .tree::<Split>("split", TreeOptions::new())
         .expect("split tree");
@@ -172,7 +170,7 @@ fuzz_target!(|input: Input| {
     }
     file.finish().expect("close");
 
-    let file = File::from_source(sink.bytes(), ReadOptions::new()).expect("open");
+    let file = File::from_source(sink.bytes()).expect("open");
     assert!(file.check().expect("check").is_ok());
     let back: Vec<Split> = file
         .tree("split")

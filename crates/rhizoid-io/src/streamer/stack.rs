@@ -94,7 +94,7 @@ impl Deep {
             ("UpdateOptions::deep_threads(true)", "read"),
             Some(
                 "an update reads with the default `ReadLimits`, which it cannot change: to go \
-                 past it, read the file with `File::open` and a higher \
+                 past it, read the file with `ReadOptions::open` and a higher \
                  `ReadLimits::max_deep_threads`, and write a new file from what it reads",
             ),
         )
@@ -1081,7 +1081,7 @@ mod tests {
             (
                 Deep::update_read(true),
                 "an update reads with the default `ReadLimits`, which it cannot change: to go \
-                 past it, read the file with `File::open` and a higher \
+                 past it, read the file with `ReadOptions::open` and a higher \
                  `ReadLimits::max_deep_threads`, and write a new file from what it reads",
             ),
         ] {

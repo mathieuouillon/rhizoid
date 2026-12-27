@@ -16,7 +16,7 @@
 
 mod support;
 
-use rhizoid_io::{File, ReadOptions};
+use rhizoid_io::File;
 
 /// Schemes of dCache that are not read say why, and what to use.
 #[test]
@@ -62,7 +62,7 @@ fn other_dcap_schemes_say_what_to_use() {
         ),
     ];
     for (url, says) in cases {
-        let e = File::open_url(url, ReadOptions::new()).expect_err(url);
+        let e = File::open_url(url).expect_err(url);
         assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported, "{url}");
         assert_eq!(e.to_string(), says, "{url}");
     }
@@ -73,7 +73,7 @@ fn other_dcap_schemes_say_what_to_use() {
 #[test]
 fn gsidcap_urls_name_their_feature() {
     let url = "gsidcap://door.example.org/pnfs/run.root";
-    let e = File::open_url(url, ReadOptions::new()).expect_err("no feature");
+    let e = File::open_url(url).expect_err("no feature");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     let says = if cfg!(feature = "dcap") {
         format!("{url:?}: gsidcap:// needs rhizoid-io's `dcap-gsi` feature (in file `{url}`)")
@@ -87,8 +87,7 @@ fn gsidcap_urls_name_their_feature() {
 #[cfg(not(feature = "dcap"))]
 #[test]
 fn dcap_urls_name_their_feature() {
-    let e = File::open_url("dcap://door.example.org/pnfs/run.root", ReadOptions::new())
-        .expect_err("no feature");
+    let e = File::open_url("dcap://door.example.org/pnfs/run.root").expect_err("no feature");
     assert_eq!(e.kind(), rhizoid_io::ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
@@ -104,8 +103,8 @@ mod served {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
+    use rhizoid_io::File;
     use rhizoid_io::io::{DcapOptions, DcapSource, FileOffset, ReadAt};
-    use rhizoid_io::{File, ReadOptions};
 
     use super::support::dcap_server::{Fault, Server};
 
@@ -204,17 +203,17 @@ mod served {
     fn every_fixture_reads_like_a_local_file() {
         let server = server();
         for name in FIXTURES {
-            let local = fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
+            let local = fingerprint(&File::open(data(name)).expect("local"));
             let url = server.url(name);
             assert_eq!(
-                fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
+                fingerprint(&File::open_url(&url).expect("open_url")),
                 local,
                 "{name} through File::open_url"
             );
             let source = DcapSource::new(&url, fast()).expect("dcap");
             assert_eq!(source.url(), url);
             assert_eq!(
-                fingerprint(&File::from_source(source, ReadOptions::new()).expect("open")),
+                fingerprint(&File::from_source(source).expect("open")),
                 local,
                 "{name} through DcapSource, uncached"
             );
@@ -385,7 +384,7 @@ mod served {
         );
         // Through `File::open_url`, the URL is named.
         let url = server.url("missing.root");
-        let e = File::open_url(&url, ReadOptions::new()).expect_err("missing");
+        let e = File::open_url(&url).expect_err("missing");
         assert_eq!(
             e.to_string(),
             format!(
@@ -865,8 +864,8 @@ mod served {
         use std::io::ErrorKind;
         use std::time::{Duration, Instant};
 
+        use rhizoid_io::File;
         use rhizoid_io::io::{DcapOptions, DcapSource, ReadAt};
-        use rhizoid_io::{File, ReadOptions};
 
         use super::{FIXTURES, at, data, fingerprint, ranges};
 
@@ -919,11 +918,10 @@ mod served {
                 .chain([("uproot_trees.root", ODD_NAME)])
             {
                 let bytes = std::fs::read(data(name)).expect("fixture");
-                let local =
-                    fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
+                let local = fingerprint(&File::open(data(name)).expect("local"));
                 let url = format!("{base}/{stored}");
                 assert_eq!(
-                    fingerprint(&File::open_url(&url, ReadOptions::new()).expect("open_url")),
+                    fingerprint(&File::open_url(&url).expect("open_url")),
                     local,
                     "{url}"
                 );
@@ -1079,12 +1077,12 @@ mod served {
                     .chain([("uproot_trees.root", ODD_NAME)])
                 {
                     let bytes = std::fs::read(data(name)).expect("fixture");
-                    let local =
-                        fingerprint(&File::open(data(name), ReadOptions::new()).expect("local"));
+                    let local = fingerprint(&File::open(data(name)).expect("local"));
                     let url = format!("{base}/{stored}");
-                    let file =
-                        File::open_url(&url, ReadOptions::new().dcap(with(&pki, "proxy.pem")))
-                            .expect("open_url");
+                    let file = ReadOptions::new()
+                        .dcap(with(&pki, "proxy.pem"))
+                        .open_url(&url)
+                        .expect("open_url");
                     assert_eq!(fingerprint(&file), local, "{url}");
                     let src = DcapSource::new(&url, with(&pki, "proxy.pem")).expect("open");
                     let len = src.len().expect("len");
@@ -1265,11 +1263,10 @@ mod gsi {
         server.check();
 
         // Through `File::open_url`, with the options given.
-        let file = rhizoid_io::File::open_url(
-            &server.url("root_tree.root"),
-            rhizoid_io::ReadOptions::new().dcap(options(&pki)),
-        )
-        .expect("a ROOT file over gsidcap://");
+        let file = rhizoid_io::ReadOptions::new()
+            .dcap(options(&pki))
+            .open_url(&server.url("root_tree.root"))
+            .expect("a ROOT file over gsidcap://");
         assert!(file.keys().next().is_some());
         assert_eq!(server.behaviour.sessions.load(Ordering::Relaxed), 2);
         server.check();

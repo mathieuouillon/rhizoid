@@ -408,6 +408,18 @@ pub(crate) fn setting_of(stored: &[u8]) -> Option<Compression> {
     Compression::new(algorithm, level).ok()
 }
 
+/// The bytes that `stored` says it decompresses to, by the headers of its
+/// blocks: `None` if it is not blocks from end to end.
+pub(crate) fn unpacked_len(mut stored: &[u8]) -> Option<u64> {
+    let mut all = 0_u64;
+    while !stored.is_empty() {
+        let header = stored.get(..HEADER)?;
+        all = all.checked_add(u64::try_from(le24(&header[6..9])).ok()?)?;
+        stored = stored.get(HEADER + le24(&header[3..6])..)?;
+    }
+    Some(all)
+}
+
 /// Compresses an object's data with ROOT's policy: nothing at level 0
 /// or for `ObjLen ≤ 256`, and the whole object raw if any block fails to
 /// shrink. Returns `None` when the data must be stored raw.

@@ -15,9 +15,9 @@
 //!
 //! ```
 //! use rhizoid_io::read::EntrySelection;
-//! use rhizoid_io::{File, ReadOptions};
+//! use rhizoid_io::File;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-//! let file = File::open(path, ReadOptions::new())?;
+//! let file = File::open(path)?;
 //! let tree = file.tree("events")?;
 //!
 //! // Entries 0..10 and 590..610 of two branches, one batch per cluster.
@@ -41,6 +41,8 @@ use rhizoid_source::{FileOffset, ReadAt};
 
 pub(crate) mod chain;
 pub(crate) mod prefetch;
+#[cfg(feature = "rayon")]
+mod together;
 
 pub use chain::{ChainOf, ChainReader, ChainReaderBuilder, ChainRows, Part};
 
@@ -49,6 +51,7 @@ use crate::columnar::{Batch, Column, ColumnType, ColumnTypes, Interpretation};
 use crate::core::error::{Context, Error, ErrorKind, Result};
 use crate::core::names::{is_pattern, matches};
 use crate::element::{Row, TupleRow, row_fields, rows_of};
+use crate::file::{Beside, File};
 use crate::ntuple::RNTuple;
 use crate::tree::{Branch, Tree};
 
@@ -653,7 +656,7 @@ pub(crate) struct Request {
 }
 
 /// A [`Readable`] that reads synchronously from its source.
-pub trait SyncReadable: Readable {
+pub trait SyncReadable: Readable + Sync {
     /// Reads one column over sorted, disjoint runs of entries.
     #[doc(hidden)]
     fn read_column(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Result<Column>;
@@ -661,6 +664,18 @@ pub trait SyncReadable: Readable {
     #[doc(hidden)]
     #[must_use]
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self;
+    /// The same handle, for a reader: from each batch to the next, it keeps
+    /// what they share, decoded.
+    #[doc(hidden)]
+    #[must_use]
+    fn keeping(&self) -> Self;
+    /// The handle a batch is planned and read with, of one that is
+    /// [`keeping`](Self::keeping). No batch follows the `last`.
+    #[doc(hidden)]
+    #[must_use]
+    fn next_batch(&self, _last: bool) -> Self {
+        self.clone()
+    }
     /// The runs of entries of a column that a selection holds.
     #[doc(hidden)]
     fn runs_of(&self, _name: &str, selection: &EntrySelection) -> Result<Vec<Range<u64>>> {
@@ -690,9 +705,14 @@ pub trait SyncReadable: Readable {
     /// [`with_source`](Self::with_source), where they are counted.
     #[doc(hidden)]
     fn count_requests(&self, _n: u64) {}
-    /// The size of the file.
+    /// The file it is in.
     #[doc(hidden)]
-    fn file_len(&self) -> u64;
+    fn file_(&self) -> &File;
+    /// The same handle, to read one of several columns with
+    /// (see `File::apart`).
+    #[doc(hidden)]
+    #[must_use]
+    fn apart(&self, beside: Option<&Beside>) -> Self;
 }
 
 impl sealed::Sealed for Tree {}
@@ -767,6 +787,12 @@ impl SyncReadable for Tree {
     fn with_source(&self, source: Arc<dyn ReadAt>) -> Self {
         Tree::with_source(self, source)
     }
+    fn keeping(&self) -> Self {
+        Tree::keeping(self)
+    }
+    fn next_batch(&self, last: bool) -> Self {
+        Tree::next_batch(self, last)
+    }
     fn plan(&self, name: &str, wanted: Wanted, runs: &[Range<u64>]) -> Vec<Range<FileOffset>> {
         // As `read_column` reads it.
         let whole = wanted != Wanted::Own || self.reads_whole(name);
@@ -785,8 +811,11 @@ impl SyncReadable for Tree {
     fn count_requests(&self, n: u64) {
         Tree::count_requests(self, n);
     }
-    fn file_len(&self) -> u64 {
-        self.file().len()
+    fn file_(&self) -> &File {
+        self.file()
+    }
+    fn apart(&self, beside: Option<&Beside>) -> Self {
+        Tree::apart(self, beside)
     }
 }
 
@@ -892,9 +921,9 @@ impl<H: Readable> ReaderBuilder<H> {
     ///
     /// ```
     /// use rhizoid_io::columnar::{FieldType, Scalar};
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-    /// # let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// # let tree = File::open(path)?.tree("events")?;
     /// let floats = tree.reader().retain(|_, ty| *ty == FieldType::Scalar(Scalar::F32));
     /// assert!(floats.columns().contains(&"f32".to_owned()));
     /// assert!(!floats.columns().contains(&"jet_pt".to_owned()));
@@ -1112,6 +1141,30 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     /// is read a column at a time. An `RNTuple`'s cluster read in part takes
     /// one more request for each level of collections or strings.
     ///
+    /// The basket (or page) of each column that a batch ends inside of is
+    /// kept, unpacked, for the next batch: one for each branch or `RNTuple`
+    /// column read. A batch holds those of the one before until it ends,
+    /// beside those it keeps: two for a branch where it goes from one basket
+    /// to the next. All the baskets kept take no more than
+    /// [`ReadLimits::max_object_bytes`](crate::ReadLimits::max_object_bytes)
+    /// together: past that, one is read again. The last batch keeps none.
+    ///
+    /// With the `rayon` feature, the columns of a batch are read in parallel
+    /// on the current pool, where that is quicker: each thread then holds
+    /// the stored bytes of its column and one basket of it (or all its
+    /// pages) unpacked, where one column at a time is held without it. The
+    /// baskets unpacked at once take no more than `max_object_bytes`
+    /// together, as without it: a column whose basket does not fit beside
+    /// the others is read again, alone. The batches, and the error of one
+    /// that fails, are the same.
+    ///
+    /// A thread that waits for the columns of a batch may begin other work of
+    /// the pool. If you read several files or trees in parallel on it
+    /// yourself, a thread may so begin another file and hold both. The
+    /// `par_batches` of a [`Chain`](crate::Chain), with as many batches as
+    /// threads or more, does so only where a column has several compressed
+    /// baskets (or pages) in a batch: a thread then waits for them.
+    ///
     /// # Errors
     ///
     /// The error of the first step that failed: `NotFound` or
@@ -1121,7 +1174,7 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     pub fn build(self) -> Result<Reader<H>> {
         let (handle, columns, plan) = self.checked()?.into_plan();
         Ok(Reader {
-            handle,
+            handle: handle.keeping(),
             names: columns.iter().map(|c| c.name.clone()).collect(),
             columns,
             plan: plan.into_iter(),
@@ -1156,7 +1209,14 @@ impl<H: SyncReadable> ReaderBuilder<H> {
 
     /// The batches, read in parallel on the current rayon pool, in
     /// order. Each is fetched as [`build`](Self::build) says: about as many
-    /// are in memory at once as there are threads.
+    /// are in memory at once as there are threads. The columns of each are read
+    /// one after the other, unless there are fewer batches than threads.
+    /// A thread that waits for the baskets (or pages) of a column that has
+    /// several compressed in a batch may begin another batch, and hold both.
+    ///
+    /// Of a tree, no basket is kept for the next batch, which another thread
+    /// may read: one that several batches hold parts of is unpacked for each.
+    /// Batches of a cluster, the default, or of several baskets read best.
     ///
     /// # Errors
     ///
@@ -1170,9 +1230,10 @@ impl<H: SyncReadable> ReaderBuilder<H> {
     {
         use rayon::iter::{IntoParallelIterator, ParallelIterator};
         let (handle, columns, plan) = self.checked()?.into_plan();
+        let left = threads_left(plan.len());
         Ok(plan
             .into_par_iter()
-            .map(move |runs| fetch_batch(&handle, &columns, runs)))
+            .map(move |runs| fetch_beside(&handle, &columns, runs, left)))
     }
 
     /// Typed rows, read in parallel on the current rayon pool, a batch at a
@@ -1218,9 +1279,10 @@ impl<H: SyncReadable> ReaderBuilder<H> {
         use rayon::iter::{IntoParallelIterator, ParallelIterator};
         let absent = self.absent.clone();
         let (handle, columns, plan) = self.checked()?.into_plan();
-        Ok(plan
-            .into_par_iter()
-            .flat_map_iter(move |runs| rows_in(fetch_batch(&handle, &columns, runs), &absent)))
+        let left = threads_left(plan.len());
+        Ok(plan.into_par_iter().flat_map_iter(move |runs| {
+            rows_in(fetch_beside(&handle, &columns, runs, left), &absent)
+        }))
     }
 }
 
@@ -1245,8 +1307,22 @@ fn batch_rows<R: Row>(batch: Batch, absent: &[usize]) -> Result<Vec<R>> {
     rows_of::<R>(len, columns, absent)
 }
 
-/// Each of `columns` over `runs`, one after the other.
+/// Each of `columns` over `runs`: several at once with the `rayon` feature,
+/// where that is quicker, else one after the other.
 fn read_each<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: &[Range<u64>],
+) -> Result<Vec<Column>> {
+    #[cfg(feature = "rayon")]
+    if let Some(read) = together::read_each(handle, columns, runs) {
+        return read;
+    }
+    read_in_turn(handle, columns, runs)
+}
+
+/// Each of `columns` over `runs`, one after the other.
+fn read_in_turn<H: SyncReadable>(
     handle: &H,
     columns: &[Request],
     runs: &[Range<u64>],
@@ -1262,9 +1338,40 @@ fn fetch_batch<H: SyncReadable>(
     handle: &H,
     columns: &[Request],
     runs: Vec<Range<u64>>,
+    last: bool,
 ) -> Result<Batch> {
-    prefetch::at_once(handle, columns, &runs.clone(), |handle| {
+    prefetch::at_once(&handle.next_batch(last), columns, &runs.clone(), |handle| {
         read_batch(handle, columns, runs)
+    })
+}
+
+/// Whether so many batches read in parallel are fewer than the threads, so
+/// that some are left to read the columns of each in parallel too. With
+/// more, a thread waiting for the columns of one would begin another, and
+/// hold both, as one waiting for the baskets of a column still may.
+#[cfg(feature = "rayon")]
+fn threads_left(batches: usize) -> bool {
+    batches < rayon::current_num_threads()
+}
+
+/// As [`fetch_batch`], one of several batches read in parallel: its columns
+/// one after the other, unless there are [`threads_left`].
+#[cfg(feature = "rayon")]
+fn fetch_beside<H: SyncReadable>(
+    handle: &H,
+    columns: &[Request],
+    runs: Vec<Range<u64>>,
+    threads_left: bool,
+) -> Result<Batch> {
+    if threads_left {
+        return fetch_batch(handle, columns, runs, true);
+    }
+    prefetch::at_once(handle, columns, &runs.clone(), |handle| {
+        Ok(batch_of(
+            columns,
+            read_in_turn(handle, columns, &runs)?,
+            runs,
+        ))
     })
 }
 
@@ -1274,9 +1381,13 @@ pub(crate) fn read_batch<H: SyncReadable>(
     columns: &[Request],
     runs: Vec<Range<u64>>,
 ) -> Result<Batch> {
-    let read = read_each(handle, columns, &runs)?;
+    Ok(batch_of(columns, read_each(handle, columns, &runs)?, runs))
+}
+
+/// The batch of `columns` over `runs`, `read` as they are.
+fn batch_of(columns: &[Request], read: Vec<Column>, runs: Vec<Range<u64>>) -> Batch {
     let names = columns.iter().map(|c| c.name.clone());
-    Ok(Batch::new(runs, names.zip(read).collect()))
+    Batch::new(runs, names.zip(read).collect())
 }
 
 /// Batches of entries, read one at a time; made by
@@ -1301,7 +1412,8 @@ impl<H: SyncReadable> Iterator for Reader<H> {
 
     fn next(&mut self) -> Option<Result<Batch>> {
         let runs = self.plan.next()?;
-        Some(fetch_batch(&self.handle, &self.columns, runs))
+        let last = self.plan.len() == 0;
+        Some(fetch_batch(&self.handle, &self.columns, runs, last))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -1399,9 +1511,9 @@ impl Tree {
     /// ([`File::open`](crate::File::open)), read a branch at a time.
     ///
     /// ```
-    /// use rhizoid_io::{File, ReadOptions};
+    /// use rhizoid_io::File;
     /// # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
-    /// # let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+    /// # let tree = File::open(path)?.tree("events")?;
     /// let (x, pt) = tree.read_columns::<(f32, Vec<f32>)>(["f32", "jet_pt"], 0..10)?;
     /// assert_eq!((x.len(), pt.len()), (10, 10));
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -1476,10 +1588,7 @@ mod tests {
     #[test]
     fn readers_read_at_most_so_many_batches() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_tree.root");
-        let tree = crate::File::open(path, crate::ReadOptions::new())
-            .expect("open")
-            .tree("t")
-            .expect("t");
+        let tree = File::open(path).expect("open").tree("t").expect("t");
         let builder = |entries: u64, offset: u64| {
             ReaderBuilder {
                 handle: tree.clone(),
