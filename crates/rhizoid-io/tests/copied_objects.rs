@@ -239,7 +239,7 @@ fn objects_past_the_limit_are_refused() {
     whole.put("long", &long).expect("put");
     whole.finish().expect("finish");
     for path in [&path, &plain] {
-        let options = ReadOptions::new().limits(limits.clone());
+        let options = ReadOptions::new().limits(limits);
         let from = options.open(path).expect("open");
         let e = f.copy_from(&from, "long").expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
