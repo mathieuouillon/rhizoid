@@ -20,6 +20,7 @@ struct Hit {
     x: f32,
     y: f32,
     ids: Vec<i32>,
+    tag: String,
 }
 
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -53,6 +54,7 @@ fn nested(i: u16) -> Nested {
         x: f32::from(i + k),
         y: f32::from(k),
         ids: (0..(i + k) % 3).map(i32::from).collect(),
+        tag: format!("h{k}"),
     };
     Nested {
         run,
@@ -291,7 +293,7 @@ fn a_part_of_a_cluster_is_a_request_for_each_level() {
         assert_eq!(bytes, each, "{entries:?}");
     }
     // Fields inside the items take as many.
-    let names = ["hits._0.x", "hits._0.ids"];
+    let names = ["hits._0.tag", "hits._0.ids"];
     let reader = ntuple.reader().projection(names).selection(100..120);
     let mut batches = reader.build().expect("reader");
     let (batch, n) = calls(&stats, || batches.next().expect("a batch"));
