@@ -29,6 +29,24 @@ that run fails, finding which commit did it takes running the failed check on ea
 | `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, the example programs run, and the site is published from `main` |
 | `mutants` (workflow `mutants.yml`) | on pull requests that change library code: every exclusion of `.cargo/mutants.toml` names a mutant, and the number of mutants of the lines they change, which are tested the night after the merge |
 
+The longest jobs are `test` on Windows and `root`, five to seven minutes each. Medians of 8
+runs on 27 December 2026, for `test`:
+
+| | build | tests | whole job |
+|---|---:|---:|---:|
+| Windows | 140 s | 101 s | 334 s |
+| macOS | 113 s | 94 s | 276 s |
+
+On Windows the build took 227 s and the tests 119 s the day before (10 runs), without three
+settings: files and line numbers as the only debug information, `rust-lld` for the linker
+(both in `ci.yml`), and the Zstandard codecs optimised in test builds (`Cargo.toml`). The
+machines differ, so one run says little: compare medians of 8 runs or more. The times are in
+the log of each job, after `Finished` and `Summary`:
+
+```bash
+gh run view --log --job JOB | grep -E 'Finished|Summary'
+```
+
 ## Every night
 
 | Job | What |
