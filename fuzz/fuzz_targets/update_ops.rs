@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter, Root, UpdateOptions};
 
 /// Directories, from the top one: names never collide with keys.
 const DIRS: [&str; 4] = ["", "d0", "d1", "d0/d2"];
@@ -93,7 +93,7 @@ fn apply(f: &FileWriter, ops: &[Op], model: &mut Model) -> rhizoid_io::Result<()
 
 /// The file must hold exactly what the model says.
 fn check(model: &Model) {
-    let file = File::open(path(), ReadOptions::new()).expect("open");
+    let file = File::open(path()).expect("open");
     assert!(file.check().expect("check").is_ok());
     for ((dir, name), title) in &model.objects {
         let n: Named = file.get(&full(*dir, name)).expect("an object of the model");
@@ -142,14 +142,14 @@ fn extend() -> rhizoid_io::tree::TreeOptions {
 
 fuzz_target!(|steps: Vec<Step>| {
     let path = path();
-    FileWriter::create(&path, WriteOptions::new())
+    FileWriter::create(&path)
         .and_then(FileWriter::finish)
         .expect("create");
     let mut model = Model::default();
     for step in steps.iter().take(4) {
         let mut next = model.clone();
         let options = UpdateOptions::default().copy_on_write(step.copy_on_write);
-        let result = FileWriter::update(&path, options).and_then(|f| {
+        let result = options.update(&path).and_then(|f| {
             if let Err(e) = apply(&f, &step.ops, &mut next) {
                 f.abort()?;
                 return Err(e);

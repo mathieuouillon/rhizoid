@@ -16,7 +16,7 @@ with `put`.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::{Axis, ErrorMode, Profile1};
 
 // Σw·y and the entries of each cell, under- and overflow included.
@@ -27,11 +27,11 @@ let mut p = Profile1::new("p", "response", Axis::uniform(2, 0.0, 2.0)?)
 p.set_bin_entries(vec![0.0, 2.0, 3.0, 0.0])?;
 p.set_error_mode(ErrorMode::Spread);
 
-let f = FileWriter::create("profile.root", WriteOptions::new())?;
+let f = FileWriter::create("profile.root")?;
 f.put("p", &p)?;
 f.finish()?;
 
-let p: Profile1 = File::open("profile.root", ReadOptions::new())?.get("p")?;
+let p: Profile1 = File::open("profile.root")?.get("p")?;
 let means: Vec<f64> = p
     .values_flow()
     .iter()
@@ -65,7 +65,7 @@ and ROOT 6.42 crashes on a profile without them (in `GetMean()`, `GetBinError()`
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::{Graph, GraphAsymErrors, GraphErrors};
 
 let g = Graph::new("g", "calibration", vec![0.0, 1.0, 2.0], vec![1.0, 3.0, 2.0])?;
@@ -80,13 +80,13 @@ let ga = GraphAsymErrors::new(
     [vec![0.1; 2], vec![0.2; 2], vec![0.3; 2], vec![0.4; 2]],   // x low, x high, y low, y high
 )?;
 
-let f = FileWriter::create("graphs.root", WriteOptions::new())?;
+let f = FileWriter::create("graphs.root")?;
 f.put("g", &g)?;
 f.put("ge", &ge)?;
 f.put("ga", &ga)?;
 f.finish()?;
 
-let file = File::open("graphs.root", ReadOptions::new())?;
+let file = File::open("graphs.root")?;
 let g: Graph = file.get("g")?;
 for (x, y) in g.x().iter().zip(g.y()) {
     println!("{x} {y}");
@@ -116,10 +116,10 @@ colours, a function defined in C++ code) unchanged.
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
 # std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/root_hists.root"), "hists.root")?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::{Function1, Hist1};
 
-let file = File::open("hists.root", ReadOptions::new())?;
+let file = File::open("hists.root")?;
 let line: Function1 = file.get("line")?;
 println!("{}: {}", line.name(), line.formula());
 for (name, value) in line.par_names().iter().zip(line.parameters()) {
@@ -134,10 +134,10 @@ for f in h.functions() {
     println!("{} chi2/ndf = {}/{}", f.name(), f.chisquare(), f.ndf());
 }
 
-let f = FileWriter::create("copy.root", WriteOptions::new())?;
+let f = FileWriter::create("copy.root")?;
 f.put("line", &line)?;
 f.finish()?;
-assert_eq!(File::open("copy.root", ReadOptions::new())?.get::<Function1>("line")?.formula(), line.formula());
+assert_eq!(File::open("copy.root")?.get::<Function1>("line")?.formula(), line.formula());
 # std::env::set_current_dir(std::env::temp_dir())?;
 # std::fs::remove_dir_all(&dir).ok();
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -162,7 +162,7 @@ if you set them.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::Function1;
 
 // `norm` before `tau`: named parameters in alphabetical order.
@@ -172,12 +172,12 @@ decay.set_par_errors(vec![0.25, 0.125])?;
 decay.set_par_limits(vec![0.0, 0.5], vec![10.0, 3.0])?;
 decay.set_fit(12.5, 9);
 decay.set_npx(200)?;
-let f = FileWriter::create("decay.root", WriteOptions::new())?;
+let f = FileWriter::create("decay.root")?;
 f.put("decay", &decay)?;
 f.finish()?;
 // In ROOT: `decay->Eval(1.5)` is 2·e⁻¹.
 
-assert_eq!(File::open("decay.root", ReadOptions::new())?.get::<Function1>("decay")?.parameters(), [2.0, 1.5]);
+assert_eq!(File::open("decay.root")?.get::<Function1>("decay")?.parameters(), [2.0, 1.5]);
 
 // What ROOT would refuse, or what rhizoid cannot check, is refused.
 assert!(Function1::new("bad", "[0]*x+[1]", 0.0, 1.0, vec![1.0]).is_err()); // two parameters
@@ -310,15 +310,15 @@ as it was, with the parameters and saved values set on it.
 # let dir = std::env::temp_dir().join(format!("rhizoid-site-{}", std::process::id()));
 # std::fs::create_dir_all(&dir)?;
 # std::env::set_current_dir(&dir)?;
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 use rhizoid_io::objects::{Named, StringObject};
 
-let f = FileWriter::create("strings.root", WriteOptions::new())?;
+let f = FileWriter::create("strings.root")?;
 f.put("version", &StringObject::new("2026-11-29"))?;
 f.put("config", &Named::new("config", r#"{"threshold": 12.5}"#))?;
 f.finish()?;
 
-let file = File::open("strings.root", ReadOptions::new())?;
+let file = File::open("strings.root")?;
 assert_eq!(file.get::<StringObject>("version")?.as_str(), "2026-11-29");
 assert_eq!(file.get::<Named>("config")?.title(), r#"{"threshold": 12.5}"#);
 # std::env::set_current_dir(std::env::temp_dir())?;

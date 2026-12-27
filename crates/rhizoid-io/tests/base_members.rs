@@ -14,7 +14,6 @@ use rhizoid_io::objects::Named;
 use rhizoid_io::tree::TreeOptions;
 use rhizoid_io::{
     DynObject, Element, ErrorKind, File, FileWriter, FromDyn, ReadOptions, Root, Value,
-    WriteOptions,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -70,11 +69,10 @@ struct Manager {
 
 #[test]
 fn a_member_of_a_base_is_read_into_a_field() {
-    let file = File::open(
-        data("root_geometry.root"),
-        ReadOptions::new().deep_threads(true),
-    )
-    .expect("open");
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open(data("root_geometry.root"))
+        .expect("open");
     let geometry: Manager = file.get("geometry").expect("a geometry");
     assert_eq!(geometry.top.name, "World");
     assert_eq!(geometry.top.none, 0);
@@ -105,11 +103,10 @@ fn a_member_of_a_base_of_another_type_is_refused() {
         #[root(rename = "fMasterVolume")]
         top: Volume,
     }
-    let file = File::open(
-        data("root_geometry.root"),
-        ReadOptions::new().deep_threads(true),
-    )
-    .expect("open");
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open(data("root_geometry.root"))
+        .expect("open");
     let e = file.get::<Manager>("geometry").expect_err("a string");
     assert_eq!(e.kind(), ErrorKind::TypeMismatch, "{e}");
     let said = e.to_string();
@@ -410,7 +407,7 @@ fn a_member_of_a_base_is_read_from_its_columns() {
     let dir = std::env::temp_dir().join(format!("rhizoid-bases-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("tmp");
     let path = dir.join("events.root");
-    let out = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let out = FileWriter::create(&path).expect("write");
     let mut tree = out.tree::<Row>("t", TreeOptions::new()).expect("write");
     tree.extend(rows()).expect("write");
     tree.finish().expect("write");
@@ -425,7 +422,7 @@ fn a_member_of_a_base_is_read_from_its_columns() {
         out.put(&format!("shadow{i}"), &r.shadow).expect("write");
     }
     out.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let tree = file.tree("t").expect("tree");
     check(
         &all(tree.rows().expect("rows")),
@@ -530,7 +527,7 @@ fn a_member_of_a_base_is_read_from_root_s_split_branch() {
         #[root(rename = "event.")]
         event: UserEvent,
     }
-    let file = File::open(data("root_user_tree.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("root_user_tree.root")).expect("open");
     let read: Vec<RootRow> = all(file.tree("t").expect("tree").rows().expect("rows"));
     let names: Vec<&str> = read.iter().map(|r| r.event.name.as_str()).collect();
     assert_eq!(names, ["ev0", "ev1", "ev2", "ev3", "ev4"]);

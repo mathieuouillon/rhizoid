@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use rhizoid_io::columnar::{Bitset, Owned};
 use rhizoid_io::objects::Object;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 mod support;
 
@@ -307,7 +307,7 @@ fn maybe_entry(i: i32) -> MaybeEntry {
 /// Ours: the entries of `members_write` in `t`, and an `RNTuple` of
 /// `Maybe` beside it.
 fn write_ours(path: &Path) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let mut t = f
         .rntuple::<Entry>("t", RNTupleOptions::new())
         .expect("write");
@@ -335,11 +335,11 @@ fn descriptions_are_root_s() {
     let dir = Dir::new("infos");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    let ours = File::open(&path, ReadOptions::new())
+    let ours = File::open(&path)
         .expect("open")
         .streamer_infos()
         .expect("ours");
-    let theirs = File::open(data("root_record_members.root"), ReadOptions::new())
+    let theirs = File::open(data("root_record_members.root"))
         .expect("open")
         .streamer_infos()
         .expect("ROOT's");
@@ -434,9 +434,7 @@ fn assert_entries(file: &File) {
 /// those of the C++ classes and `fill`.
 #[test]
 fn root_s_records_read() {
-    assert_entries(
-        &File::open(data("root_record_members.root"), ReadOptions::new()).expect("open"),
-    );
+    assert_entries(&File::open(data("root_record_members.root")).expect("open"));
 }
 
 /// Ours read back as written.
@@ -445,7 +443,7 @@ fn records_read_back() {
     let dir = Dir::new("back");
     let path = dir.0.join("ours.root");
     write_ours(&path);
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_entries(&file);
     let maybe: Vec<MaybeEntry> = file
         .rntuple("maybe")
@@ -471,7 +469,7 @@ fn records_read_back() {
 fn objects_and_trees_refuse_them() {
     let dir = Dir::new("refused");
     let path = dir.0.join("refused.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let e = f.put("w", &entry(0).wires).expect_err("a bitset");
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
     assert_eq!(

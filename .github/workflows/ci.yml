@@ -32,6 +32,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Debug builds, the tests' too, with files and line numbers as their only
+  # debug information: backtraces still have them, and there is less to
+  # write and link. Coverage has its own map of the lines.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Format, clippy and the builds with fewer features. The whole suite runs
@@ -83,10 +87,11 @@ jobs:
           cargo test -p rhizoid-object-store --lib
 
   # The whole suite on macOS and Windows, beside `check`, not after it: on
-  # Windows its build and its tests take three minutes or more each. One
-  # machine for each: the longest test alone takes three minutes on Windows,
-  # so parts of the suite on two would build twice and end no sooner. The
-  # long tests start first (.config/nextest.toml).
+  # Windows its build takes 227 s and its tests 119 s (medians of 10 runs on
+  # 26 December 2026, before the Zstandard codecs were optimised in test
+  # builds). One machine for each: parts of the suite on two would both
+  # build it all, to save a minute of tests at most. The long tests start
+  # first (.config/nextest.toml): the longest took up to 51 s in those runs.
   test:
     strategy:
       fail-fast: false
@@ -94,6 +99,10 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Windows only, by its name: LLVM's linker, which comes with Rust, for
+      # Microsoft's. (On Linux it is Rust's default; macOS keeps Apple's.)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master

@@ -15,7 +15,7 @@ use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Axis, Hist1, Named};
 use rhizoid_io::{
     Compression, DiagnosticKind, ErrorKind, File, FileWriter, ReadOptions, Result, Strictness,
-    UpdateOptions, WriteOptions,
+    WriteOptions,
 };
 use rhizoid_source::Bytes;
 
@@ -105,7 +105,9 @@ impl ReadAt for Flaky {
 fn sound() -> Vec<u8> {
     let sink = MemorySink::new();
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create_in(sink.clone(), "keys.root", options).expect("create");
+    let f = options
+        .create_in(sink.clone(), "keys.root")
+        .expect("create");
     for i in 0..3000 {
         let name = format!("n{i}");
         f.put(&name, &Named::new(&name, "a title")).expect("put");
@@ -161,7 +163,7 @@ fn a_source_that_fails_is_not_recovered_from() {
     for (what, bytes, from) in openings() {
         for (io, kind) in KINDS {
             let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
-            let e = File::from_source(source.clone(), ReadOptions::new()).expect_err(what);
+            let e = File::from_source(source.clone()).expect_err(what);
             assert_of_source(&e, io, kind);
             source.assert_placed(&e);
             let read = if what == "opening" {
@@ -176,7 +178,7 @@ fn a_source_that_fails_is_not_recovered_from() {
     }
     let (_, bytes, from) = openings().swap_remove(0);
     let source = Flaky::new(&bytes, Some((0..1, io::ErrorKind::TimedOut)));
-    let e = File::from_source(source, ReadOptions::new()).expect_err("the header");
+    let e = File::from_source(source).expect_err("the header");
     assert_eq!(
         e.to_string(),
         "cannot read the file header: the line is down (at offset 0x0)"
@@ -184,7 +186,7 @@ fn a_source_that_fails_is_not_recovered_from() {
     for (io, kind) in KINDS {
         let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
         let strict = ReadOptions::new().strictness(Strictness::Strict);
-        let e = File::from_source(source, strict).expect_err("strict");
+        let e = strict.open_source(source).expect_err("strict");
         assert_of_source(&e, io, kind);
     }
 }
@@ -203,7 +205,7 @@ fn damaged_bytes_still_recover() {
     unlisted[at..at + 4].fill(0);
     let cut = &sound[..sound.len() - 20];
     for (what, bytes) in [("cut", cut), ("not closed", &unlisted[..])] {
-        let file = File::from_source(Flaky::new(bytes, None), ReadOptions::new()).expect(what);
+        let file = File::from_source(Flaky::new(bytes, None)).expect(what);
         let diagnostics = file.diagnostics();
         assert_eq!(diagnostics.len(), 1, "{what}: {diagnostics:?}");
         assert_eq!(diagnostics[0].kind(), DiagnosticKind::Recovered, "{what}");
@@ -216,7 +218,7 @@ fn damaged_bytes_still_recover() {
             bytes.len()
         ));
         std::fs::write(&path, bytes).expect("write");
-        let local = File::open(&path, ReadOptions::new());
+        let local = File::open(&path);
         std::fs::remove_file(&path).ok();
         assert_eq!(names(&local.expect(what)), names(&file), "{what}");
     }
@@ -231,7 +233,7 @@ fn fail_everywhere(bytes: &[u8], call: impl Fn(&File) -> Result<()>) -> usize {
     for at in places(bytes.len()) {
         for (io, kind) in &KINDS[..2] {
             source.set(None);
-            let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+            let file = File::from_source(source.clone()).expect("open");
             source.set(Some((at..at + 1, *io)));
             let result = call(&file);
             if source.failed() > 0 {
@@ -257,7 +259,7 @@ fn check_returns_the_errors_of_the_source() {
     assert_eq!(read, 2 * places(bytes.len()).count());
     // The free list alone.
     let source = Flaky::new(&bytes, None);
-    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(source.clone()).expect("open");
     let free = file.header().seek_free().get();
     source.set(Some((free..free + 1, io::ErrorKind::UnexpectedEof)));
     let e = file.check().expect_err("the free list");
@@ -296,7 +298,7 @@ fn check_returns_the_errors_of_the_source() {
 fn references_return_the_errors_of_the_source() {
     let bytes = sound();
     let source = Flaky::new(&bytes, None);
-    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(source.clone()).expect("open");
     let at = file.root().key("n7", None).expect("n7").offset().get();
     for (io, kind) in KINDS {
         source.set(Some((at..at + 1, io)));
@@ -317,7 +319,7 @@ fn later_reads_return_the_errors_of_the_source() {
     let read = fail_everywhere(&bytes, |f| f.streamer_infos().map(|_| ()));
     assert!(read > 0);
     let source = Flaky::new(&bytes, None);
-    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(source.clone()).expect("open");
     let d = file.root().key("d", None).expect("d").offset().get();
     source.set(Some((d..d + 1, io::ErrorKind::UnexpectedEof)));
     let walked: Vec<_> = file.root().walk().collect();
@@ -335,7 +337,7 @@ fn updates_return_the_errors_of_the_source() {
     for at in places(bytes.len()).chain([bytes.len() as u64 - 1000]) {
         for (io, kind) in &KINDS[..2] {
             let source = Flaky::new(&bytes, Some((at..at + 1, *io)));
-            let opened = FileWriter::update_in(source.clone(), bytes.clone(), UpdateOptions::new());
+            let opened = FileWriter::update_in(source.clone(), bytes.clone());
             if source.failed() > 0 {
                 read += 1;
                 let e = opened.expect_err("a read failed");
@@ -358,8 +360,7 @@ fn removals_return_the_errors_of_the_source() {
     for at in places(bytes.len()) {
         let io = io::ErrorKind::TimedOut;
         let source = Flaky::new(&bytes, None);
-        let f = FileWriter::update_in(source.clone(), bytes.clone(), UpdateOptions::new())
-            .expect("update");
+        let f = FileWriter::update_in(source.clone(), bytes.clone()).expect("update");
         source.set(Some((at..at + 1, io)));
         let removed = f.remove("nt").and_then(|()| f.finish());
         if source.failed() > 0 {
@@ -379,7 +380,9 @@ fn removals_return_the_errors_of_the_source() {
 fn batches_return_the_errors_of_the_source() {
     let sink = MemorySink::new();
     let options = WriteOptions::new().compression(Compression::NONE);
-    let f = FileWriter::create_in(sink.clone(), "keys.root", options).expect("create");
+    let f = options
+        .create_in(sink.clone(), "keys.root")
+        .expect("create");
     let options = RNTupleOptions::new()
         .column_names(["id", "hits"])
         .compression(Compression::NONE)
@@ -399,7 +402,7 @@ fn batches_return_the_errors_of_the_source() {
     let mut read = 0;
     for at in (0..bytes.len() as u64).step_by(97) {
         source.set(None);
-        let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+        let file = File::from_source(source.clone()).expect("open");
         let ntuple = file.rntuple("nt").expect("open");
         source.set(Some((at..at + 1, io::ErrorKind::TimedOut)));
         let reader = ntuple.reader().selection(1..999).build();
@@ -458,7 +461,7 @@ fn short() -> Short {
 #[test]
 fn a_short_answer_is_an_error_of_the_source() {
     let source = short();
-    let file = File::from_source(source.clone(), ReadOptions::new()).expect("open");
+    let file = File::from_source(source.clone()).expect("open");
     let tree = file.tree("events").expect("tree");
     *source.most.lock().expect("lock") = 0;
     let read = tree.read_columns::<(f32, f64)>(["f32", "f64"], ..);
@@ -496,12 +499,12 @@ mod asynchronous {
     #[test]
     fn a_short_answer_is_an_error_of_the_source() {
         let source = short();
-        let file = block_on(File::open_async(source.clone(), ReadOptions::new())).expect("open");
+        let file = block_on(File::open_async(source.clone())).expect("open");
         let tree = block_on(file.tree("events")).expect("tree");
         *source.most.lock().expect("lock") = 0;
         assert_short(&block_on(tree.read("f32", ..)).expect_err("short"));
         // Opening too, which recovers from a file that is cut short.
-        let opened = block_on(File::open_async(source, ReadOptions::new()));
+        let opened = block_on(File::open_async(source));
         assert_short(&opened.expect_err("short"));
     }
 
@@ -521,12 +524,12 @@ mod asynchronous {
         for (what, bytes, from) in openings() {
             for (io, kind) in KINDS {
                 let source = Flaky::new(&bytes, Some((from..u64::MAX, io)));
-                let opened = block_on(File::open_async(source, ReadOptions::new()));
+                let opened = block_on(File::open_async(source));
                 assert_of_source(&opened.expect_err(what), io, kind);
             }
             let source = Flaky::new(&bytes, None);
-            let file = block_on(File::open_async(source.clone(), ReadOptions::new())).expect(what);
-            let sync = File::from_source(source.clone(), ReadOptions::new()).expect(what);
+            let file = block_on(File::open_async(source.clone())).expect(what);
+            let sync = File::from_source(source.clone()).expect(what);
             assert!(
                 file.keys().map(|k| k.name().to_owned()).eq(names(&sync)),
                 "{what}"

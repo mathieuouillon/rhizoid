@@ -17,7 +17,7 @@ use rhizoid_io::objects::{
     Axis, Cell, ErrorMode, Function1, Graph, GraphAsymErrors, GraphErrors, Hist1, Hist2, Hist3,
     HistStats, Named, Profile1, Profile2, Profile3, StringObject,
 };
-use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+use rhizoid_io::{File, FileWriter};
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -189,14 +189,14 @@ fn a_file_root_saved_but_did_not_close_fails_its_check() {
     let dir = std::env::temp_dir().join(format!("rhizoid-save-self-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let (new, updated) = (dir.join("new.root"), dir.join("updated.root"));
-    FileWriter::create(&updated, WriteOptions::new())
+    FileWriter::create(&updated)
         .expect("create")
         .finish()
         .expect("finish");
     for path in [new, updated] {
         let out = run_root(&root, "root_save_self.C", &path);
         assert!(out.status.success(), "{out:?}");
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         assert_eq!(file.diagnostics(), [], "{}", path.display());
         assert_eq!(file.tree("t").expect("tree").len(), 10_000);
         let report = file.check().expect("check");
@@ -491,7 +491,7 @@ impl Drop for TempDir {
 #[test]
 fn we_read_root_written_objects() {
     let theirs = parse(&std::fs::read_to_string(data("root_hists.txt")).expect("dump"));
-    let file = File::open(data("root_hists.root"), ReadOptions::new()).expect("open");
+    let file = File::open(data("root_hists.root")).expect("open");
     assert!(file.diagnostics().is_empty(), "{:?}", file.diagnostics());
     compare("root_hists.root", &exact(theirs), &exact(our_dump(&file)));
 }
@@ -508,7 +508,7 @@ fn we_read_what_this_root_writes() {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     compare("made by ROOT", &root_dump(&root, &path), &our_dump(&file));
 }
 
@@ -719,11 +719,11 @@ fn root_reads_our_objects() {
     let dir = TempDir::new("ours");
     let path = dir.0.join("ours.root");
     let longs = has_long_histograms(&root);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     write_every_class(&f, longs).expect("write");
     f.finish().expect("write");
     let theirs = root_dump(&root, &path);
-    let ours = our_dump(&File::open(&path, ReadOptions::new()).expect("open"));
+    let ours = our_dump(&File::open(&path).expect("open"));
     compare("written by rhizoid", &theirs, &ours);
     assert_eq!(
         theirs.keys().filter(|(_, f)| f == "class").count(),
@@ -754,7 +754,7 @@ fn root_computes_the_statistics_of_histograms_with_entries() {
     );
     let dir = TempDir::new("entries");
     let path = dir.0.join("entries.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     macro_rules! put {
         ($key:literal, $h:expr, $n:literal, $bins:expr) => {{
             let h = $h.with_values_flow(cells($n, $bins, 3.0)).expect("cells");
@@ -847,10 +847,10 @@ fn root_computes_the_statistics_of_histograms_with_entries() {
 fn our_objects_read_back() {
     let dir = TempDir::new("back");
     let path = dir.0.join("back.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     write_every_class(&f, true).expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let dump = our_dump(&file);
     assert_eq!(dump.keys().filter(|(_, f)| f == "class").count(), 27);
     assert!(file.check().expect("check").is_ok());
@@ -862,7 +862,7 @@ fn our_objects_read_back() {
 #[test]
 fn root_reads_root_objects_we_rewrite() {
     let Some(root) = root() else { return };
-    let original = File::open(data("root_hists.root"), ReadOptions::new()).expect("open");
+    let original = File::open(data("root_hists.root")).expect("open");
     let dir = TempDir::new("rewrite");
     let path = dir.0.join("rewritten.root");
     let longs = has_long_histograms(&root);
@@ -872,7 +872,7 @@ fn root_reads_root_objects_we_rewrite() {
         .filter(|k| !longs && LONG_HISTOGRAMS.contains(&k.class_name()))
         .map(|k| k.name().to_owned())
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("rewrite");
+    let f = FileWriter::create(&path).expect("rewrite");
     for k in original.keys() {
         let name = k.name().to_owned();
         if skipped.contains(&name) {
@@ -1010,7 +1010,7 @@ fn built_functions() -> Vec<(Function1, Expected)> {
         0.5 * x * x + 3.0 * (-0.5 * ((x - 0.25) / 1.0_f64).powi(2)).exp()
     }));
     // ROOT's own, read and changed: its new values in ROOT's TFormula.
-    let mut read: Function1 = File::open(data("root_hists.root"), ReadOptions::new())
+    let mut read: Function1 = File::open(data("root_hists.root"))
         .expect("open")
         .get("line")
         .expect("line");
@@ -1078,7 +1078,7 @@ fn root_evaluates_functions_we_build() {
     let dir = TempDir::new("functions");
     let path = dir.0.join("functions.root");
     let cases = built_functions();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     for (func, _) in &cases {
         f.put(func.name(), func).expect("write");
     }
@@ -1288,7 +1288,7 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     let Some(root) = root() else { return };
     let fft = has_fft(&root);
     let fixture = data("root_function_kinds.root");
-    let file = File::open(&fixture, ReadOptions::new()).expect("open");
+    let file = File::open(&fixture).expect("open");
     let mut ours = Vec::new();
     let mut convolutions = Vec::new();
     for key in file.keys() {
@@ -1320,7 +1320,7 @@ fn root_reads_functions_of_every_kind_as_its_own() {
     }
     let dir = TempDir::new("function-kinds");
     let path = dir.0.join("kinds.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     for func in &ours {
         f.put(func.name(), func).expect("write");
     }

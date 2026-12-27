@@ -94,6 +94,8 @@ pub(crate) struct Encoder<'s> {
     /// Whether objects nested past the room of the caller's thread are
     /// written on threads of rhizoid's own: the write's `deep_threads`.
     deep: Deep,
+    /// Whether objects say that references name them.
+    keeps_references: bool,
 }
 
 impl HasClassTags for Encoder<'_> {
@@ -117,6 +119,7 @@ impl<'s> Encoder<'s> {
             ids: HashMap::new(),
             depth: 0,
             deep: Deep::write(false),
+            keeps_references: false,
         }
     }
 
@@ -124,6 +127,14 @@ impl<'s> Encoder<'s> {
     /// room of the caller's thread if `deep` says so (by default not).
     pub(crate) fn deep(mut self, deep: Deep) -> Self {
         self.deep = deep;
+        self
+    }
+
+    /// The same encoder; with `kept`, objects that references name still say
+    /// so, with the number of their process as they have it (`fPID`): the
+    /// file has that process.
+    pub(crate) fn keeping_references(mut self, kept: bool) -> Self {
+        self.keeps_references = kept;
         self
     }
 
@@ -1076,7 +1087,12 @@ impl<'s> Encoder<'s> {
                     }
                     None => TOBJECT_DEFAULT_BITS,
                 };
-                write_tobject(w, unique_id, bits);
+                let process = self
+                    .keeps_references
+                    .then(|| self.lookup("fPID", chain))
+                    .flatten()
+                    .and_then(|v| u16::try_from(v).ok());
+                write_tobject(w, unique_id, bits, process);
                 Ok(true)
             }
             // `TQObject::Streamer` writes nothing.
@@ -1706,7 +1722,7 @@ mod tests {
             "root_user_tree.root",
         ] {
             let bytes = std::fs::read(dir.join(name)).expect("read");
-            let file = crate::File::open(dir.join(name), crate::ReadOptions::new()).expect("open");
+            let file = crate::File::open(dir.join(name)).expect("open");
             for key in file.keys().filter(|k| !k.is_directory()) {
                 let at = usize::try_from(key.offset().get()).expect("small");
                 let header = KeyHeader::decode(&mut RBuffer::new(&bytes[at..], 0).at(key.offset()))

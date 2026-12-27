@@ -1,7 +1,7 @@
 //! The `rhizoid` command, run as a user runs it: every subcommand on the
 //! fixtures, its output, its exit status, and its errors.
 
-use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
+use rhizoid_io::FileWriter;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -161,7 +161,7 @@ fn new_writes_a_valid_empty_file() {
 fn check_fails_on_a_file_that_was_not_closed() {
     let path =
         std::env::temp_dir().join(format!("rhizoid-cli-unclosed-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     f.put("n", &rhizoid_io::objects::Named::new("n", "kept"))
         .expect("put");
     drop(f);
@@ -183,12 +183,12 @@ fn compact_copies_a_file_without_its_gaps() {
     let dir = std::env::temp_dir().join(format!("rhizoid-cli-compact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("tmp");
     let from = dir.join("worn.root");
-    let f = FileWriter::create(&from, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&from).expect("create");
     f.put("a", &rhizoid_io::objects::Named::new("a", "kept"))
         .expect("create");
     f.finish().expect("create");
     for i in 0..10 {
-        let f = FileWriter::update(&from, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&from).expect("update");
         f.put(
             "b",
             &rhizoid_io::objects::Named::new("b", format!("draft {i}")),
@@ -302,14 +302,14 @@ fn a_url_where_a_path_is_taken_says_what_to_do() {
 #[test]
 fn directories_inside_themselves_end_the_listing() {
     let path = std::env::temp_dir().join(format!("rhizoid-cli-self-{}.root", std::process::id()));
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.mkdir("d")
         .expect("write")
         .put("x", &rhizoid_io::objects::StringObject::new("in d"))
         .expect("write");
     f.finish().expect("write");
     let offset = {
-        let file = rhizoid_io::File::open(&path, rhizoid_io::ReadOptions::new()).expect("open");
+        let file = rhizoid_io::File::open(&path).expect("open");
         let key = file.keys().next().expect("d");
         usize::try_from(key.offset().get()).expect("small")
     };
@@ -350,7 +350,7 @@ fn merge_makes_one_tree_of_several() {
     std::fs::create_dir_all(&dir).expect("dir");
     let path = |name: &str| dir.join(name).display().to_string();
     for (name, title) in [("a.root", "one"), ("b.root", "two")] {
-        let f = FileWriter::create(path(name), WriteOptions::new()).expect("write");
+        let f = FileWriter::create(path(name)).expect("write");
         f.put_tree(
             "t",
             [("x", vec![1, 2, 3].into())],
@@ -366,7 +366,7 @@ fn merge_makes_one_tree_of_several() {
     assert!(said.contains("there") || said.contains("before"), "{said}");
     let said = ok(&["merge", "--repeated", "cycles", &to, &a, &b]);
     assert!(said.contains("from 2 files"), "{said}");
-    let file = rhizoid_io::File::open(&to, rhizoid_io::ReadOptions::new()).expect("open");
+    let file = rhizoid_io::File::open(&to).expect("open");
     assert_eq!(file.tree("t").expect("tree").len(), 6);
     assert!(file.contains("n;1") && file.contains("n;2"));
     std::fs::remove_dir_all(&dir).ok();
@@ -569,4 +569,21 @@ fn xrootd_takes_the_grids_credentials() {
         assert!(!out.status.success(), "{args:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr), expected, "{args:?}");
     }
+}
+
+/// An object past the limit on what is read is refused, saying how to allow
+/// it, and copied when it is allowed.
+#[test]
+fn large_objects_are_read_when_allowed() {
+    let from = data("root_shared_trees.root");
+    let to = std::env::temp_dir().join(format!("rhizoid-cli-large-{}.root", std::process::id()));
+    let to = to.to_string_lossy().into_owned();
+    let said = fails(&["--max-object-bytes", "100", "compact", &from, &to]);
+    assert!(said.contains("exceeds the 100-byte limit"), "{said}");
+    assert!(
+        said.contains("allow more with `--max-object-bytes BYTES`"),
+        "{said}"
+    );
+    ok(&["compact", "--max-object-bytes", "100000000", &from, &to]);
+    std::fs::remove_file(&to).ok();
 }
