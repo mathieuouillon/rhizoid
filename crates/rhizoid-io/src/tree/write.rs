@@ -108,11 +108,11 @@ impl TreeOptions {
     /// tuple row needs, having no field names.
     ///
     /// ```
-    /// use rhizoid_io::{FileWriter, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{FileWriter, TreeOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-names-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// let options = TreeOptions::new().column_names(["run", "pt"]);
     /// let mut t = f.tree::<(i32, Vec<f32>)>("t", options)?;
     /// t.fill(&(1, vec![41.5, 20.25]))?;
@@ -152,20 +152,20 @@ impl TreeOptions {
     /// say theirs, `#[root(count = "nMuon")]`.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, TreeOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-counters-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
     /// let pt = vec![vec![41.5_f32, 20.25], vec![7.0]];
     /// let charge = vec![vec![1, -1], vec![1]];
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// f.put_tree(
     ///     "Events",
     ///     [("Muon_pt", pt.into()), ("Muon_charge", charge.into())],
     ///     TreeOptions::new().counters([("Muon_*", "nMuon")]),
     /// )?;
     /// f.finish()?;
-    /// let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
+    /// let tree = File::open(&path)?.tree("Events")?;
     /// let names: Vec<&str> = tree.branches().iter().map(|b| b.name()).collect();
     /// assert_eq!(names, ["nMuon", "Muon_pt", "Muon_charge"]);
     /// # std::fs::remove_dir_all(&dir).ok();
@@ -190,24 +190,24 @@ impl TreeOptions {
     /// is to refuse.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, IfExists, ReadOptions, TreeOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, IfExists, TreeOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-exists-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
     /// # #[derive(rhizoid_io::Root)]
     /// # struct Event { run: i32 }
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// let mut t = f.tree::<Event>("t", TreeOptions::new())?;
     /// t.fill(Event { run: 1 })?;
     /// t.finish()?;
     /// f.finish()?;
-    /// let f = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let f = FileWriter::update(&path)?;
     /// let options = TreeOptions::new().if_exists(IfExists::Extend);
     /// let mut t = f.tree::<Event>("t", options)?;
     /// t.fill(Event { run: 2 })?;
     /// t.finish()?;
     /// f.finish()?;
-    /// assert_eq!(File::open(&path, ReadOptions::new())?.tree("t")?.len(), 2);
+    /// assert_eq!(File::open(&path)?.tree("t")?.len(), 2);
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```
@@ -1966,7 +1966,7 @@ fn existing_tree(
 /// uproot read all of it. (An `RNTuple`'s `std::string` has no such limit.)
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, TreeOptions};
 ///
 /// #[derive(rhizoid_io::Root)]
 /// struct Hit {
@@ -1978,14 +1978,14 @@ fn existing_tree(
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
 /// # let path = dir.join("hits.root");
-/// let f = FileWriter::create(&path, WriteOptions::new())?;
+/// let f = FileWriter::create(&path)?;
 /// let mut t = f.tree::<Hit>("hits", TreeOptions::new())?;
 /// for run in 0..3 {
 ///     t.fill(&Hit { run, xyz: [1.0, 2.0, 3.0], e: vec![0.5; run as usize], label: "hit".into() })?;
 /// }
 /// t.finish()?;
 /// f.finish()?;
-/// let tree = File::open(&path, ReadOptions::new())?.tree("hits")?;
+/// let tree = File::open(&path)?.tree("hits")?;
 /// assert_eq!(tree.len(), 3);
 /// # Ok::<(), rhizoid_io::Error>(())
 /// ```
@@ -2219,11 +2219,11 @@ mod tests {
         let path = dir.join("strings.root");
         let n = 1500;
         let strings: Vec<String> = (0..n).map(|i| "s".repeat(i % 7)).collect();
-        let f = crate::FileWriter::create(&path, crate::WriteOptions::new()).expect("write");
+        let f = crate::FileWriter::create(&path).expect("write");
         f.put_tree("t", [("s", Column::from(strings))], TreeOptions::new())
             .expect("write");
         f.finish().expect("write");
-        let tree = crate::File::open(&path, crate::ReadOptions::new())
+        let tree = crate::File::open(&path)
             .expect("open")
             .tree("t")
             .expect("tree");

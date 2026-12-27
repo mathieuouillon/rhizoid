@@ -87,7 +87,8 @@ derive = ["dep:rhizoid-derive"]
 ## `WriteOptions::reproducible`.
 async = ["dep:futures-core", "dep:futures-util", "dep:futures-timer", "dep:js-sys"]
 ## Parallel work on the caller's rayon pool: `ReaderBuilder::par_batches`;
-## baskets and pages decompressed when read, and compressed when written.
+## columns of a batch, baskets and pages decompressed when read; baskets and
+## pages compressed when written.
 rayon = ["dep:rayon"]
 ## Remote files over HTTP(S): `io::HttpSource`, `io::HttpPool` (reqwest;
 ## HTTPS by rustls with graviola, see `xrootd-tls`, and the platform's

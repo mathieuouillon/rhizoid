@@ -14,10 +14,7 @@ use std::path::{Path, PathBuf};
 
 use corpus::Part;
 use rhizoid_io::columnar::{Column, FieldType, Record, Scalar};
-use rhizoid_io::{
-    DynObject, ErrorKind, File, FileWriter, RNTupleOptions, ReadOptions, UpdateOptions, Value,
-    WriteOptions,
-};
+use rhizoid_io::{DynObject, ErrorKind, File, FileWriter, RNTupleOptions, Value};
 use support::leaves::column_leaves;
 
 fn fixture() -> PathBuf {
@@ -26,7 +23,7 @@ fn fixture() -> PathBuf {
 
 #[test]
 fn reads_uproot_rntuple() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     let nt = file.rntuple("events").expect("rntuple");
     assert_eq!(nt.len(), 500);
     assert_eq!(nt.clusters(), [0..300, 300..500]);
@@ -180,9 +177,9 @@ struct Tally {
 fn open(path: &str) -> Result<File, rhizoid_io::Error> {
     #[cfg(all(feature = "http", feature = "xrootd"))]
     if path.contains("://") {
-        return File::open_url(path, ReadOptions::new());
+        return File::open_url(path);
     }
-    File::open(path, ReadOptions::new())
+    File::open(path)
 }
 
 /// A file and the names of its `RNTuple`s; `None` if it has none, or,
@@ -396,7 +393,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted rntuple, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes, small_stack::options()) else {
+                let Ok(file) = small_stack::options().open_source(bytes) else {
                     return;
                 };
                 let Ok(nt) = file.rntuple("events") else { return };
@@ -415,7 +412,7 @@ mod corrupted {
 #[test]
 fn packed_reals_read_as_root_wrote_them() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_packed.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let nt = file.rntuple("nt").expect("rntuple");
     let floats = |name: &str| nt.column::<f32>(name).expect(name).read(..).expect(name);
     let close = |got: &[f64], want: &[f64], within: f64| {
@@ -469,7 +466,7 @@ fn packed_reals_read_as_root_wrote_them() {
 #[test]
 fn doubles_stored_as_floats_read_from_inside_pages() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_pages.root");
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let nt = file.rntuple("nt").expect("nt");
     let x = nt.column::<f64>("x").expect("x");
     let all = x.read(..).expect("all");
@@ -490,7 +487,7 @@ fn doubles_stored_as_floats_read_from_inside_pages() {
 /// 1.1). Every entry reads, as ROOT reads it.
 #[test]
 fn merged_representations_of_items_read() {
-    let file = File::open("tests/data/root_ntuple_flagged.root", ReadOptions::new()).expect("open");
+    let file = File::open("tests/data/root_ntuple_flagged.root").expect("open");
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 6);
     let Column::Values(n) = nt.read("n", ..).expect("n") else {
@@ -513,7 +510,7 @@ fn merged_representations_of_items_read() {
 /// several keys, the first naming the others. Every value reads.
 #[test]
 fn blobs_in_several_keys_read() {
-    let file = File::open("tests/data/root_ntuple_chunked.root", ReadOptions::new()).expect("open");
+    let file = File::open("tests/data/root_ntuple_chunked.root").expect("open");
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 4);
     let Column::Jagged { offsets, values } = nt.read("x", ..).expect("x") else {
@@ -548,8 +545,7 @@ fn blobs_in_several_keys_read() {
 /// of its own; one of another name is not found.
 #[test]
 fn attribute_sets_read() {
-    let file =
-        File::open("tests/data/root_ntuple_attributes.root", ReadOptions::new()).expect("open");
+    let file = File::open("tests/data/root_ntuple_attributes.root").expect("open");
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 6);
     assert_eq!(nt.attribute_sets().collect::<Vec<_>>(), ["runs"]);
@@ -581,7 +577,7 @@ fn attribute_sets_read() {
 #[test]
 fn soa_collections_read() {
     let check = |path: &Path| {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let nt = file.rntuple("nt").expect("nt");
         assert_eq!(nt.len(), 4);
         let points = nt.find_field("points").expect("points");
@@ -614,7 +610,7 @@ fn soa_collections_read() {
     let dir = std::env::temp_dir().join(format!("rhizoid-soa-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let merged = dir.join("merged.root");
-    rhizoid_io::merge([&fixture], &merged, rhizoid_io::MergeOptions::new()).expect("merge");
+    rhizoid_io::merge([&fixture], &merged).expect("merge");
     check(&merged);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -627,7 +623,7 @@ fn soa_collections_read() {
 #[test]
 fn record_fields_added_later_read() {
     let check = |path: &Path, times: usize| {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let nt = file.rntuple("nt").expect("nt");
         assert_eq!(nt.len(), 5 * times as u64);
         let r = nt.find_field("r").expect("r");
@@ -662,12 +658,7 @@ fn record_fields_added_later_read() {
     check(&fixture, 1);
     let dir = Scratch::new("extended-record");
     let merged = dir.0.join("merged.root");
-    rhizoid_io::merge(
-        [&fixture, &fixture],
-        &merged,
-        rhizoid_io::MergeOptions::new(),
-    )
-    .expect("merge");
+    rhizoid_io::merge([&fixture, &fixture], &merged).expect("merge");
     check(&merged, 2);
     if let (Some(theirs), Some(ours)) = (
         root_shows(&dir.0, &fixture, "nt"),
@@ -685,7 +676,7 @@ fn record_fields_added_later_read() {
 #[test]
 fn fields_of_no_item_are_refused_by_name() {
     let path = data("root_ntuple_no_items.root");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let nt = file.rntuple("t").expect("t");
     assert_eq!((nt.len(), nt.clusters()), (4, &[0..2, 2..4][..]));
     let why = |field: &str, class: &str| {
@@ -786,18 +777,18 @@ void {macro_name}(const char *p, const char *n) {{
 fn updates_keep_attribute_sets() {
     let path = std::env::temp_dir().join(format!("rhizoid-attributes-{}.root", std::process::id()));
     std::fs::copy("tests/data/root_ntuple_attributes.root", &path).expect("copy");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     f.put("more", &rhizoid_io::objects::Named::new("more", "t"))
         .expect("update");
     f.finish().expect("update");
-    let runs = File::open(&path, ReadOptions::new())
+    let runs = File::open(&path)
         .expect("open")
         .rntuple("nt")
         .expect("nt")
         .attributes("runs")
         .expect("runs");
     assert_eq!(runs.len(), 2);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let e = f
         .rntuple::<(i32,)>(
             "nt",
@@ -812,14 +803,9 @@ fn updates_keep_attribute_sets() {
         .expect_err("extend");
     f.abort().expect("abort");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
-    let check = |p: &Path| {
-        File::open(p, ReadOptions::new())
-            .expect("open")
-            .check()
-            .expect("check")
-    };
+    let check = |p: &Path| File::open(p).expect("open").check().expect("check");
     let before = check(&path);
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("remove");
+    let f = FileWriter::update(&path).expect("remove");
     f.remove("nt").expect("remove");
     f.finish().expect("remove");
     let after = check(&path);
@@ -1042,8 +1028,8 @@ fn attribute_sets_are_merged() {
     );
     let (one, two) = (one.as_path(), two.as_path());
     let to = dir.0.join("merged.root");
-    rhizoid_io::merge([two, one, two], &to, rhizoid_io::MergeOptions::new()).expect("merge");
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    rhizoid_io::merge([two, one, two], &to).expect("merge");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 14);
@@ -1085,8 +1071,8 @@ fn attribute_sets_of_later_files_are_merged() {
         data("root_ntuple_attributes.root"),
         data("root_ntuple_attributes_two.root"),
     );
-    rhizoid_io::merge([one, two], &to, rhizoid_io::MergeOptions::new()).expect("merge");
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    rhizoid_io::merge([one, two], &to).expect("merge");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 10);
@@ -1114,15 +1100,14 @@ fn attribute_sets_of_later_files_are_merged() {
 fn attribute_sets_are_copied() {
     let dir = Scratch::new("copy");
     let to = dir.0.join("copy.root");
-    let from =
-        File::open(data("root_ntuple_attributes_two.root"), ReadOptions::new()).expect("open");
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("copy");
+    let from = File::open(data("root_ntuple_attributes_two.root")).expect("open");
+    let f = FileWriter::create(&to).expect("copy");
     f.mkdir("sub")
         .expect("copy")
         .copy_from(&from, "nt")
         .expect("copy");
     f.finish().expect("copy");
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let (a, b) = (
         from.rntuple("nt").expect("nt"),
@@ -1180,8 +1165,8 @@ fn attribute_sets_of_other_fields_are_merged() {
     );
     let (one, other) = (one.as_path(), other.as_path());
     let to = dir.0.join("merged.root");
-    rhizoid_io::merge([one, other], &to, rhizoid_io::MergeOptions::new()).expect("merge");
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    rhizoid_io::merge([one, other], &to).expect("merge");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(
@@ -1199,11 +1184,8 @@ fn attribute_sets_of_other_fields_are_merged() {
     }
 
     // A field the files before had not: their entries take its default.
-    rhizoid_io::merge([other, one], &to, rhizoid_io::MergeOptions::new()).expect("merge");
-    let nt = File::open(&to, ReadOptions::new())
-        .expect("open")
-        .rntuple("nt")
-        .expect("nt");
+    rhizoid_io::merge([other, one], &to).expect("merge");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
     assert_eq!(
         attribute_entries(&nt, "runs"),
         [
@@ -1230,10 +1212,10 @@ fn attribute_sets_are_compacted() {
     ] {
         let from = data(name);
         let to = dir.0.join(name);
-        rhizoid_io::compact(&from, &to, rhizoid_io::CompactOptions::new()).expect("compact");
+        rhizoid_io::compact(&from, &to).expect("compact");
         let (before, after) = (
-            File::open(&from, ReadOptions::new()).expect("open"),
-            File::open(&to, ReadOptions::new()).expect("open"),
+            File::open(&from).expect("open"),
+            File::open(&to).expect("open"),
         );
         assert!(after.check().expect("check").is_ok(), "{name}");
         let (a, b) = (
@@ -1348,7 +1330,7 @@ struct Run {
 fn attribute_sets_are_written_as_root_writes_them() {
     let dir = Scratch::new("write");
     let to = dir.0.join("written.root");
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&to).expect("write");
     let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     w.attribute_set::<Run>("runs").expect("write");
@@ -1365,8 +1347,8 @@ fn attribute_sets_are_written_as_root_writes_them() {
     f.finish().expect("write");
     let fixture = data("root_ntuple_attributes.root");
     let (ours, theirs) = (
-        File::open(&to, ReadOptions::new()).expect("open"),
-        File::open(&fixture, ReadOptions::new()).expect("open"),
+        File::open(&to).expect("open"),
+        File::open(&fixture).expect("open"),
     );
     assert!(ours.check().expect("check").is_ok());
     let (a, b) = (
@@ -1400,7 +1382,7 @@ struct Calib {
 fn attribute_sets_take_any_ranges() {
     let dir = Scratch::new("ranges");
     let to = dir.0.join("ranges.root");
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&to).expect("write");
     // Clusters of the sets of a few entries each.
     let options = RNTupleOptions::new().column_names(["x"]).cluster_bytes(64);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
@@ -1426,7 +1408,7 @@ fn attribute_sets_take_any_ranges() {
     }
     w.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(
@@ -1445,8 +1427,8 @@ fn attribute_sets_take_any_ranges() {
 
     // Merged with itself: "none" still has no entry.
     let merged = dir.0.join("merged.root");
-    rhizoid_io::merge([&to, &to], &merged, rhizoid_io::MergeOptions::new()).expect("merge");
-    let file = File::open(&merged, ReadOptions::new()).expect("open");
+    rhizoid_io::merge([&to, &to], &merged).expect("merge");
+    let file = File::open(&merged).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("nt").expect("nt");
     assert_eq!(nt.attributes("none").expect("none").len(), 0);
@@ -1459,12 +1441,11 @@ type Unnamed = (i32,);
 /// What cannot be an attribute set or an entry of one is refused, saying
 /// why, and the `RNTuple` is written without it.
 #[test]
-#[expect(clippy::too_many_lines, reason = "one refusal after another")]
 fn attribute_sets_refuse_what_root_refuses() {
     let dir = Scratch::new("refused");
     let to = dir.0.join("refused.root");
     let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&to).expect("write");
     let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     let made = |w: &mut rhizoid_io::ntuple::RNTupleWriter<'_, (i32,)>, name: &str| {
@@ -1558,10 +1539,7 @@ fn attribute_sets_refuse_what_root_refuses() {
     w.attribute("runs", 0..2, &run).expect("write");
     w.finish().expect("write");
     f.finish().expect("write");
-    let nt = File::open(&to, ReadOptions::new())
-        .expect("open")
-        .rntuple("nt")
-        .expect("nt");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
     assert_eq!(nt.attribute_sets().collect::<Vec<_>>(), ["runs"]);
     assert_eq!(nt.attributes("runs").expect("runs").len(), 1);
 }
@@ -1572,7 +1550,7 @@ fn attribute_sets_are_not_made_when_extending() {
     let dir = Scratch::new("extended");
     let to = dir.0.join("extended.root");
     let message = |e: rhizoid_io::Error| (e.kind(), e.to_string());
-    let f = FileWriter::create(&to, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&to).expect("write");
     f.put_rntuple(
         "other",
         [("y", Column::from(vec![0_i32]))],
@@ -1580,7 +1558,7 @@ fn attribute_sets_are_not_made_when_extending() {
     )
     .expect("write");
     f.finish().expect("write");
-    let f = FileWriter::update(&to, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&to).expect("open");
     let options = RNTupleOptions::new()
         .column_names(["y"])
         .if_exists(rhizoid_io::IfExists::Extend);
@@ -1597,7 +1575,7 @@ fn attribute_sets_are_not_made_when_extending() {
                 .to_owned()
         )
     );
-    let file = File::open(&to, ReadOptions::new()).expect("open");
+    let file = File::open(&to).expect("open");
     assert!(file.check().expect("check").is_ok());
     let other = file.rntuple("other").expect("other");
     assert_eq!((other.len(), other.attribute_sets().len()), (1, 0));
@@ -1626,7 +1604,7 @@ struct Many {
 /// A file of `nt` (an `int x`, of `n` entries) whose attribute set "s"
 /// gives `value` to all its entries.
 fn with_set<A: rhizoid_io::Row>(path: &Path, n: i32, value: &A) {
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     let options = RNTupleOptions::new().column_names(["x"]);
     let mut w = f.rntuple::<(i32,)>("nt", options).expect("write");
     w.attribute_set::<A>("s").expect("write");
@@ -1660,8 +1638,8 @@ fn attribute_sets_of_other_fields_take_defaults() {
     );
     let to = dir.0.join("merged.root");
     for (from, first) in [([&few, &many], 0), ([&many, &few], 1)] {
-        rhizoid_io::merge(from, &to, rhizoid_io::MergeOptions::new()).expect("merge");
-        let file = File::open(&to, ReadOptions::new()).expect("open");
+        rhizoid_io::merge(from, &to).expect("merge");
+        let file = File::open(&to).expect("open");
         assert!(file.check().expect("check").is_ok());
         let nt = file.rntuple("nt").expect("nt");
         let pair = |a: &str, b: &str| {
@@ -1767,15 +1745,14 @@ fn attribute_sets_of_other_types_are_refused() {
             ],
         ),
     ] {
-        rhizoid_io::merge(from, &to, rhizoid_io::MergeOptions::new()).expect("merge");
-        let file = File::open(&to, ReadOptions::new()).expect("open");
+        rhizoid_io::merge(from, &to).expect("merge");
+        let file = File::open(&to).expect("open");
         assert!(file.check().expect("check").is_ok());
         let nt = file.rntuple("nt").expect("nt");
         assert_eq!(attribute_entries(&nt, "s"), want);
     }
     let refused = dir.0.join("refused.root");
-    let e = rhizoid_io::merge([&few, &float], &refused, rhizoid_io::MergeOptions::new())
-        .expect_err("two types");
+    let e = rhizoid_io::merge([&few, &float], &refused).expect_err("two types");
     assert!(!refused.exists());
     assert_eq!(e.kind(), ErrorKind::InvalidInput);
     assert_eq!(
@@ -1804,14 +1781,11 @@ fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
         data("root_ntuple_attributes_other.root"),
     );
     let to = dir.0.join("three.root");
-    rhizoid_io::merge([&one, &one, &other], &to, rhizoid_io::MergeOptions::new()).expect("three");
+    rhizoid_io::merge([&one, &one, &other], &to).expect("three");
     let compacted = dir.0.join("small.root");
-    rhizoid_io::compact(&to, &compacted, rhizoid_io::CompactOptions::new()).expect("compact");
+    rhizoid_io::compact(&to, &compacted).expect("compact");
     let check = |path: &Path| {
-        let report = File::open(path, ReadOptions::new())
-            .expect("open")
-            .check()
-            .expect("check");
+        let report = File::open(path).expect("open").check().expect("check");
         assert!(report.is_ok(), "{report:?}");
         (report.records, report.gaps, report.gap_bytes)
     };
@@ -1823,14 +1797,11 @@ fn attribute_sets_differing_in_a_later_file_leave_no_bytes_unused() {
     );
     assert_eq!(check(&to).1, 0, "no gap in the merge");
     let two = dir.0.join("two.root");
-    rhizoid_io::merge([&one, &one], &two, rhizoid_io::MergeOptions::new()).expect("two");
+    rhizoid_io::merge([&one, &one], &two).expect("two");
     let again = dir.0.join("again.root");
-    rhizoid_io::merge([&two, &other], &again, rhizoid_io::MergeOptions::new()).expect("again");
+    rhizoid_io::merge([&two, &other], &again).expect("again");
     let read = |path: &Path| {
-        let nt = File::open(path, ReadOptions::new())
-            .expect("open")
-            .rntuple("nt")
-            .expect("nt");
+        let nt = File::open(path).expect("open").rntuple("nt").expect("nt");
         attribute_entries(&nt, "runs")
     };
     assert_eq!(read(&to), read(&again));
@@ -1852,11 +1823,8 @@ fn attribute_sets_of_the_same_fields_are_copied() {
     let dir = Scratch::new("copied");
     let from = data("root_ntuple_attributes_truncated.root");
     let to = dir.0.join("merged.root");
-    rhizoid_io::merge([&from, &from], &to, rhizoid_io::MergeOptions::new()).expect("copied");
-    let nt = File::open(&to, ReadOptions::new())
-        .expect("open")
-        .rntuple("nt")
-        .expect("nt");
+    rhizoid_io::merge([&from, &from], &to).expect("copied");
+    let nt = File::open(&to).expect("open").rntuple("nt").expect("nt");
     assert_eq!(nt.len(), 4);
     assert_eq!(
         attribute_entries(&nt, "calib"),
@@ -1902,8 +1870,7 @@ fn attribute_sets_written_otherwise_are_refused() {
         vec![&other, &from],
         vec![&from, &from, &other],
     ] {
-        let e =
-            rhizoid_io::merge(&order, &to, rhizoid_io::MergeOptions::new()).expect_err("truncated");
+        let e = rhizoid_io::merge(&order, &to).expect_err("truncated");
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert_eq!(
             e.to_string(),

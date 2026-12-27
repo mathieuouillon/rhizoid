@@ -10,13 +10,16 @@ use std::collections::{HashMap, HashSet};
 use rhizoid_source::FileOffset;
 
 use super::WritableFile;
+use super::compact::{Part, any_in, holds_pointers};
 use super::update::{Records, UpdateState, segment};
 use crate::core::buffer::RBuffer;
 use crate::core::directory::{DirectoryRecord, FreeSegment};
 use crate::core::error::{Context, Diagnostic, DiagnosticKind, Error, Result, ResultExt};
 use crate::core::key::KeyHeader;
 use crate::file::{Allowance, File};
-use crate::streamer::{DynObject, Value};
+use crate::streamer::{
+    BYTE_COUNT_MASK, CLASS_MASK, DynObject, MAP_OFFSET, Value, named_places, words,
+};
 use crate::tree::i64_array;
 
 /// The least bytes of a key in a key list.
@@ -427,9 +430,6 @@ fn mark_used(
         .map(|(at, baskets)| (*at, baskets))
         .collect();
     let reused: HashSet<FileOffset> = u.reused.iter().copied().collect();
-    let copied: HashMap<FileOffset, _> = (u.copied.iter())
-        .map(|(at, from, key)| (*at, (from, key)))
-        .collect();
     let mut directories = Allowance::of_directories(u.reader.len());
     // The records read, by where they are. The directories this session
     // loaded are as it leaves them, the others as they were.
@@ -472,13 +472,6 @@ fn mark_used(
                 Some(baskets) => baskets.iter().for_each(|&b| found.mark_record(b)),
                 None => unread = Some(hidden(&key.class_name)),
             }
-            continue;
-        }
-        if let Some((from, key)) = copied.get(&key.seek_key) {
-            unread = match if_read(from.read_object(key, &key.name))? {
-                Ok(bytes) => names_a_branch(&bytes).then(|| hidden(&key.class_name)),
-                Err(e) => Some(e),
-            };
             continue;
         }
         // The rest of what this session wrote has its data past the old
@@ -542,9 +535,10 @@ pub(super) fn uses(
     if !names_a_branch(&bytes) {
         return Ok(Vec::new());
     }
+    let tags = branch_tags(&bytes, key.key_len);
     drop(bytes);
     match reader.object_at(key, key.name.clone(), true)? {
-        (Value::Object(object), _) => baskets_in(&object),
+        (Value::Object(object), _) => baskets_in(&object, Some(&tags)),
         _ => Err(hidden(&key.class_name)),
     }
 }
@@ -553,14 +547,120 @@ pub(super) fn uses(
 /// in them. Each tree with baskets has: ROOT writes an object that a pointer
 /// or a list holds after its class, and the first of a class after a tag
 /// and the class's name.
-fn names_a_branch(bytes: &[u8]) -> bool {
-    let tags = [b"\xff\xff\xff\xffTBran", b"\xff\xff\xff\xffTLeaf"];
-    bytes.windows(9).any(|w| tags.iter().any(|tag| w == *tag))
+pub(super) fn names_a_branch(bytes: &[u8]) -> bool {
+    bytes.windows(9).any(is_branch_tag)
 }
 
-fn hidden(class: &str) -> Error {
+fn is_branch_tag(bytes: &[u8]) -> bool {
+    bytes == b"\xff\xff\xff\xffTBran" || bytes == b"\xff\xff\xff\xffTLeaf"
+}
+
+/// The tags by which the object of a key says again a class of branches or
+/// leaves that it named: where it did, counted from the start of the key,
+/// which has `key_len` bytes, and 2 (`kMapOffset`), with the top bit set.
+pub(super) fn branch_tags(object: &[u8], key_len: u16) -> HashSet<[u8; 4]> {
+    let named = object.windows(9).enumerate();
+    named
+        .filter(|(_, w)| is_branch_tag(w))
+        .filter_map(|(at, _)| {
+            let at = u32::try_from(at)
+                .ok()?
+                .checked_add(u32::from(key_len) + 2)?;
+            Some((at | 0x8000_0000).to_be_bytes())
+        })
+        .collect()
+}
+
+/// What the parts of a tree that are not decoded name by its place in the
+/// tree's key, by the number that does: a class or an object (see
+/// [`named_places`]), and the class of the part. Where the tree is written
+/// again, their bytes are written as they are, and must find the same there.
+#[derive(Default)]
+pub(crate) struct Pointers(HashMap<u32, (String, usize, String)>);
+
+impl Pointers {
+    /// Those of `tree`, read from `object`, whose key has `key_len` bytes.
+    ///
+    /// Numbers in the parts that are not pointers may look like them. So a
+    /// class counts only after the byte count of an object, and an object only
+    /// if its number is after it in the key, and not if it is a branch, a leaf
+    /// or the list of the user info: a pointer to one of these is missed.
+    pub(super) fn of(tree: &DynObject, object: &[u8], key_len: u16) -> Self {
+        let mut places = named_places(object, u32::from(key_len));
+        // Of the lists of a tree, that of its user info is written last.
+        let lists = ["fAliases", "fFriends"].iter();
+        let lists = lists.filter(|name| tree.get(name).is_some_and(|list| !list.is_null()));
+        let user_info = ("TList", lists.count());
+        places.retain(|number, place| {
+            let class = place.0;
+            let own = class.starts_with("TBranch") || class.starts_with("TLeaf");
+            let own = own || *place == user_info;
+            number & CLASS_MASK != 0 || !own
+        });
+        let start = usize::from(key_len) + MAP_OFFSET as usize;
+        let after: HashSet<u32> = words(object)
+            .enumerate()
+            .filter(|&(at, to)| (to as usize) < start + at && places.contains_key(&to))
+            .map(|(_, to)| to)
+            .collect();
+        let mut found = HashMap::new();
+        any_in(tree, |part| {
+            if let Part::Opaque(class, bytes) = part
+                && holds_pointers(class)
+            {
+                for (at, number) in words(bytes).enumerate() {
+                    if let Some(&(to, which)) = places.get(&number)
+                        && (after.contains(&number) || is_counted(bytes, at))
+                    {
+                        found.insert(number, (to.to_owned(), which, class.to_owned()));
+                    }
+                }
+            }
+            false
+        });
+        Self(found)
+    }
+
+    /// Checks that they find the same in `object`, the tree written again
+    /// under a key of `key_len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` if one does not.
+    pub(super) fn check(&self, object: &[u8], key_len: u32) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let places = named_places(object, key_len);
+        let moved = (self.0.iter())
+            .find(|(number, (to, which, _))| places.get(number) != Some(&(to.as_str(), *which)));
+        match moved {
+            Some((_, (to, _, class))) => Err(Error::unsupported(format!(
+                "a tree with an object of class {class} that is not decoded (in its \
+                 `fUserInfo`) and names a {to} by its place in the tree's key, which is \
+                 another once the tree is written again: ROOT would not find it. Take the \
+                 object out of the tree with ROOT"
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Whether the tag of a class at `at` in `bytes` is after the byte count of an
+/// object that ends in them.
+fn is_counted(bytes: &[u8], at: usize) -> bool {
+    let before = bytes.get(..at).and_then(<[u8]>::last_chunk);
+    before.is_some_and(|&count| {
+        let count = u32::from_be_bytes(count);
+        let len = (count & !BYTE_COUNT_MASK) as usize;
+        count & BYTE_COUNT_MASK != 0 && (4..=bytes.len() - at).contains(&len)
+    })
+}
+
+pub(super) fn hidden(class: &str) -> Error {
     Error::unsupported(format!(
-        "an object of class {class} that is not decoded may hold a tree"
+        "an object of class {class} that is not decoded may hold a tree: give a decoder of \
+         its class (`ReadOptions::decoders`)"
     ))
 }
 
@@ -573,24 +673,41 @@ fn hidden(class: &str) -> Error {
 ///
 /// `Unsupported` if a part of the object that is not decoded may hold a
 /// branch.
-pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
+pub(super) fn baskets_in(object: &DynObject, tags: Option<&HashSet<[u8; 4]>>) -> Result<Records> {
+    let mut out = Vec::new();
+    for branch in branches_in(object, tags)? {
+        let bytes = i64_array(branch, "fBasketBytes")?;
+        branch.member("fBasketSeek")?;
+        for (i, seek) in i64_array(branch, "fBasketSeek")?.into_iter().enumerate() {
+            let nbytes = bytes.get(i).and_then(|&n| u32::try_from(n).ok());
+            if let Ok(at @ 1..) = u64::try_from(seek) {
+                out.push((FileOffset::new(at), nbytes.unwrap_or(0)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every branch in `object` (the part of it that has baskets), at any depth.
+/// `tags` are the [`branch_tags`] of its bytes, if they are known: a part
+/// that is not decoded holds no branch if it has none of them.
+///
+/// # Errors
+///
+/// `Unsupported` if a part of the object that is not decoded may hold a
+/// branch.
+pub(super) fn branches_in<'o>(
+    object: &'o DynObject,
+    tags: Option<&HashSet<[u8; 4]>>,
+) -> Result<Vec<&'o DynObject>> {
     let mut out = Vec::new();
     let mut objects = vec![object];
     let mut values: Vec<&Value> = Vec::new();
-    let mut branches = false;
     let mut undecoded: Option<&str> = None;
     while let Some(o) = objects.pop() {
         objects.extend(o.bases());
         if o.class() == "TBranch" {
-            branches = true;
-            let bytes = i64_array(o, "fBasketBytes")?;
-            o.member("fBasketSeek")?;
-            for (i, seek) in i64_array(o, "fBasketSeek")?.into_iter().enumerate() {
-                let nbytes = bytes.get(i).and_then(|&n| u32::try_from(n).ok());
-                if let Ok(at @ 1..) = u64::try_from(seek) {
-                    out.push((FileOffset::new(at), nbytes.unwrap_or(0)));
-                }
-            }
+            out.push(o);
         }
         values.extend(o.members().map(|(_, value)| value));
         while let Some(value) = values.pop() {
@@ -603,15 +720,17 @@ pub(super) fn baskets_in(object: &DynObject) -> Result<Records> {
                     if class.starts_with("TBranch") || names_a_branch(bytes) {
                         return Err(hidden(class));
                     }
-                    undecoded = Some(class);
+                    // A class named before is not named again, but referred to.
+                    if tags.is_none_or(|tags| bytes.windows(4).any(|w| tags.contains(w))) {
+                        undecoded = Some(class);
+                    }
                 }
                 _ => {}
             }
         }
     }
     match undecoded {
-        // A class named before is not named again, but referred to.
-        Some(class) if branches => Err(hidden(class)),
+        Some(class) if !out.is_empty() => Err(hidden(class)),
         _ => Ok(out),
     }
 }
@@ -634,6 +753,79 @@ mod tests {
         }
         let ends = |c: Candidate| (c.place.first.get(), c.place.last.get());
         found.unused().map(ends).collect()
+    }
+
+    /// Of the numbers in what is not decoded, a class's tag is one only after
+    /// the count of an object that ends there, and an object's only if it is
+    /// before, and no branch or leaf.
+    #[test]
+    fn pointers_are_told_from_numbers() {
+        const COUNT: u32 = BYTE_COUNT_MASK;
+        let found = |part: [u32; 3]| {
+            let bytes: Vec<u8> = part.iter().flat_map(|w| w.to_be_bytes()).collect();
+            // A leaf at 0, a TFoo at 14, the part at 27, a TFoo at 39.
+            let object = [
+                &b"\x40\0\0\x0a\xff\xff\xff\xffTLeaf\0"[..],
+                b"\x40\0\0\x09\xff\xff\xff\xffTFoo\0",
+                &bytes,
+                b"\x40\0\0\x04\x80\0\0\x78",
+            ]
+            .concat();
+            let class = "CoTable".to_owned();
+            let tree = DynObject::new("TTree").with("fUserInfo", Value::Opaque { class, bytes });
+            let mut numbers: Vec<u32> = Pointers::of(&tree, &object, 100).0.into_keys().collect();
+            numbers.sort_unstable();
+            numbers
+        };
+        let [leaf, before, after] = [102, 116, 141];
+        let [leaf_tag, tag] = [106, 120].map(|place| CLASS_MASK | place);
+        assert_eq!(found([before, 0, 0]), [before]);
+        assert_eq!(found([0, 0, before]), [before]);
+        for number in [leaf, after, 7] {
+            assert!(found([number, 0, 0]).is_empty(), "{number}");
+        }
+        for (count, to) in [(8, tag), (4, tag), (8, leaf_tag)] {
+            assert_eq!(found([COUNT | count, to, 0]), [to], "{count}");
+        }
+        for count in [0, 8, COUNT | 3, COUNT | 9, COUNT | CLASS_MASK | 8] {
+            assert!(found([count, tag, 0]).is_empty(), "{count}");
+        }
+        assert_eq!(found([tag, 0, 0]), [0; 0]);
+    }
+
+    /// The list of the user info, after those of the aliases and the friends
+    /// if the tree has them, is not taken for what a number points to; another
+    /// list is, and the object the number is in.
+    #[test]
+    fn numbers_do_not_point_to_the_user_info() {
+        // Lists at 0 and 14; an object at 22, whose part not decoded is at 38.
+        let bytes: Vec<u8> = [102_u32, 116, 124]
+            .iter()
+            .flat_map(|w| w.to_be_bytes())
+            .collect();
+        let object = [
+            &b"\x40\0\0\x0a\xff\xff\xff\xffTList\0"[..],
+            b"\x40\0\0\x18\x80\0\0\x6a",
+            b"\x40\0\0\x18\xff\xff\xff\xffCoTable\0",
+            &bytes,
+        ]
+        .concat();
+        let class = "CoTable".to_owned();
+        let part = Value::Opaque { class, bytes };
+        let list = || Value::Object(Box::new(DynObject::new("TList")));
+        for (aliases, friends, expected) in [
+            (Value::Null, Value::Null, [116, 124]),
+            (list(), Value::Null, [102, 124]),
+            (Value::Null, list(), [102, 124]),
+        ] {
+            let tree = DynObject::new("TTree")
+                .with("fAliases", aliases)
+                .with("fFriends", friends)
+                .with("fUserInfo", part.clone());
+            let mut numbers: Vec<u32> = Pointers::of(&tree, &object, 100).0.into_keys().collect();
+            numbers.sort_unstable();
+            assert_eq!(numbers, expected);
+        }
     }
 
     /// A record is in use if a byte of it is, and records that overlap are
@@ -697,7 +889,7 @@ mod tests {
                     .with("fUserInfo", Value::List(vec![object(inner.clone()), extra])),
             )
         };
-        let mut found = baskets_in(&tree(Value::Null)).expect("read");
+        let mut found = baskets_in(&tree(Value::Null), None).expect("read");
         found.sort_unstable();
         let places = [100, 101, 200, 201, 300, 301];
         assert_eq!(
@@ -709,22 +901,39 @@ mod tests {
             bytes: bytes.to_vec(),
         };
         for known in ["TBasket", "TTreeIndex"] {
-            assert!(baskets_in(&tree(opaque(known, b"x"))).is_ok(), "{known}");
+            assert!(
+                baskets_in(&tree(opaque(known, b"x")), None).is_ok(),
+                "{known}"
+            );
         }
-        let e = baskets_in(&tree(opaque("Mine", b"x"))).expect_err("may be a tree");
+        let e = baskets_in(&tree(opaque("Mine", b"x")), None).expect_err("may be a tree");
         assert_eq!(
             e.to_string(),
-            "an object of class Mine that is not decoded may hold a tree"
+            "an object of class Mine that is not decoded may hold a tree: give a decoder of its \
+             class (`ReadOptions::decoders`)"
         );
+        // It has none that refers to no class of the branches there.
+        let tags = HashSet::from([[0x80, 0, 1, 2]]);
+        let refers = |bytes: &[u8]| baskets_in(&tree(opaque("Mine", bytes)), Some(&tags)).is_err();
+        assert!(refers(b"a\x80\x00\x01\x02b"));
+        assert!(!refers(b"a\x80\x00\x01\x03b"));
+        assert!(refers(b"\xff\xff\xff\xffTBranch\0"));
         // With no branch before it, one would be named.
         let alone = |bytes: &[u8]| {
-            baskets_in(&DynObject::new("TList").with("a", opaque("Mine", bytes))).is_ok()
+            baskets_in(
+                &DynObject::new("TList").with("a", opaque("Mine", bytes)),
+                None,
+            )
+            .is_ok()
         };
         assert!(alone(b"TBranch, \xff\xff\xff\xffTBox"));
         assert!(!alone(b"..\xff\xff\xff\xffTBranch\0"));
         assert!(!alone(b"..\xff\xff\xff\xffTLeafI\0"));
         let one = DynObject::new("TList").with("a", opaque("TBranchObject", b""));
-        assert!(baskets_in(&one).is_err());
-        assert!(baskets_in(&DynObject::new("TBranch")).is_err(), "no places");
+        assert!(baskets_in(&one, None).is_err());
+        assert!(
+            baskets_in(&DynObject::new("TBranch"), None).is_err(),
+            "no places"
+        );
     }
 }

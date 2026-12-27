@@ -45,7 +45,7 @@ fn counting(n: usize) -> Vec<f64> {
 
 #[test]
 fn reads_uproot_histograms() {
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
 
     let h: Hist1<f64> = file.get("h_d").expect("TH1D");
     assert_eq!(h.title(), "a TH1D");
@@ -122,7 +122,7 @@ fn written_objects_read_back() {
         .with_values_flow(vec![0, 0, 1, 0, 0])
         .expect("cells");
 
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("h_pt", &pt).expect("write");
     f.put("h_eta_phi", &eta).expect("write");
     f.put("counts", &counts).expect("write");
@@ -132,7 +132,7 @@ fn written_objects_read_back() {
     f.put("counts", &counts).expect("write");
     f.finish().expect("write");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let keys: Vec<String> = file
         .keys()
         .map(|k| format!("{};{} {}", k.name(), k.cycle(), k.class_name()))
@@ -201,10 +201,10 @@ fn written_objects_read_back() {
 
 #[test]
 fn objects_read_from_a_file_are_written_back_unchanged() {
-    let source = File::open(fixture(), ReadOptions::new()).expect("open");
+    let source = File::open(fixture()).expect("open");
     let dir = TempDir::new("copy");
     let path = dir.path("copy.root");
-    let out = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let out = FileWriter::create(&path).expect("create");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
         out.put(name, &source.get_dyn(name).expect("read"))
             .expect("put");
@@ -215,7 +215,7 @@ fn objects_read_from_a_file_are_written_back_unchanged() {
     out.put("typed", &h).expect("put typed");
     out.finish().expect("close");
 
-    let copy = File::open(&path, ReadOptions::new()).expect("open copy");
+    let copy = File::open(&path).expect("open copy");
     for name in ["h_d", "h_f", "h_i", "h2_d", "h2_f", "note"] {
         assert_eq!(
             copy.get_dyn(name).expect("reread"),
@@ -256,22 +256,19 @@ fn describes(infos: &[StreamerInfo], class: &str) -> bool {
 /// of the crate's own.
 #[test]
 fn an_object_read_takes_the_descriptions_only_its_file_has() {
-    let src = File::open(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_loops.root"),
-        ReadOptions::new(),
-    )
-    .expect("open");
+    let src = File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_loops.root"))
+        .expect("open");
     let spline: DynObject = src.get("s3").expect("s3");
     let theirs = src.streamer_infos().expect("theirs");
     assert!(describes(&theirs, "TArrayF"));
 
     let dir = TempDir::new("closure");
     let path = dir.path("spline.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     f.put("s3", &spline).expect("put");
     f.finish().expect("finish");
 
-    let ours = File::open(&path, ReadOptions::new())
+    let ours = File::open(&path)
         .expect("open")
         .streamer_infos()
         .expect("ours");
@@ -286,10 +283,7 @@ fn an_object_read_takes_the_descriptions_only_its_file_has() {
             );
         }
     }
-    let back: DynObject = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .get("s3")
-        .expect("s3 back");
+    let back: DynObject = File::open(&path).expect("open").get("s3").expect("s3 back");
     assert_eq!(back, spline);
 }
 
@@ -298,7 +292,7 @@ fn an_object_read_takes_the_descriptions_only_its_file_has() {
 #[test]
 fn objects_read_as_row_values_are_written_again() -> rhizoid_io::Result<()> {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_user_tree.root");
-    let tree = File::open(data, ReadOptions::new())?.tree("t")?;
+    let tree = File::open(data)?.tree("t")?;
     let (event,) = tree
         .rows_of::<(Value,)>(["event."])?
         .next()
@@ -308,10 +302,10 @@ fn objects_read_as_row_values_are_written_again() -> rhizoid_io::Result<()> {
 
     let dir = TempDir::new("row-values");
     let path = dir.path("values.root");
-    let f = FileWriter::create(&path, WriteOptions::new())?;
+    let f = FileWriter::create(&path)?;
     f.put("event", event)?;
     f.finish()?;
-    let file = File::open(&path, ReadOptions::new())?;
+    let file = File::open(&path)?;
     assert_eq!(
         file.root().key("event", None).expect("event").class_name(),
         "UserEvent"
@@ -326,8 +320,10 @@ fn reproducible_object_files_are_byte_identical() {
         std::fs::create_dir_all(dir.path(sub)).expect("dir");
         let path = dir.path(sub).join("h.root");
         let h = Hist1::<f64>::new("h", "t", Axis::uniform(10, 0.0, 1.0).expect("x"));
-        let f =
-            FileWriter::create(&path, WriteOptions::default().reproducible(true)).expect("open");
+        let f = WriteOptions::default()
+            .reproducible(true)
+            .create(&path)
+            .expect("open");
         f.put("h", &h).expect("write");
         f.finish().expect("write");
         std::fs::read(path).expect("read")
@@ -338,7 +334,7 @@ fn reproducible_object_files_are_byte_identical() {
 #[test]
 fn put_rejects_what_it_cannot_write() {
     let dir = TempDir::new("reject");
-    let out = FileWriter::create(dir.path("x.root"), WriteOptions::new()).expect("create");
+    let out = FileWriter::create(dir.path("x.root")).expect("create");
     let unknown = DynObject::new("MyClass").with("fX", 1);
     assert_eq!(
         out.put("x", &unknown).expect_err("unknown class").kind(),
@@ -394,7 +390,7 @@ fn put_rejects_what_it_cannot_write() {
     // A failed put leaves the file writable.
     out.put("ok", &note).expect("put");
     out.finish().expect("close");
-    let file = File::open(dir.path("x.root"), ReadOptions::new()).expect("open");
+    let file = File::open(dir.path("x.root")).expect("open");
     assert_eq!(file.keys().count(), 1);
 }
 
@@ -441,7 +437,7 @@ fn uproot_cross_check_objects() {
 
     // uproot wrote the fixture: we read what uproot reads.
     let theirs = uproot_dump(&python, &fixture());
-    let file = File::open(fixture(), ReadOptions::new()).expect("open");
+    let file = File::open(fixture()).expect("open");
     for (key, values, sumw2) in [
         (
             "h_d;1",
@@ -501,7 +497,7 @@ fn uproot_cross_check_objects() {
     )
     .with_values_flow((0..5).map(|_| next() as f32).collect())
     .expect("cells");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("h1", &h1).expect("write");
     f.put("h2", &h2).expect("write");
     f.put("hf", &hf).expect("write");
@@ -588,13 +584,16 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
         assert!(e.to_string().contains("in key `deep`"), "{e}");
     };
     // In a debug build, refused; in a release build, perhaps not.
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let put = f.put("deep", &deep);
     if cfg!(debug_assertions) || put.is_err() {
         refused(put.expect_err("refused"), "WriteOptions::deep_threads");
     }
     f.abort().expect("abort");
-    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(&path)
+        .expect("create");
     f.put("deep", &deep).expect("written on threads of its own");
     f.finish().expect("finish");
 
@@ -609,7 +608,7 @@ fn objects_nested_deep_are_read_on_threads_only_when_asked() {
             on.lock().expect("lock").push((here.id(), name));
             Ok(Value::Null)
         });
-        let file = File::open(&path, options.decoders(decoders)).expect("open");
+        let file = options.decoders(decoders).open(&path).expect("open");
         let read = file.get_dyn("deep");
         let seen = seen.lock().expect("lock").clone();
         (read, seen)
@@ -651,13 +650,16 @@ fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
 
     let dir = TempDir::new("deep-thread-limit");
     let path = dir.path("wide.root");
-    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(&path)
+        .expect("create");
     f.put("wide", &wide_deep_lists(250, 100))
         .expect("written on threads of its own");
     f.finish().expect("finish");
     let read = |limits: ReadLimits| {
         let options = ReadOptions::new().deep_threads(true).limits(limits);
-        File::open(&path, options).expect("open").get_dyn("wide")
+        options.open(&path).expect("open").get_dyn("wide")
     };
     assert_eq!(read(ReadLimits::new()).expect("default").class(), "TList");
     let e = read(ReadLimits::new().max_deep_threads(50)).expect_err("50 threads");
@@ -675,7 +677,7 @@ fn objects_nested_deep_start_at_most_the_threads_of_the_limit() {
     let options = ReadOptions::new()
         .limits(ReadLimits::new().max_deep_threads(50))
         .deep_threads(true);
-    let file = File::open(&path, options).expect("open");
+    let file = options.open(&path).expect("open");
     assert_eq!(
         file.get_dyn("wide").expect_err("50 threads").kind(),
         ErrorKind::LimitExceeded
@@ -690,17 +692,20 @@ fn tree_of_deep_user_info(dir: &TempDir, path: &Path) {
     use rhizoid_io::columnar::{Column, Scalars};
 
     let empty = dir.path("empty.root");
-    let f = FileWriter::create(&empty, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&empty).expect("create");
     let x = Column::Values(Scalars::I32(Vec::new()));
     f.put_tree("t", [("x", x)], TreeOptions::new())
         .expect("tree");
     f.finish().expect("finish");
-    let mut tree = File::open(&empty, ReadOptions::new())
+    let mut tree = File::open(&empty)
         .expect("open")
         .get_dyn("t")
         .expect("tree");
     tree.set("fUserInfo", Value::Object(Box::new(deep_lists(250))));
-    let f = FileWriter::create(path, WriteOptions::new().deep_threads(true)).expect("create");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(path)
+        .expect("create");
     f.put("t", &tree).expect("written on threads of its own");
     f.finish().expect("finish");
 }
@@ -716,7 +721,7 @@ fn updates_of_objects_nested_deep_take_threads_only_when_asked() {
     let path = dir.path("deep.root");
     tree_of_deep_user_info(&dir, &path);
     let option = "UpdateOptions::deep_threads(true)";
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+    let f = FileWriter::update(&path).expect("update");
     let removed = f.remove("t");
     if cfg!(debug_assertions) || removed.is_err() {
         refused(&removed.expect_err("refused"), option, "read");
@@ -727,12 +732,18 @@ fn updates_of_objects_nested_deep_take_threads_only_when_asked() {
     }
     f.abort().expect("abort");
 
-    let f = FileWriter::update(&path, UpdateOptions::new().deep_threads(true)).expect("update");
+    let f = UpdateOptions::new()
+        .deep_threads(true)
+        .update(&path)
+        .expect("update");
     f.remove("t").expect("read on threads of its own");
     f.put("deep", &deep_lists(250))
         .expect("written on threads of its own");
     f.finish().expect("finish");
-    let file = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open(&path)
+        .expect("open");
     assert!(!file.contains("t"));
     assert_eq!(file.get_dyn("deep").expect("deep").class(), "TList");
 }
@@ -751,13 +762,13 @@ fn merges_and_compactions_of_objects_nested_deep_take_threads_only_when_asked() 
     let out = dir.path("out.root");
     let deep = || ReadOptions::new().deep_threads(true);
     let user_info = |path: &Path| {
-        let file = File::open(path, deep()).expect("open");
+        let file = deep().open(path).expect("open");
         let tree = file.get_dyn("t").expect("tree");
         tree.get("fUserInfo").expect("user info").clone()
     };
     let want = user_info(&a);
 
-    let merged = merge([&a, &b], &out, MergeOptions::new());
+    let merged = merge([&a, &b], &out);
     if cfg!(debug_assertions) || merged.is_err() {
         let e = merged.expect_err("refused");
         refused(
@@ -766,10 +777,13 @@ fn merges_and_compactions_of_objects_nested_deep_take_threads_only_when_asked() 
             "handle",
         );
     }
-    merge([&a, &b], &out, MergeOptions::new().read(deep())).expect("merged");
+    MergeOptions::new()
+        .read(deep())
+        .merge([&a, &b], &out)
+        .expect("merged");
     assert_eq!(user_info(&out), want);
 
-    let compacted = compact(&a, &out, CompactOptions::new());
+    let compacted = compact(&a, &out);
     if cfg!(debug_assertions) || compacted.is_err() {
         let e = compacted.expect_err("refused");
         refused(
@@ -778,7 +792,10 @@ fn merges_and_compactions_of_objects_nested_deep_take_threads_only_when_asked() 
             "handle",
         );
     }
-    compact(&a, &out, CompactOptions::new().read(deep())).expect("compacted");
+    CompactOptions::new()
+        .read(deep())
+        .compact(&a, &out)
+        .expect("compacted");
     assert_eq!(user_info(&out), want);
 }
 
@@ -814,7 +831,7 @@ fn records_nested_deep_in_a_tree_take_threads_only_when_asked() {
     };
     let dir = TempDir::new("deep-records");
     let path = dir.path("deep.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let put = f.put_tree("t", [("v", column())], TreeOptions::new());
     if cfg!(debug_assertions) || put.is_err() {
         refused(
@@ -824,11 +841,17 @@ fn records_nested_deep_in_a_tree_take_threads_only_when_asked() {
         );
     }
     f.abort().expect("abort");
-    let f = FileWriter::create(&path, WriteOptions::new().deep_threads(true)).expect("create");
+    let f = WriteOptions::new()
+        .deep_threads(true)
+        .create(&path)
+        .expect("create");
     f.put_tree("t", [("v", column())], TreeOptions::new())
         .expect("written on threads of its own");
     f.finish().expect("finish");
-    let file = File::open(&path, ReadOptions::new().deep_threads(true)).expect("open");
+    let file = ReadOptions::new()
+        .deep_threads(true)
+        .open(&path)
+        .expect("open");
     let read = file.tree("t").expect("tree").read("v", ..).expect("read");
     let Column::Objects(entries) = read else {
         unreachable!("objects: {read:?}")
@@ -870,7 +893,7 @@ mod corrupted {
                 }
             }
             on_small_stack(format!("corrupted objects, flips {flips:x?}"), move || {
-                let Ok(file) = File::from_source(bytes, small_stack::options()) else {
+                let Ok(file) = small_stack::options().open_source(bytes) else {
                     return;
                 };
                 let names: Vec<String> = file.keys().map(|k| k.name().to_owned()).collect();
@@ -891,7 +914,7 @@ mod corrupted {
 fn objects_of_classes_not_described_are_kept_undecoded() {
     let dir = TempDir::new("undescribed");
     let path = dir.path("u.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("s", &StringObject::new("kept")).expect("write");
     f.finish().expect("write");
     // The class renamed where the key names it (its descriptions are
@@ -906,7 +929,7 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
     }
     assert!(renamed > 0);
     std::fs::write(&path, &bytes).expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let raw = file.root().read_raw("s").expect("raw");
     match file.get::<Value>("s").expect("kept") {
         Value::Opaque { class, bytes } => {
@@ -933,7 +956,7 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
         );
     }
     // Refused, it is not reported as kept.
-    let refused = File::open(&path, ReadOptions::new()).expect("open");
+    let refused = File::open(&path).expect("open");
     refused.get_dyn("s").expect_err("not an object");
     assert!(
         refused.diagnostics().is_empty(),
@@ -948,11 +971,10 @@ fn objects_of_classes_not_described_are_kept_undecoded() {
 fn damaged_objects_of_keys_are_not_kept() {
     let dir = TempDir::new("damaged");
     let path = dir.path("d.root");
-    let f = FileWriter::create(
-        &path,
-        WriteOptions::default().compression(rhizoid_io::Compression::NONE),
-    )
-    .expect("create");
+    let f = WriteOptions::default()
+        .compression(rhizoid_io::Compression::NONE)
+        .create(&path)
+        .expect("create");
     f.put("s", &StringObject::new("a string long enough"))
         .expect("write");
     f.finish().expect("write");
@@ -966,7 +988,7 @@ fn damaged_objects_of_keys_are_not_kept() {
     let count = at - 17;
     bytes[count..count + 4].copy_from_slice(&0x4000_ffff_u32.to_be_bytes());
     std::fs::write(&path, &bytes).expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let e = file.get::<Value>("s").expect_err("damaged");
     assert_ne!(e.kind(), ErrorKind::Unsupported, "{e}");
 }
@@ -980,7 +1002,7 @@ fn keys_of_undescribed_classes_in_a_real_file_are_kept() {
     let Some(path) = corpus::file("uproot-issue-607.root", &["streamers"]) else {
         return;
     };
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     match file.get::<Value>("run").expect("kept") {
         Value::Opaque { class, bytes } => {
             assert_eq!(class, "MGTRun");

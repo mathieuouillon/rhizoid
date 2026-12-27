@@ -7,12 +7,12 @@ All notable changes, per release.
 ### Added
 
 - **A failed rerun can keep the earlier output.** With
-  `WriteOptions::replace_on_finish(true)`, `FileWriter::create` writes
+  `WriteOptions::replace_on_finish(true)`, `WriteOptions::create` writes
   `.NAME.rhizoid-new` beside the file, and `finish` renames it over the
   file, which is as it was until then, and after an error, an `abort`, a
   drop or a panic. The default is unchanged: `create` empties the file at
   once, which the quick start and the README now say.
-  `FileWriter::create_in` refuses the option (`Unsupported`).
+  `WriteOptions::create_in` refuses the option (`Unsupported`).
 - **RNTuple fields ROOT 6.40 and later write.** Collections stored from a
   struct of arrays (SoA fields, format 1.0.2) read as the `std::vector` of
   their record type that is on disk, and sub-fields a schema extension adds
@@ -53,6 +53,42 @@ All notable changes, per release.
 
 ### Changed
 
+- **Files open without options.** `File::open("a.root")`, and
+  `ReadOptions::new().limits(l).open("a.root")` when something is set, as
+  `std::fs::File` and `OpenOptions` do. The same for `open_url`,
+  `from_source` (`ReadOptions::open_source`), `open_async`,
+  `open_local_async`, `Chain::open` and `glob` (`ReadOptions::open_chain`,
+  `glob_chain`), `FileWriter::create`, `create_in`, `update`, `update_in`
+  and `update_xrootd`, `merge` and `compact`. 2.0.0 made options an
+  argument of these, and most calls in the docs gave only `new()`. Trees,
+  `RNTuple`s, sources and sinks take theirs as before.
+  **Do not take the compiler's advice to remove the argument where it sets
+  something**: a file would be read with the default limits. Start from the
+  options instead.
+- **The columns of a batch are read in parallel** with the `rayon` feature:
+  by `reader().build()`, `rows`, `read_columns` and the async streams, of
+  trees, `RNTuple`s and chains. Only the baskets of one branch were
+  unpacked together, which is of no use in files that have one for each
+  branch and cluster, as CMS's. On 8 threads of a Ryzen 7 9700X, 200
+  branches of 32,000 events of a CMS file take 0.19 s instead of 0.69 s,
+  26 of 1.2 million of an LHCb file 84 ms instead of 350 ms, and all 863 of
+  an ATLAS file 2.6 s instead of 4.8 s, with a peak of 590 MB of memory
+  instead of 230 MB. Values and errors are the same. Each thread holds the
+  stored bytes and an unpacked basket of its column, the baskets no more
+  than `ReadLimits::max_object_bytes` together. `par_batches` does so when
+  there are fewer batches than threads.
+- **Small batches of a tree read each basket once.** A reader of a tree
+  (`reader().build()`, `rows`, of a chain too, and the async streams) keeps
+  the basket of each branch that a batch ends inside of for the next one,
+  as that of an `RNTuple` keeps its pages. It unpacked it again, and
+  fetched it again, for each batch that held part of it. 200 branches of
+  32,000 events of a CMS file, in batches of 1,000, take 1.0 s instead of
+  3.1 s (one thread of a Ryzen 7 9700X, 104 MB unpacked instead of 312 MB).
+  The cost is the memory of one unpacked basket for each branch read, and
+  two while a batch goes from one to the next, of no more than
+  `ReadLimits::max_object_bytes` together, until the last batch.
+  `par_batches` and `par_rows` keep none. The async streams of an `RNTuple`,
+  and the readers of a chain of them, now keep their pages too.
 - **A column of lists is a `Vec<T>`**, as in a row:
   `tree.column::<Vec<f32>>("Muon_pt")` in place of `Jagged<f32>`, which is
   gone. It still gives a `JaggedVec<f32>`. Listings, errors and the command
@@ -121,6 +157,55 @@ All notable changes, per release.
 
 ### Fixed
 
+- **References in copied objects name the object they did.** `merge` and
+  `copy_from` left the number of the process (`TProcessID`) of a `TRef`, a
+  `TRefArray` or an object referred to as it was in its file, where another
+  file's process may have it in the new one: of two files with an object and a
+  reference each, both references gave one object. The number is now
+  rewritten, and the process brought, once, if the file has it not, as `hadd`
+  does. An object not all decoded is refused (`Unsupported`) if its file's
+  processes have other numbers there, and so is a tree that holds one in its
+  user info. A reference to an object of a process that its file has not still
+  names nothing. A reference to a merged tree, or to what its user info holds,
+  still names it if it is of the first file, whose tree is the one kept. A
+  tree with references is copied by `copy_from` with its processes, or refused
+  where they have other numbers, as ROOT takes those in a basket as they are;
+  and `merge` gives the processes of the first tree the first numbers,
+  whatever comes before it. `copy_from` copies a `ProcessID` key under the
+  next free number, or not at all if the file has that process.
+- **`compact`, `copy_from` and `merge` copy the baskets of a tree in a list**,
+  or in another object, and `compact` and `copy_from` those of a tree in
+  another tree's user info. The copy named the places the baskets had in the
+  old file, where the new one has something else, and nothing said so. Refused
+  (`Unsupported`): merging a tree with another in its user info, a tree in a
+  list with baskets in another file, and an object with a part that is not
+  decoded and refers to a class of branches. Objects are now unpacked to be
+  looked into; baskets and pages are still not. One past
+  `ReadLimits::max_object_bytes` is then refused; the command line has
+  `--max-object-bytes` to allow it. A list copied within the file it is in no
+  longer shares its tree's baskets with it.
+- `compact`, `copy_from` and `merge` refuse a tree whose branches keep baskets
+  with references in another file (`TBranch::SetFile`), if that file has
+  processes (`TProcessID`s) that the tree's has not: the references were lost,
+  or named other objects. So is a tree with a branch of `TRef`s or
+  `TRefArray`s whose process no file has any more, where there are others:
+  `copy_from` and `merge` left it naming their objects. A tree with
+  collections of them, which may be empty, is copied. Only a tree with a table
+  of references was refused, and that even if both files had the same
+  processes.
+- `merge` refuses a tree with an object that is not decoded in its user info,
+  if that object names a class or another object by its place in the tree's
+  key and the place changes: of two pointers to objects of one class, ROOT
+  read the second as null. `compact` and `copy_from` do so for a tree they
+  write again, one with baskets in another file. A pointer to a branch, a leaf
+  or the user info list of the tree is not noticed.
+- A list with an object that is not decoded, and after it one whose class was
+  first named inside that object, is read: it was an error (`reference to
+  unknown class tag`).
+- `merge` refuses a branch that is signed in one file and unsigned in
+  another (`x/I` and `x/i`), as it does other branches that differ: it
+  joined them, and 4,000,000,000 read as −294,967,296. ROOT's `hadd` still
+  joins them.
 - An update of a file with free space that has no marker (some of ATLAS's
   files, and those of uproot) dropped that space, and all the free space
   after it, from the file's list, and `File::check` could then refuse the

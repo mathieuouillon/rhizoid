@@ -128,7 +128,7 @@ fn file_url(path: &Path) -> String {
 /// `x` of the tree of `tree`, read with `options`; `y`, in the tree's file,
 /// reads whatever `x`'s says.
 fn read_x(options: ReadOptions, tree: &Path) -> rhizoid_io::Result<Vec<i32>> {
-    let file = File::open(tree, options)?;
+    let file = options.open(tree)?;
     let tree = file.tree("paths")?;
     assert_eq!(
         tree.column::<f64>("y")?.read(..)?,
@@ -195,7 +195,7 @@ fn allowed_directories_are_read() {
     // A name next to the tree's file, with a directory allowed elsewhere.
     let next_to =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_unread_elsewhere.root");
-    let file = File::open(next_to, options()).expect("open");
+    let file = options().open(next_to).expect("open");
     let x = file
         .tree("elsewhere")
         .expect("tree")
@@ -518,10 +518,32 @@ fn urls_under_an_allowed_prefix_are_read() {
     );
 }
 
+/// The file a tree names by URL is opened with the options of the tree's:
+/// one that was not closed is recovered, or refused by a strict reader.
+#[cfg(feature = "http")]
+#[test]
+fn a_file_named_by_url_is_opened_with_the_same_options() {
+    let tree = std::fs::read(fixture().join("trees/root_paths.root")).expect("read");
+    let mut cut = std::fs::read(baskets()).expect("read");
+    cut.truncate(cut.len() - 1);
+    let server = support::server::Server::start(vec![
+        ("trees/root_paths.root".to_owned(), tree),
+        ("baskets/root_paths_baskets.root".to_owned(), cut),
+    ]);
+    let url = server.url("trees/root_paths.root");
+    let allowed =
+        || ReadOptions::new().other_files(OtherFiles::new().url_prefix(server.url("baskets")));
+    assert_eq!(read_url(allowed(), &url).expect("recovered"), want_x());
+    let strict = allowed().strictness(rhizoid_io::Strictness::Strict);
+    let e = read_url(strict, &url).expect_err("strict");
+    assert_eq!(e.kind(), ErrorKind::Strict, "{e}");
+}
+
 /// `x` of the tree at `url`, read with `options`.
 #[cfg(feature = "http")]
 fn read_url(options: ReadOptions, url: &str) -> rhizoid_io::Result<Vec<i32>> {
-    File::open_url(url, options)?
+    options
+        .open_url(url)?
         .tree("paths")?
         .column::<i32>("x")?
         .read(..)
@@ -636,8 +658,8 @@ fn merges_and_compactions_read_other_files_as_allowed() {
         tree.display()
     );
     for e in [
-        rhizoid_io::merge([&tree], &to, MergeOptions::new()).expect_err("refused"),
-        rhizoid_io::compact(&tree, &to, CompactOptions::new()).expect_err("refused"),
+        rhizoid_io::merge([&tree], &to).expect_err("refused"),
+        rhizoid_io::compact(&tree, &to).expect_err("refused"),
     ] {
         assert_eq!(e.kind(), ErrorKind::Unsupported, "{e}");
         assert_eq!(e.to_string(), refused);
@@ -646,13 +668,17 @@ fn merges_and_compactions_read_other_files_as_allowed() {
     let allowed =
         || ReadOptions::new().other_files(OtherFiles::new().directory(fixture().join("baskets")));
     let merged = dir.0.join("merged.root");
-    rhizoid_io::merge([&tree, &tree], &merged, MergeOptions::new().read(allowed()))
+    MergeOptions::new()
+        .read(allowed())
+        .merge([&tree, &tree], &merged)
         .expect("merged");
     let compacted = dir.0.join("compacted.root");
-    rhizoid_io::compact(&tree, &compacted, CompactOptions::new().read(allowed()))
+    CompactOptions::new()
+        .read(allowed())
+        .compact(&tree, &compacted)
         .expect("compacted");
     for (path, times) in [(&merged, 2), (&compacted, 1)] {
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         assert!(file.check().expect("check").is_ok());
         let object = format!("{:?}", file.get_dyn("paths").expect("tree"));
         assert!(!object.contains("root_paths_baskets"), "{object}");

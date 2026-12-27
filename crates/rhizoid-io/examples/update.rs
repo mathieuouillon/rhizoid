@@ -8,10 +8,7 @@
 #![expect(clippy::print_stdout, reason = "an example")]
 
 use rhizoid_io::objects::Named;
-use rhizoid_io::{
-    CompactOptions, File, FileWriter, IfExists, ReadOptions, Root, TreeOptions, UpdateOptions,
-    WriteOptions,
-};
+use rhizoid_io::{File, FileWriter, IfExists, Root, TreeOptions};
 
 #[derive(Root)]
 struct Sample {
@@ -45,7 +42,7 @@ fn add_hour(f: &FileWriter, hour: u16) -> rhizoid_io::Result<()> {
 
 fn main() -> rhizoid_io::Result<()> {
     let path = std::env::temp_dir().join("rhizoid-example-update.root");
-    let f = FileWriter::create(&path, WriteOptions::new())?;
+    let f = FileWriter::create(&path)?;
     f.tree::<Sample>("samples", TreeOptions::new())?.finish()?;
     f.finish()?;
 
@@ -53,7 +50,7 @@ fn main() -> rhizoid_io::Result<()> {
         // Each update is finished if it all went well, and aborted if not:
         // `?` alone would drop it, leaving what it appended past the end of
         // the file until the next update.
-        let f = FileWriter::update(&path, UpdateOptions::new())?;
+        let f = FileWriter::update(&path)?;
         match add_hour(&f, hour) {
             Ok(()) => f.finish()?,
             Err(e) => {
@@ -61,32 +58,30 @@ fn main() -> rhizoid_io::Result<()> {
                 return Err(e);
             }
         }
-        let n = File::open(&path, ReadOptions::new())?
-            .tree("samples")?
-            .len();
+        let n = File::open(&path)?.tree("samples")?.len();
         println!("hour {hour}: {n} entries");
     }
 
     // An update that is aborted: the file is as it was.
-    let f = FileWriter::update(&path, UpdateOptions::new())?;
+    let f = FileWriter::update(&path)?;
     f.put("never/a", &Named::new("a", "never"))?;
     f.abort()?;
 
-    let file = File::open(&path, ReadOptions::new())?;
+    let file = File::open(&path)?;
     println!("a trace of it: {}", file.contains("never/a"));
     let report = file.check()?;
     println!("{} records, sound: {}", report.records, report.is_ok());
 
     // What is removed, by its path, leaves space that later updates use. A
     // copy without it is shorter.
-    let f = FileWriter::update(&path, UpdateOptions::new())?;
+    let f = FileWriter::update(&path)?;
     f.remove("notes/hour0")?;
     f.remove("notes/hour1")?;
     f.finish()?;
     let compact = path.with_extension("compact.root");
-    let len = rhizoid_io::compact(&path, &compact, CompactOptions::new())?;
+    let len = rhizoid_io::compact(&path, &compact)?;
     let before = std::fs::metadata(&path)?.len();
-    let file = File::open(&compact, ReadOptions::new())?;
+    let file = File::open(&compact)?;
     println!("{before} bytes, {len} compacted");
     println!(
         "{} samples, notes of hour 0: {}, of hour 2: {}",

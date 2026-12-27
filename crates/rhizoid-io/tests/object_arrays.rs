@@ -4,11 +4,11 @@
 
 use std::path::Path;
 
-use rhizoid_io::{DynObject, File, ReadOptions, Value};
+use rhizoid_io::{DynObject, File, Value};
 
 fn file() -> File {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_object_arrays.root");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 fn object(v: &Value) -> &DynObject {
