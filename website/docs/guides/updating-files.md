@@ -114,7 +114,9 @@ too.
 
 A tree that holds an object rhizoid reads but does not write (a `TMap`, a `TClonesArray`
 or a `TRefArray` in its user information) cannot be extended: `tree` says so
-(`Unsupported`), before any row is taken.
+(`Unsupported`), before any row is taken. Nor can one with an object there that is
+[not decoded](dynamic-objects.md#opaque-members) and holds a number that may be the
+place of another object, even if no entries are given: that place may change.
 
 Its index (`TTree::BuildIndex`) is dropped: it does not have the new entries, and ROOT,
 which keeps it, does not find them by it. Build it again with ROOT. Its table of references (`TTree::BranchRef`) keeps its rows,

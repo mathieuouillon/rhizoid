@@ -229,7 +229,7 @@ impl MergeOptions {
 /// [`compact`](super::compact) refuses, a tree that holds another tree (in
 /// its `fUserInfo`), an object not all decoded that may refer to a process
 /// whose number is another in the merged file, one in a tree's user info that
-/// names a class or an object by a place in the tree's key that changes, a
+/// may point to an object by a place in the tree's key that changes, a
 /// tree with a branch of `TRef` or `TRefArray` whose process its file has
 /// lost, if another has one, a branch with fewer entries than
 /// its tree in a file other than the last that adds entries to it (`hadd`

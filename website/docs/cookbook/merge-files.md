@@ -84,8 +84,8 @@ From a shell: `rhizoid merge all.root job*.root`.
   nothing. An object that is not all decoded, or a tree with one in its user info, is
   refused (`Unsupported`) if it may name one whose number changes: give the file of that
   tree first, or take the object out of the tree with ROOT. So is a tree with one that
-  names a class or an object by its place in the tree's key (of two pointers to objects of
-  one class, the second does), if the place changes. A pointer from such an object to a
+  points to another object by its place in the tree's key, if the place changes; a class
+  it names by its place is named by the new one. A pointer from such an object to a
   branch, a leaf or the user info list of the tree is not noticed, as its number is like
   any small integer: ROOT may then read another object or nothing. A number that happens
   to equal another such place is taken for a pointer, so an object with a large table of

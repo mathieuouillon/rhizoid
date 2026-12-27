@@ -180,7 +180,9 @@ impl<'f> DirWriter<'f> {
     /// same name again adds a new cycle (`h;2` next to `h;1`), as ROOT
     /// does.
     ///
-    /// The key's title is the object's title (`fTitle`), when it has one.
+    /// The key's title is the object's title (`fTitle`), when it has one. That
+    /// of a `TList`, a `THashList` or a `TObjArray` is its class's, as ROOT
+    /// gives it (`Doubly linked list`).
     ///
     /// # Errors
     ///
@@ -190,7 +192,10 @@ impl<'f> DirWriter<'f> {
     /// the object's class has no known description, if the file has the
     /// class in another layout at the same version, or for an object a
     /// decoder of a hand-written streamer read, or one holding it (copy its
-    /// key with [`copy_from`](Self::copy_from)); `InvalidInput` if a member
+    /// key with [`copy_from`](Self::copy_from)), or for a part that is not
+    /// decoded and may name an object that is not where it was, or was made
+    /// again from bytes that say a class by its place
+    /// ([`Value::Opaque`](crate::Value::Opaque)); `InvalidInput` if a member
     /// does not fit it; I/O errors.
     pub fn put<T: ToDyn + ?Sized>(&self, name: &str, object: &T) -> Result<()> {
         let (at, name) = self.place(name)?;

@@ -181,15 +181,16 @@ did, wherever the object goes: ROOT names a class once in a key and then says it
 its place, and rhizoid writes the new place. A pointer to another object is such a
 number too, but looks like any integer. If the number is the place of an object of the
 key, the value is written only where that object has not moved, and refused
-(`Unsupported`) elsewhere: copy the key with `copy_from`, or register a decoder. Bytes
-of your own are made with `.into()` from a `Vec<u8>`, and are refused if they say a
-class by its place, as nothing says which.
+(`Unsupported`) elsewhere, though it may be an integer, or a piece of other data: copy
+the key with `copy_from`, or register a decoder. Bytes of your own are made with
+`.into()` from a `Vec<u8>`, and are refused if they say a class by its place, as nothing
+says which.
 
-So is the object of a key of a class the file does not describe, or of a
-hand-written streamer rhizoid has no decoder for: `file.get::<Value>(name)`
-gives `Value::Opaque`, with a diagnostic, and walking the file does not stop
-there. `get_dyn` and typed models refuse it, saying why. Its bytes are laid
-out for its key: `copy_from`, `compact` and `merge` copy the key as it is. All
+The object of a key is kept as its bytes too, if the file does not describe its class,
+or if that has a hand-written streamer rhizoid has no decoder for:
+`file.get::<Value>(name)` gives `Value::Opaque`, with a diagnostic, and walking the
+file does not stop there. `get_dyn` and typed models refuse it, saying why. Its bytes
+are laid out for its key: `copy_from`, `compact` and `merge` copy the key as it is. All
 three refuse it if it may hold a tree (it names a class of branches), whose
 baskets would stay behind; `copy_from` and `merge`, if its file has processes
 (`TProcessID`s) that have other numbers in the new file, as a reference in it

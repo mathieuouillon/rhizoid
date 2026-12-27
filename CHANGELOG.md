@@ -56,7 +56,10 @@ All notable changes, per release.
 - **The `bytes` of `Value::Opaque` are an `Undecoded`**, not a `Vec<u8>`:
   they know what they name by its place in the key they were read from (see
   Fixed). It is read as a `[u8]`. Where a `Vec<u8>` is needed, write
-  `bytes.to_vec()`; where a value is made of one, `bytes.into()`.
+  `bytes.to_vec()`; where a value is made of one, `bytes.into()`. A value made
+  so is refused when it is written if its bytes say a class by its place: put
+  the value that was read, or a clone of it. Compare as slices
+  (`*bytes == *vec`).
 - **Files open without options.** `File::open("a.root")`, and
   `ReadOptions::new().limits(l).open("a.root")` when something is set, as
   `std::fs::File` and `OpenOptions` do. The same for `open_url`,
@@ -217,11 +220,10 @@ All notable changes, per release.
   of references was refused, and that even if both files had the same
   processes.
 - `merge` refuses a tree with an object that is not decoded in its user info,
-  if that object names a class or another object by its place in the tree's
-  key and the place changes: of two pointers to objects of one class, ROOT
-  read the second as null. `compact` and `copy_from` do so for a tree they
-  write again, one with baskets in another file. A pointer to a branch, a leaf
-  or the user info list of the tree is not noticed.
+  if that object points to another by its place in the tree's key and the place
+  changes: ROOT read another object, or none. `compact` and `copy_from` do so
+  for a tree they write again, one with baskets in another file. A pointer to
+  a branch, a leaf or the user info list of the tree is not noticed.
 - A list with an object that is not decoded, and after it one whose class was
   first named inside that object, is read: it was an error (`reference to
   unknown class tag`).
