@@ -836,8 +836,7 @@ mod tests {
             source,
             rhizoid_io::io::CoalesceOptions::new(),
         ));
-        let file =
-            rhizoid_io::File::from_source(source, rhizoid_io::ReadOptions::new()).expect("file");
+        let file = rhizoid_io::File::from_source(source).expect("file");
         assert_eq!(file.tree("events").expect("tree").len(), 1001);
     }
 

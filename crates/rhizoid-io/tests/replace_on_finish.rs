@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 
 use rhizoid_io::io::MemorySink;
 use rhizoid_io::objects::Named;
-use rhizoid_io::{
-    CompactOptions, ErrorKind, File, FileWriter, MergeOptions, ReadOptions, UpdateOptions,
-    WriteOptions,
-};
+use rhizoid_io::{ErrorKind, File, FileWriter, WriteOptions};
 
 struct Dir(PathBuf);
 
@@ -41,13 +38,13 @@ fn options() -> WriteOptions {
 
 /// A file that holds one key, `key`.
 fn write(path: &Path, key: &str, options: WriteOptions) -> rhizoid_io::Result<()> {
-    let f = FileWriter::create(path, options)?;
+    let f = options.create(path)?;
     f.put(key, &Named::new(key, "t"))?;
     f.finish()
 }
 
 fn keys(path: &Path) -> Vec<String> {
-    let file = File::open(path, ReadOptions::new()).expect("a file");
+    let file = File::open(path).expect("a file");
     assert_eq!(file.diagnostics(), []);
     file.keys().map(|k| k.name().to_owned()).collect()
 }
@@ -60,7 +57,7 @@ fn a_file_is_replaced_by_finish_and_not_before() {
     let (path, new) = dir.paths("f.root");
     for key in ["first", "second"] {
         let before = std::fs::read(&path).ok();
-        let f = FileWriter::create(&path, options()).expect("create");
+        let f = options().create(&path).expect("create");
         f.put(key, &Named::new(key, "t")).expect("put");
         assert!(new.exists());
         // Windows' lock keeps readers out.
@@ -70,17 +67,20 @@ fn a_file_is_replaced_by_finish_and_not_before() {
         f.finish().expect("finish");
         assert!(!new.exists());
         assert_eq!(keys(&path), [key]);
-        let file = File::open(&path, ReadOptions::new()).expect("open");
+        let file = File::open(&path).expect("open");
         assert_eq!(file.name(), "f.root");
     }
     // Without the option, it is emptied at once.
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     assert!(!new.exists());
     f.abort().expect("abort");
-    let file = File::open(&path, ReadOptions::new()).expect("recovered");
+    let file = File::open(&path).expect("recovered");
     assert_eq!(file.keys().count(), 0);
     // The option can be taken back.
-    let f = FileWriter::create(&path, options().replace_on_finish(false)).expect("create");
+    let f = options()
+        .replace_on_finish(false)
+        .create(&path)
+        .expect("create");
     assert!(!new.exists());
     f.finish().expect("finish");
 }
@@ -91,19 +91,19 @@ fn abort_leaves_the_file_as_it_was() {
     let dir = Dir::new("abort");
     let (path, new) = dir.paths("f.root");
     // Nothing there: nothing afterwards.
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.abort().expect("abort");
     assert!(!new.exists() && !path.exists());
 
     write(&path, "good", options()).expect("write");
     let good = std::fs::read(&path).expect("read");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.put("bad", &Named::new("bad", "t")).expect("put");
     f.abort().expect("abort");
     assert!(!new.exists());
     assert_eq!(std::fs::read(&path).expect("read"), good);
 
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     std::fs::remove_file(&new).expect("remove");
     let gone = std::fs::remove_file(&new).expect_err("not there");
     let e = f.abort().expect_err("nothing to remove");
@@ -139,7 +139,7 @@ fn a_finish_that_fails_leaves_the_file_as_it_was() {
     let (path, new) = dir.paths("f.root");
     write(&path, "good", options()).expect("write");
     let good = std::fs::read(&path).expect("read");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     let mut t = f
         .tree::<X>("t", rhizoid_io::TreeOptions::new())
         .expect("tree");
@@ -165,7 +165,7 @@ fn a_finish_that_fails_leaves_the_file_as_it_was() {
 fn a_rename_that_fails_says_so() {
     let dir = Dir::new("rename");
     let (path, new) = dir.paths("f.root");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.put("hours", &Named::new("hours", "t")).expect("put");
     // Made meanwhile, where the file was to go.
     std::fs::create_dir(&path).expect("directory");
@@ -182,7 +182,7 @@ fn a_rename_that_fails_says_so() {
     // Nothing keeps it locked: it can be moved.
     std::fs::remove_dir(&path).expect("remove");
     std::fs::rename(&new, &path).expect("move");
-    FileWriter::update(&path, UpdateOptions::new())
+    FileWriter::update(&path)
         .and_then(FileWriter::abort)
         .expect("unlocked");
 }
@@ -196,7 +196,7 @@ fn a_directory_that_cannot_be_synced_is_said() {
 
     let dir = Dir::new("sync");
     let (path, new) = dir.paths("f.root");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.put("a", &Named::new("a", "t")).expect("put");
     // Files can be renamed in it, and it cannot be opened.
     let mode = |m| std::fs::set_permissions(&dir.0, PermissionsExt::from_mode(m)).expect("mode");
@@ -231,7 +231,7 @@ fn a_dropped_writer_leaves_the_new_file_for_the_next_run() {
     let good = std::fs::read(&path).expect("read");
     for panics in [false, true] {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let f = FileWriter::create(&path, options()).expect("create");
+            let f = options().create(&path).expect("create");
             for _ in 0..500 {
                 f.put("left", &Named::new("left", "t")).expect("put");
             }
@@ -239,7 +239,7 @@ fn a_dropped_writer_leaves_the_new_file_for_the_next_run() {
         }));
         assert_eq!(ended.is_err(), panics);
         assert_eq!(std::fs::read(&path).expect("read"), good);
-        let left = File::open(&new, ReadOptions::new()).expect("recovered");
+        let left = File::open(&new).expect("recovered");
         assert!(left.contains("left") && !left.diagnostics().is_empty());
     }
     write(&path, "next", options()).expect("the next run");
@@ -247,9 +247,7 @@ fn a_dropped_writer_leaves_the_new_file_for_the_next_run() {
     assert_eq!(keys(&path), ["next"]);
     let len = std::fs::metadata(&path).expect("file").len();
     assert!(len < 10_000, "nothing of what was left: {len} bytes");
-    let report = File::open(&path, ReadOptions::new())
-        .and_then(|f| f.check())
-        .expect("check");
+    let report = File::open(&path).and_then(|f| f.check()).expect("check");
     assert!(report.is_ok());
 }
 
@@ -266,26 +264,26 @@ fn a_second_writer_is_refused() {
         path.display()
     );
     for key in ["first", "again"] {
-        let f = FileWriter::create(&path, options()).expect("create");
+        let f = options().create(&path).expect("create");
         f.put(key, &Named::new(key, "t")).expect("put");
-        let e = FileWriter::create(&path, options()).expect_err("locked");
+        let e = options().create(&path).expect_err("locked");
         assert_eq!((e.kind(), e.to_string()), (ErrorKind::Io, locked.clone()));
         // `merge` and `compact` write the same new file.
-        let e = rhizoid_io::compact(&other, &path, CompactOptions::new()).expect_err("locked");
+        let e = rhizoid_io::compact(&other, &path).expect_err("locked");
         assert_eq!(e.to_string(), locked);
-        let e = rhizoid_io::merge([&other], &path, MergeOptions::new()).expect_err("locked");
+        let e = rhizoid_io::merge([&other], &path).expect_err("locked");
         assert_eq!(e.to_string(), locked);
         if path.exists() {
-            let e = FileWriter::create(&path, WriteOptions::new()).expect_err("locked");
+            let e = FileWriter::create(&path).expect_err("locked");
             assert_eq!(e.to_string(), locked);
-            let e = FileWriter::update(&path, UpdateOptions::new()).expect_err("locked");
+            let e = FileWriter::update(&path).expect_err("locked");
             assert_eq!(e.to_string(), locked);
         }
         assert!(new.exists());
         f.finish().expect("finish");
         assert_eq!(keys(&path), [key]);
         // Both locks are released.
-        FileWriter::update(&path, UpdateOptions::new())
+        FileWriter::update(&path)
             .and_then(FileWriter::abort)
             .expect("unlocked");
     }
@@ -297,9 +295,9 @@ fn a_second_writer_is_refused() {
 fn a_file_made_meanwhile_is_not_taken_from_its_writer() {
     let dir = Dir::new("meanwhile");
     let (path, new) = dir.paths("f.root");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.put("new", &Named::new("new", "t")).expect("put");
-    let other = FileWriter::create(&path, WriteOptions::new()).expect("nothing there");
+    let other = FileWriter::create(&path).expect("nothing there");
     other
         .put("other", &Named::new("other", "t"))
         .expect("other");
@@ -319,7 +317,7 @@ fn a_file_made_meanwhile_is_not_taken_from_its_writer() {
     assert_eq!(keys(&path), ["other"]);
 
     std::fs::remove_file(&path).expect("remove");
-    let f = FileWriter::create(&path, options()).expect("create");
+    let f = options().create(&path).expect("create");
     f.put("new", &Named::new("new", "t")).expect("put");
     write(&path, "other", WriteOptions::new()).expect("write");
     f.finish().expect("finish");
@@ -333,7 +331,10 @@ fn a_create_that_fails_leaves_the_file_as_it_was() {
     let (path, new) = dir.paths("f.root");
     write(&path, "good", WriteOptions::new()).expect("write");
     let good = std::fs::read(&path).expect("read");
-    let e = FileWriter::create(&path, options().title("x".repeat(70_000))).expect_err("too long");
+    let e = options()
+        .title("x".repeat(70_000))
+        .create(&path)
+        .expect_err("too long");
     assert_eq!(e.kind(), ErrorKind::LimitExceeded);
     assert_eq!(
         e.to_string(),
@@ -348,7 +349,7 @@ fn a_create_that_fails_leaves_the_file_as_it_was() {
 #[cfg(unix)]
 #[test]
 fn a_device_is_written_into_without_the_option() {
-    let f = FileWriter::create("/dev/null", WriteOptions::new()).expect("a device");
+    let f = FileWriter::create("/dev/null").expect("a device");
     f.abort().expect("abort");
 }
 
@@ -399,10 +400,10 @@ fn what_is_not_a_file_is_refused() {
     write(&good, "good", WriteOptions::new()).expect("write");
     let refused = |path: &Path, why: &str| {
         for e in [
-            FileWriter::create(path, options()).err(),
+            options().create(path).err(),
             // `merge` and `compact` replace as it does.
-            rhizoid_io::merge([&good], path, MergeOptions::new()).err(),
-            rhizoid_io::compact(&good, path, CompactOptions::new()).err(),
+            rhizoid_io::merge([&good], path).err(),
+            rhizoid_io::compact(&good, path).err(),
         ] {
             let e = e.expect("refused");
             assert_eq!(e.kind(), ErrorKind::InvalidInput);
@@ -433,7 +434,7 @@ fn what_is_not_a_file_is_refused() {
 
     // Its directory is not there.
     let path = dir.0.join("none/f.root");
-    let e = FileWriter::create(&path, options()).expect_err("no directory");
+    let e = options().create(&path).expect_err("no directory");
     assert_eq!(e.kind(), ErrorKind::NotFound);
     let message = e.to_string();
     let start = format!("cannot create `{}`: ", path.display());
@@ -453,7 +454,7 @@ fn a_file_that_cannot_be_made_is_named() {
     write(&path, "good", WriteOptions::new()).expect("write");
     let under = path.join("g.root");
     let io = under.canonicalize().expect_err("not a directory");
-    let e = FileWriter::create(&under, options()).expect_err("not a directory");
+    let e = options().create(&under).expect_err("not a directory");
     assert_eq!(
         e.to_string(),
         format!("cannot replace `{}`: {io}", under.display())
@@ -462,7 +463,7 @@ fn a_file_that_cannot_be_made_is_named() {
     // A name that a file can have, and the new file's cannot.
     let (long, new) = dir.paths(&"n".repeat(250));
     let io = std::fs::File::open(&new).expect_err("too long");
-    let e = FileWriter::create(&long, options()).expect_err("too long");
+    let e = options().create(&long).expect_err("too long");
     assert_eq!(
         e.to_string(),
         format!(
@@ -480,7 +481,7 @@ fn a_file_that_cannot_be_made_is_named() {
     mode(0o400);
     // Root opens it all the same.
     if let Err(io) = std::fs::File::options().write(true).open(&path) {
-        let e = FileWriter::create(&path, options()).expect_err("read-only");
+        let e = options().create(&path).expect_err("read-only");
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
         assert_eq!(
             e.to_string(),
@@ -498,7 +499,7 @@ fn what_is_in_the_way_of_the_new_file_is_refused() {
     let (path, new) = dir.paths("f.root");
     write(&path, "good", WriteOptions::new()).expect("write");
     let refused = || {
-        let e = FileWriter::create(&path, options()).expect_err("refused");
+        let e = options().create(&path).expect_err("refused");
         assert_eq!(e.kind(), ErrorKind::InvalidInput);
         assert_eq!(
             e.to_string(),
@@ -538,7 +539,7 @@ fn a_link_stays_and_permissions_are_kept() {
     let (link, beside_link) = dir.paths("link.root");
     std::os::unix::fs::symlink("f.root", &link).expect("link");
 
-    let f = FileWriter::create(&link, options()).expect("create");
+    let f = options().create(&link).expect("create");
     assert!(new.exists() && !beside_link.exists());
     let mode = |p: &Path| std::fs::metadata(p).expect("file").permissions().mode() & 0o777;
     assert_eq!(mode(&new), 0o640, "private from the start");
@@ -553,13 +554,15 @@ fn a_link_stays_and_permissions_are_kept() {
 #[test]
 fn a_sink_refuses_the_option() {
     let sink = MemorySink::new();
-    let e = FileWriter::create_in(sink.clone(), "f.root", options()).expect_err("refused");
+    let e = options()
+        .create_in(sink.clone(), "f.root")
+        .expect_err("refused");
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(
         e.to_string(),
         "`replace_on_finish` writes a local file, then renames it over the one it replaces, which \
          a sink cannot do: leave the option out (a sink that sends the file whole at `finish` \
-         replaces nothing before), or write the file here with `FileWriter::create`, and send it \
+         replaces nothing before), or write the file here with `WriteOptions::create`, and send it \
          once it is finished"
     );
     assert!(sink.to_vec().is_empty(), "nothing is written");

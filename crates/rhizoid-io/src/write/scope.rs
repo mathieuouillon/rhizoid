@@ -44,7 +44,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// `copy_on_write` update removes it. Only `abort` undoes an update.
 ///
 /// ```
-/// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+/// use rhizoid_io::{File, FileWriter, TreeOptions};
 /// use rhizoid_io::objects::Named;
 /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-writer-{}", std::process::id()));
 /// # std::fs::create_dir_all(&dir)?;
@@ -59,7 +59,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 ///     pt: f64,
 /// }
 ///
-/// let file = FileWriter::create(&path, WriteOptions::new())?;
+/// let file = FileWriter::create(&path)?;
 /// let mut hits = file.tree::<Hit>("hits", TreeOptions::new())?;
 /// let mut tracks = file.tree::<Track>("tracks", TreeOptions::new())?;
 /// hits.fill(&Hit { x: 1.0 })?;
@@ -69,7 +69,7 @@ use crate::tree::{TreeOptions, TreeWriter};
 /// file.mkdir("meta")?.put("run", &Named::new("run", "2026A"))?;
 /// file.finish()?;
 ///
-/// let file = File::open(&path, ReadOptions::new())?;
+/// let file = File::open(&path)?;
 /// assert_eq!(file.tree("hits")?.len(), 1);
 /// assert_eq!(file.get::<Named>("meta/run")?.title(), "2026A");
 /// # std::fs::remove_dir_all(&dir).ok();
@@ -203,27 +203,38 @@ impl<'f> DirWriter<'f> {
     /// in it. The last cycle of a name is copied, unless `path` says which
     /// (`"h;1"`); of a directory, all cycles are.
     ///
-    /// Nothing is decompressed and compressed again: baskets, pages and
-    /// objects keep their bytes, so this is fast. An `RNTuple` comes with
+    /// Baskets and pages are not decompressed and compressed again, so this
+    /// is fast; objects keep their bytes, but for what is said below. An `RNTuple` comes with
     /// its attribute sets, and the descriptions of the classes of `from`
     /// come with it.
+    ///
+    /// What names a place or a process of `from` is rewritten: a tree in an
+    /// object comes with its baskets, and references (`TRef`, `TRefArray`)
+    /// name their objects' processes (`TProcessID`s), which come too, each
+    /// once. A reference to an object of a process that `from` has not names
+    /// nothing, as there; those in a tree's baskets keep their numbers. If
+    /// `from` has no process and this file has, a tree with a branch of `TRef`
+    /// or `TRefArray` is refused, and one with collections of them, which may
+    /// be empty, is copied: lost references in these may name other objects. A
+    /// process copied into the root directory has the next number free there
+    /// (`ProcessID1`), and one that is there is not copied.
     ///
     /// ```
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-copy-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # std::env::set_current_dir(&dir)?;
-    /// # let f = FileWriter::create("all.root", WriteOptions::new())?;
+    /// # let f = FileWriter::create("all.root")?;
     /// # f.put_tree("data/Events", [("x", vec![0.5_f32, 1.5].into())], TreeOptions::new())?;
     /// # f.put_tree("Runs", [("run", vec![1].into())], TreeOptions::new())?;
     /// # f.finish()?;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, TreeOptions};
     ///
-    /// let all = File::open("all.root", ReadOptions::new())?;
-    /// let f = FileWriter::create("events.root", WriteOptions::new())?;
+    /// let all = File::open("all.root")?;
+    /// let f = FileWriter::create("events.root")?;
     /// f.copy_from(&all, "data/Events")?;
     /// f.finish()?;
     ///
-    /// assert_eq!(File::open("events.root", ReadOptions::new())?.tree("Events")?.len(), 2);
+    /// assert_eq!(File::open("events.root")?.tree("Events")?.len(), 2);
     /// # std::env::set_current_dir(std::env::temp_dir())?;
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -232,9 +243,12 @@ impl<'f> DirWriter<'f> {
     /// # Errors
     ///
     /// `NotFound`; `AlreadyExists` if this directory has the name;
-    /// `Unsupported` for what [`compact`](crate::compact) refuses, and for
-    /// classes that both files describe, but differently; read and I/O
-    /// errors.
+    /// `Unsupported` for what [`compact`](crate::compact) refuses, for an
+    /// object not all decoded that may refer to a process whose number is
+    /// another here, for a tree whose baskets may hold references and whose
+    /// file's processes have other numbers here (ROOT takes those in a
+    /// basket as they are), and for classes that both files describe, but
+    /// differently; read and I/O errors.
     pub fn copy_from(&self, from: &File, path: &str) -> Result<()> {
         with(self.file, |f| f.copy_from(self.dir, from, path))
     }
@@ -263,19 +277,19 @@ impl<'f> DirWriter<'f> {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-remove-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("f.root");
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// f.put("old", &Named::new("old", "to go"))?;
     /// f.put("kept", &Named::new("kept", "to stay"))?;
     /// f.finish()?;
-    /// let f = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let f = FileWriter::update(&path)?;
     /// f.remove("old")?;
     /// f.finish()?;
     ///
-    /// let file = File::open(&path, ReadOptions::new())?;
+    /// let file = File::open(&path)?;
     /// assert!(!file.contains("old") && file.contains("kept"));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -352,13 +366,13 @@ impl<'f> DirWriter<'f> {
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-put-tree-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("t.root");
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, TreeOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter, TreeOptions};
     ///
     /// let (x, pt) = (vec![0.5_f32, 1.5], vec![vec![41.5_f64], vec![]]);
-    /// let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// let f = FileWriter::create(&path)?;
     /// f.put_tree("Events", [("x", x.into()), ("pt", pt.into())], TreeOptions::new())?;
     /// f.finish()?;
-    /// # let tree = File::open(&path, ReadOptions::new())?.tree("Events")?;
+    /// # let tree = File::open(&path)?.tree("Events")?;
     /// # assert_eq!((tree.len(), tree.column::<f32>("x")?.read(..)?), (2, vec![0.5, 1.5]));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -454,52 +468,37 @@ impl FileWriter {
         }
     }
 
-    /// Creates a file, with `options` ([`WriteOptions::new`] for the default
-    /// ones). A file already at `path` is emptied at once, and is lost even
-    /// if the writing then fails; with
-    /// [`WriteOptions::replace_on_finish`], it stays as it is until
-    /// [`finish`](Self::finish) puts the new one in its place.
+    /// Creates a file, with the default options: [`WriteOptions::create`]
+    /// creates it with others, such as a compression or a title. A file
+    /// already at `path` is emptied at once, and is lost even if the writing
+    /// then fails; with [`WriteOptions::replace_on_finish`], it stays as it
+    /// is until [`finish`](Self::finish) puts the new one in its place.
     ///
     /// The file is locked until it is finished, against other writers.
     ///
     /// # Errors
     ///
     /// I/O errors creating or writing the file; `Io` if another writer holds
-    /// it, which is then left as it is. With `replace_on_finish`,
-    /// `InvalidInput` for a path that is not a regular file's (a directory,
-    /// a device, a pipe, a link to a file that is not there).
-    pub fn create(path: impl AsRef<Path>, options: WriteOptions) -> Result<Self> {
-        WritableFile::create(path.as_ref(), options).map(Self::from_file)
+    /// it, which is then left as it is.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self> {
+        WriteOptions::new().create(path)
     }
 
     /// Starts a file in any [`WriteAt`] sink, under the given file name,
-    /// with `options`.
+    /// with the default options: [`WriteOptions::create_in`] starts it with
+    /// others.
     ///
     /// # Errors
     ///
-    /// I/O errors of the sink; `Unsupported` with
-    /// [`WriteOptions::replace_on_finish`], which is for files created at a
-    /// path.
-    pub fn create_in(
-        sink: impl WriteAt + 'static,
-        name: impl Into<String>,
-        options: WriteOptions,
-    ) -> Result<Self> {
-        if options.replace_on_finish {
-            return Err(Error::unsupported(
-                "`replace_on_finish` writes a local file, then renames it over the one it \
-                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
-                 file whole at `finish` replaces nothing before), or write the file here with \
-                 `FileWriter::create`, and send it once it is finished",
-            ));
-        }
-        WritableFile::to_sink(Box::new(sink), name, options).map(Self::from_file)
+    /// I/O errors of the sink.
+    pub fn create_in(sink: impl WriteAt + 'static, name: impl Into<String>) -> Result<Self> {
+        WriteOptions::new().create_in(sink, name)
     }
 
-    /// Opens an existing file to add to it, with `options`
-    /// ([`UpdateOptions::new`] for the default ones): objects, directories,
-    /// trees and `RNTuple`s, new or extended
-    /// ([`IfExists::Extend`](crate::IfExists::Extend)).
+    /// Opens an existing file to add to it: objects, directories, trees and
+    /// `RNTuple`s, new or extended
+    /// ([`IfExists::Extend`](crate::IfExists::Extend)). It has the default
+    /// options: [`UpdateOptions::update`] opens it with others.
     ///
     /// **All or nothing**: the file reads as it was until
     /// [`finish`](Self::finish) commits the update. If the commit fails,
@@ -512,19 +511,19 @@ impl FileWriter {
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-update-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("run.root");
-    /// let file = FileWriter::create(&path, WriteOptions::new())?;
+    /// let file = FileWriter::create(&path)?;
     /// file.put("first", &Named::new("first", "written first"))?;
     /// file.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.put("second", &Named::new("second", "added later"))?;
     /// file.finish()?; // committed here
     ///
-    /// let file = File::open(&path, ReadOptions::new())?;
+    /// let file = File::open(&path)?;
     /// assert!(file.contains("first") && file.contains("second"));
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -536,8 +535,8 @@ impl FileWriter {
     /// closed, or whose layout the update cannot commit atomically without
     /// [`UpdateOptions::copy_on_write`]; `Io` if another writer holds it; the
     /// system's error where files cannot be locked.
-    pub fn update(path: impl AsRef<Path>, options: UpdateOptions) -> Result<Self> {
-        WritableFile::update(path.as_ref(), options).map(Self::from_file)
+    pub fn update(path: impl AsRef<Path>) -> Result<Self> {
+        UpdateOptions::new().update(path)
     }
 
     /// Updates a file read through `source` and written through `sink`,
@@ -546,7 +545,8 @@ impl FileWriter {
     /// so a sink longer than the source loses its end.
     /// The sink must support [`WriteAt::sync`], and [`WriteAt::set_len`],
     /// which gives the file its size back when the update is aborted.
-    /// Nothing is locked, and `copy_on_write` does not apply.
+    /// Nothing is locked. [`UpdateOptions::update_in`] does it with other
+    /// options than the default ones.
     ///
     /// # Errors
     ///
@@ -557,24 +557,24 @@ impl FileWriter {
     pub fn update_in(
         source: impl rhizoid_source::ReadAt + 'static,
         sink: impl WriteAt + 'static,
-        options: UpdateOptions,
     ) -> Result<Self> {
-        WritableFile::update_in(source, Box::new(sink), options).map(Self::from_file)
+        UpdateOptions::new().update_in(source, sink)
     }
 
     /// Opens the file at `url` on an XRootD server (`root://`, or `roots://`
     /// with the `xrootd-tls` feature) to add to it in place, with `xrootd`'s
-    /// options for the server and `options` for the update. It is read and
+    /// options for the server and the default ones for the update
+    /// ([`UpdateOptions::update_xrootd`] takes others). It is read and
     /// written through one connection, which holds the file open until the
     /// writer is finished or aborted.
     ///
     /// ```no_run
     /// use rhizoid_io::io::XrootdOptions;
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{FileWriter, UpdateOptions};
+    /// use rhizoid_io::FileWriter;
     ///
     /// let url = "root://storage.example.org//store/user/run.root";
-    /// let file = FileWriter::update_xrootd(url, XrootdOptions::new(), UpdateOptions::new())?;
+    /// let file = FileWriter::update_xrootd(url, XrootdOptions::new())?;
     /// file.put("note", &Named::new("note", "added over XRootD"))?;
     /// file.finish()?; // committed here
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -597,8 +597,8 @@ impl FileWriter {
     /// - That a write of 60 bytes happens whole, or not at all, is the
     ///   server's storage to promise: a disk does; storage that spreads a
     ///   file over several servers may not.
-    /// - `copy_on_write` is refused (`Unsupported`): the server has no copy
-    ///   of a file to make.
+    /// - [`UpdateOptions::copy_on_write`] is refused (`Unsupported`): the
+    ///   server has no copy of a file to make.
     /// - Each read is a round trip. Opening walks the file, which takes about
     ///   one for each record that is large, or far from the one before.
     ///   [`finish`](Self::finish) reads every directory of the file, a level
@@ -616,12 +616,8 @@ impl FileWriter {
     /// not there, it is open elsewhere, the login is refused), with the
     /// URL.
     #[cfg(all(feature = "xrootd", not(target_arch = "wasm32")))]
-    pub fn update_xrootd(
-        url: &str,
-        xrootd: crate::io::XrootdOptions,
-        options: UpdateOptions,
-    ) -> Result<Self> {
-        super::update::open_xrootd(url, xrootd, options).map(Self::from_file)
+    pub fn update_xrootd(url: &str, xrootd: crate::io::XrootdOptions) -> Result<Self> {
+        UpdateOptions::new().update_xrootd(url, xrootd)
     }
 
     /// The root directory.
@@ -803,16 +799,16 @@ impl FileWriter {
     /// the file. `None` if nothing was kept so, and for a new file.
     ///
     /// ```
-    /// use rhizoid_io::{FileWriter, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::FileWriter;
     /// use rhizoid_io::objects::Named;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-kept-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
-    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # let f = FileWriter::create(&path)?;
     /// # f.put("a", &Named::new("a", ""))?;
     /// # f.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.remove("a")?;
     /// if let Some(kept) = file.finish_reported()? {
     ///     eprintln!("{kept}");
@@ -846,20 +842,20 @@ impl FileWriter {
     /// ([`WriteAt::close`]): a file on an XRootD server is let go at once.
     ///
     /// ```
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, UpdateOptions, WriteOptions};
+    /// use rhizoid_io::{File, FileWriter};
     /// use rhizoid_io::objects::Named;
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-abort-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
-    /// # let f = FileWriter::create(&path, WriteOptions::new())?;
+    /// # let f = FileWriter::create(&path)?;
     /// # f.put("a", &Named::new("a", ""))?;
     /// # f.finish()?;
     ///
-    /// let file = FileWriter::update(&path, UpdateOptions::new())?;
+    /// let file = FileWriter::update(&path)?;
     /// file.put("b", &Named::new("b", ""))?;
     /// file.abort()?;
     ///
-    /// assert!(File::open(&path, ReadOptions::new())?.get::<Named>("b").is_err());
+    /// assert!(File::open(&path)?.get::<Named>("b").is_err());
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
     /// ```

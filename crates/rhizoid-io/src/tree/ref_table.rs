@@ -491,7 +491,7 @@ mod tests {
     use super::super::basket::tests::embedded;
     use super::super::stored::obj_array;
     use super::{DAMAGED, NewRows, Slot, slots};
-    use crate::ReadOptions;
+
     use crate::streamer::{DynObject, Value};
     use crate::{ErrorKind, File, Tree};
 
@@ -511,7 +511,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/root_described_tree.root"
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let tree = file.get_dyn("events").expect("events");
         assert!(NewRows::of(&tree).is_some());
         let changed = |member: &str, value: Value| {
@@ -588,7 +588,7 @@ mod tests {
             "{}/tests/data/root_tree_references.root",
             env!("CARGO_MANIFEST_DIR")
         );
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let tree = file.get_dyn("t").expect("t");
         (file, tree)
     }

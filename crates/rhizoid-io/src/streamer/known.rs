@@ -926,7 +926,7 @@ fn ttable_map(r: &mut ObjectReader<'_>) -> Result<Value> {
 /// as `TRef`'s is), `fPID`; `Long64_t m_entry`, the entry of that object.
 fn smart_ref(r: &mut ObjectReader<'_>) -> Result<Value> {
     let tobject = r.read_object("TObject")?;
-    let pid = r.read_u16()?.wrapping_add(r.pid_offset());
+    let pid = r.read_process()?;
     let entry = r.read_i64()?;
     let mut o = named(r, 2).with_base(tobject);
     // Its own members: `with` would set a referenced base's `fPID` instead.

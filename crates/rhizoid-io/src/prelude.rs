@@ -4,7 +4,7 @@
 //! use rhizoid_io::prelude::*;
 //! # let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/uproot_trees.root");
 //!
-//! let tree = File::open(path, ReadOptions::new())?.tree("events")?;
+//! let tree = File::open(path)?.tree("events")?;
 //! let jets = tree.column::<Vec<f32>>("jet_pt")?.read(EntrySelection::from_ranges([0..10]))?;
 //! assert_eq!(jets.len(), 10);
 //! # Ok::<(), rhizoid_io::Error>(())

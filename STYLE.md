@@ -60,8 +60,8 @@ When two rules disagree, the earlier one wins.
 - **No global state.** No statics that change behavior, no thread-locals,
   no environment variables read by the library (the test suite may read
   `RHIZOID_*`), except by a call named for it that the caller makes
-  (`XrootdOptions::from_env`). Settings are arguments: `ReadLimits`,
-  `Decoders`, options structs.
+  (`XrootdOptions::from_env`). Settings are in the call:
+  `ReadLimits`, `Decoders`, options structs.
 - **No silent fallback.** What is not read is reported, not skipped: an
   opaque value with its bytes, a diagnostic, or an error. A lossy
   conversion is a separate, named call, never a default.
@@ -87,9 +87,22 @@ When two rules disagree, the earlier one wins.
 ## 4. One way to do each thing
 
 - One public function per task. No aliases, no `foo` next to `foo_with`
-  doing the same thing, no convenience wrapper that duplicates a call.
-- Options are an argument (a struct with `Default`, or a builder), not a
-  family of functions.
+  doing the same thing, no convenience wrapper that duplicates a call. The
+  one exception is the short form of the next rule.
+- Options are a struct with `new()` and a method for each setting, not a
+  family of functions. How they are given depends on the call:
+  - **A call that opens or makes a ROOT file takes none.**
+    `File::open(path)` uses the default ones. When something is set, the
+    options make the call, as `std::fs::File` and `OpenOptions` do:
+    `ReadOptions::new().limits(l).open(path)`. The first is the second with
+    `new()`, in one line, and nothing else. `update_xrootd` still takes
+    its `XrootdOptions`, which say how to reach the server, not how to
+    update the file.
+  - **Every other call takes them as its last argument**, set or not: what
+    is made in an open file (`tree`, `put_rntuple`), and the parts of `io`
+    a caller puts together (`XrootdSource::new`).
+- The docs start from the options only when they set something:
+  `ReadOptions::new().open(path)` is written nowhere.
 - When a better API replaces an old one, the old one is removed in the
   same change, not deprecated. There are no users yet, so breaking the API
   is fine and needs no migration guide.

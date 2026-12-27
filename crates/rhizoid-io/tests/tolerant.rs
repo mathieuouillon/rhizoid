@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 #[derive(Root)]
 struct Old {
@@ -48,7 +48,7 @@ fn file(dir: &Dir) -> File {
             name: format!("n{i}"),
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut t = f.tree::<Old>("t", TreeOptions::new()).expect("write");
     t.extend(&rows).expect("write");
     t.finish().expect("write");
@@ -58,7 +58,7 @@ fn file(dir: &Dir) -> File {
     nt.extend(&rows).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    File::open(path, ReadOptions::new()).expect("open")
+    File::open(path).expect("open")
 }
 
 /// The rows of the tree, which are those of the `RNTuple`.
@@ -219,13 +219,10 @@ fn members_of_classes_have_defaults() {
     }
     let dir = Dir::new("members");
     let path = dir.0.join("config.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     f.put("c", &V1 { cut: 0.5 }).expect("write");
     f.finish().expect("write");
-    let read: V2 = File::open(path, ReadOptions::new())
-        .expect("open")
-        .get("c")
-        .expect("get");
+    let read: V2 = File::open(path).expect("open").get("c").expect("get");
     let scale = Scale { by: 1.0 };
     assert_eq!(read, V2 { cut: 0.5, scale });
 }

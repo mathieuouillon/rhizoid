@@ -6,8 +6,7 @@ use rhizoid_io::columnar::{Batch, Column, FieldType, Scalars};
 use rhizoid_io::read::EntrySelection;
 use rhizoid_io::tree::Branch;
 use rhizoid_io::{
-    DynObject, Error, ErrorKind, File, FileWriter, IfExists, ReadOptions, Tree, TreeOptions,
-    UpdateOptions, Value, WriteOptions,
+    DynObject, Error, ErrorKind, File, FileWriter, IfExists, Tree, TreeOptions, Value,
 };
 
 #[path = "support/temp_dir.rs"]
@@ -29,7 +28,7 @@ fn lists(lengths: &[usize]) -> Column {
 }
 
 fn open(path: &std::path::Path) -> Tree {
-    File::open(path, ReadOptions::new())
+    File::open(path)
         .expect("open")
         .tree("Events")
         .expect("tree")
@@ -51,7 +50,7 @@ fn leaf(path: &std::path::Path, branch: &str) -> DynObject {
         let objects = objects.expect(member).iter().filter_map(Value::as_object);
         objects.cloned().collect()
     };
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree: DynObject = file.get("Events").expect("tree object");
     let branches = list(&tree, "fBranches");
     let named = |b: &&DynObject| b.get("fName").and_then(Value::as_str) == Some(branch);
@@ -62,7 +61,7 @@ fn leaf(path: &std::path::Path, branch: &str) -> DynObject {
 /// The size of an entry that the first basket of a branch states
 /// (`fNevBufSize`), by which ROOT finds the others.
 fn entry_size(path: &std::path::Path, branch: &str) -> i32 {
-    let file = File::open(path, ReadOptions::new()).expect("open");
+    let file = File::open(path).expect("open");
     let tree: DynObject = file.get("Events").expect("tree object");
     let list = tree.get("fBranches").and_then(Value::as_object);
     let branches = list
@@ -91,7 +90,7 @@ fn entry_size(path: &std::path::Path, branch: &str) -> i32 {
 fn columns_share_the_counter_named() {
     let dir = TempDir::new("column-counters-shared");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let options = TreeOptions::new().counters([("Muon_*", "nMuon"), ("Tau_pt", "nTau")]);
     f.put_tree(
         "Events",
@@ -161,7 +160,7 @@ fn counters_keep_their_integer_type() {
             ("xyz", Column::from(xyz)),
         ];
         let options = TreeOptions::new().counters([("x*", "n")]);
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+        let f = FileWriter::create(&path).expect("write");
         f.put_tree("Events", columns.clone(), options.clone())
             .expect("write");
         f.finish().expect("write");
@@ -175,7 +174,7 @@ fn counters_keep_their_integer_type() {
         assert_eq!(entry_size(&path, "n"), size, "{title}");
 
         // Continued in an update, it is the same tree.
-        let f = FileWriter::update(&path, UpdateOptions::new()).expect("update");
+        let f = FileWriter::update(&path).expect("update");
         f.put_tree("Events", columns, options.if_exists(IfExists::Extend))
             .expect("extend");
         f.finish().expect("update");
@@ -212,7 +211,7 @@ fn counters_keep_their_integer_type() {
 fn lists_that_disagree_with_their_counter_are_refused() {
     let dir = TempDir::new("column-counters-lengths");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let fields = [
         ("n", FieldType::of::<i64>()),
         ("a", floats()),
@@ -274,7 +273,7 @@ fn lists_that_disagree_with_their_counter_are_refused() {
 #[test]
 fn lists_of_arrays_that_disagree_are_refused() {
     let dir = TempDir::new("column-counters-arrays");
-    let f = FileWriter::create(dir.path("f.root"), WriteOptions::new()).expect("write");
+    let f = FileWriter::create(dir.path("f.root")).expect("write");
     let xyz = || Column::from(vec![vec![[0.5_f32; 3]; 2]]);
     let put = |columns: [(&str, Column); 2]| {
         f.put_tree("Events", columns, TreeOptions::new().counters([("*", "n")]))
@@ -301,7 +300,7 @@ fn lists_of_arrays_that_disagree_are_refused() {
 fn a_name_that_is_there_is_no_pattern() {
     let dir = TempDir::new("column-counters-star");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let columns = [("p*", lists(&[1])), ("pt", lists(&[2]))];
     f.put_tree(
         "Events",
@@ -321,7 +320,7 @@ type Refused<'a> = (&'a [(&'a str, &'a str)], ErrorKind, &'a str);
 #[test]
 fn counters_that_cannot_be_are_refused() {
     let dir = TempDir::new("column-counters-refused");
-    let f = FileWriter::create(dir.path("f.root"), WriteOptions::new()).expect("write");
+    let f = FileWriter::create(dir.path("f.root")).expect("write");
     let fields = [
         ("x", FieldType::of::<f32>()),
         ("on", FieldType::of::<bool>()),
@@ -413,7 +412,7 @@ fn counters_that_cannot_be_are_refused() {
 fn counters_hold_no_more_than_root_reads() {
     let dir = TempDir::new("column-counters-largest");
     let path = dir.path("f.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let small: fn(usize) -> Scalars = |n| Scalars::U8(vec![u8::try_from(n).expect("small")]);
     let large: fn(usize) -> Scalars = |n| Scalars::U16(vec![u16::try_from(n).expect("small")]);
     let cases = [("b", small, 127, 8), ("s", large, 32_767, 16)];
@@ -436,7 +435,7 @@ fn counters_hold_no_more_than_root_reads() {
         t.finish().expect("write");
     }
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     for (name, _, most, _) in cases {
         let tree = file.tree(name).expect("tree");
         assert_eq!(tree.read("x", ..).expect("x"), lists(&[3, most]));
@@ -459,7 +458,7 @@ fn input(path: &std::path::Path) {
     };
     let small = |n: &usize| i32::try_from(*n).expect("small");
     let unsigned = |n: &usize| u16::try_from(*n).expect("small");
-    let f = FileWriter::create(path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(path).expect("write");
     f.put_tree(
         "Events",
         [
@@ -493,7 +492,7 @@ fn skim(from: &Tree, to: &std::path::Path, columns: &[&str], kept: &EntrySelecti
         })
         .collect();
     let options = TreeOptions::new().counters(from.counters(columns).expect("counters"));
-    let f = FileWriter::create(to, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(to).expect("write");
     let mut out = f.tree_columns("Events", &fields, options).expect("write");
     let batches = from.reader().projection(columns).selection(kept);
     for batch in batches.build().expect("read") {
@@ -582,7 +581,7 @@ fn skims_keep_the_counters_of_their_input() {
 fn counters_go_by_the_names_of_their_branches() {
     let counters = |file: &str, tree: &str, columns: &[&str]| -> Vec<(String, String)> {
         let path = format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR"));
-        let file = File::open(path, ReadOptions::new()).expect("open");
+        let file = File::open(path).expect("open");
         let tree = file.tree(tree).expect("tree");
         tree.counters(columns).expect("counters")
     };

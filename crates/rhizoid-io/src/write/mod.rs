@@ -197,8 +197,9 @@ pub enum IfExists {
     AddBranches,
 }
 
-/// Options for writing a new file: [`FileWriter::create`] and
-/// [`FileWriter::create_in`].
+/// Options for writing a new file: set some, then [`create`](Self::create)
+/// it with them. [`FileWriter::create`] and [`FileWriter::create_in`] use
+/// the default ones.
 #[derive(Clone, Debug)]
 pub struct WriteOptions {
     compression: Compression,
@@ -255,9 +256,9 @@ impl WriteOptions {
         self
     }
 
-    /// Whether [`FileWriter::create`] leaves the file already at its path as
-    /// it is until [`finish`](FileWriter::finish), which puts the new one in
-    /// its place. For a job that is run again: if it fails, the output of
+    /// Whether [`create`](Self::create) leaves the file already at its path
+    /// as it is until [`finish`](FileWriter::finish), which puts the new one
+    /// in its place. For a job that is run again: if it fails, the output of
     /// the run before is still there. The default is `false`: `create`
     /// empties the file at once.
     ///
@@ -286,26 +287,26 @@ impl WriteOptions {
     /// - A symbolic link stays, and the file it names is replaced. A link
     ///   to a file that is not there, and what is not a regular file (a
     ///   directory, `/dev/null`, a pipe), are refused (`InvalidInput`).
-    /// - [`FileWriter::create_in`] refuses this option (`Unsupported`): a
+    /// - [`create_in`](Self::create_in) refuses this option (`Unsupported`): a
     ///   sink has no other file to write.
     ///
     /// ```
     /// use rhizoid_io::objects::Named;
-    /// use rhizoid_io::{File, FileWriter, ReadOptions, WriteOptions};
+    /// use rhizoid_io::{File, WriteOptions};
     /// # let dir = std::env::temp_dir().join(format!("rhizoid-doc-replace-{}", std::process::id()));
     /// # std::fs::create_dir_all(&dir)?;
     /// # let path = dir.join("out.root");
     /// let options = WriteOptions::new().replace_on_finish(true);
-    /// let first = FileWriter::create(&path, options.clone())?;
+    /// let first = options.clone().create(&path)?;
     /// first.put("run", &Named::new("run", "first"))?;
     /// first.finish()?;
     ///
     /// // The job runs again, and fails.
-    /// let second = FileWriter::create(&path, options)?;
+    /// let second = options.create(&path)?;
     /// second.put("run", &Named::new("run", "second"))?;
     /// second.abort()?;
     ///
-    /// let run: Named = File::open(&path, ReadOptions::new())?.get("run")?;
+    /// let run: Named = File::open(&path)?.get("run")?;
     /// assert_eq!(run.title(), "first");
     /// # std::fs::remove_dir_all(&dir).ok();
     /// # Ok::<(), rhizoid_io::Error>(())
@@ -340,6 +341,43 @@ impl WriteOptions {
     pub fn deep_threads(mut self, yes: bool) -> Self {
         self.deep = streamer::Deep::write(yes);
         self
+    }
+
+    /// Creates a file with these options, as [`FileWriter::create`] does
+    /// with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::create`]. With
+    /// [`replace_on_finish`](Self::replace_on_finish), `InvalidInput` for a
+    /// path that is not a regular file's (a directory, a device, a pipe, a
+    /// link to a file that is not there).
+    pub fn create(self, path: impl AsRef<Path>) -> Result<FileWriter> {
+        WritableFile::create(path.as_ref(), self).map(FileWriter::from_file)
+    }
+
+    /// Starts a file in any [`WriteAt`] sink with these options, as
+    /// [`FileWriter::create_in`] does with the default ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileWriter::create_in`]; `Unsupported` with
+    /// [`replace_on_finish`](Self::replace_on_finish), which is for files
+    /// created at a path.
+    pub fn create_in(
+        self,
+        sink: impl WriteAt + 'static,
+        name: impl Into<String>,
+    ) -> Result<FileWriter> {
+        if self.replace_on_finish {
+            return Err(Error::unsupported(
+                "`replace_on_finish` writes a local file, then renames it over the one it \
+                 replaces, which a sink cannot do: leave the option out (a sink that sends the \
+                 file whole at `finish` replaces nothing before), or write the file here with \
+                 `WriteOptions::create`, and send it once it is finished",
+            ));
+        }
+        WritableFile::to_sink(Box::new(sink), name, self).map(FileWriter::from_file)
     }
 
     /// The same options, writing as `deep` says: an update's, a merge's, a
@@ -1725,6 +1763,19 @@ impl WritableFile {
     }
 
     pub(crate) fn put_dyn(&mut self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
+        self.put_encoded(dir, name, object, None)
+    }
+
+    /// [`put_dyn`](Self::put_dyn); with `again`, of a tree written again, that
+    /// has the numbers the processes of its references have in this file, and
+    /// whose undecoded parts have these pointers.
+    pub(super) fn put_encoded(
+        &mut self,
+        dir: usize,
+        name: &str,
+        object: &DynObject,
+        again: Option<&used::Pointers>,
+    ) -> Result<()> {
         check_name(name)?;
         self.check_dir(dir)?;
         self.check_open(dir, name)?;
@@ -1745,7 +1796,7 @@ impl WritableFile {
         let key_len = KeyHeader::encoded_len(class, name, title, self.end.is_large());
         let key_len = u32::try_from(key_len)
             .map_err(|_| Error::limit_exceeded("a name, a title and a class too long for a key"))?;
-        let encoded = self.encode_dyn(dir, name, object, key_len)?;
+        let encoded = self.encode_dyn(dir, name, object, (key_len, again))?;
         let compression = self.options.compression;
         let key = self.append_record(dir, class, name, title, &encoded, compression, cycle)?;
         self.dirs[dir].list(key);
@@ -1762,7 +1813,7 @@ impl WritableFile {
         if let (Some(u), Some(at)) = (self.update.as_mut(), at) {
             let baskets = match object.class() {
                 "ROOT::RNTuple" => None,
-                _ => used::baskets_in(object).ok(),
+                _ => used::baskets_in(object, None).ok(),
             };
             if baskets.as_ref().is_none_or(|b| !b.is_empty()) {
                 u.put_as_objects.push((at, baskets));
@@ -1773,15 +1824,15 @@ impl WritableFile {
 
     /// Encodes `object`, the object of a key `key_len` bytes long to be
     /// named `name` in directory `dir`, and takes the class descriptions
-    /// it uses.
+    /// it uses; `again` as in [`put_encoded`](Self::put_encoded).
     pub(crate) fn encode_dyn(
         &mut self,
         dir: usize,
         name: &str,
         object: &DynObject,
-        key_len: u32,
+        (key_len, again): (u32, Option<&used::Pointers>),
     ) -> Result<Vec<u8>> {
-        let (bytes, used) = self.encoded(dir, name, object, key_len)?;
+        let (bytes, used) = self.encoded(dir, name, object, (key_len, again))?;
         // Those whose every object here says its layout.
         let silent = identities(&used.unsaid);
         let (there, said) = (identities(&self.infos), identities(&self.said));
@@ -1807,7 +1858,7 @@ impl WritableFile {
 
     /// The same, but nothing is taken: whether `object` can be written.
     pub(crate) fn check_dyn(&self, dir: usize, name: &str, object: &DynObject) -> Result<()> {
-        self.encoded(dir, name, object, 0).map(drop)
+        self.encoded(dir, name, object, (0, None)).map(drop)
     }
 
     fn encoded(
@@ -1815,17 +1866,25 @@ impl WritableFile {
         dir: usize,
         name: &str,
         object: &DynObject,
-        key_len: u32,
+        (key_len, again): (u32, Option<&used::Pointers>),
     ) -> Result<(Vec<u8>, streamer::Used)> {
         let mut w = WBuffer::with_origin(key_len);
-        let mut encoder = Encoder::new(streamer::builtin()).deep(self.options.deep);
+        let mut encoder = Encoder::new(streamer::builtin())
+            .deep(self.options.deep)
+            .keeping_references(again.is_some());
         encoder
             .top(&mut w, object)
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
         let used = encoder.into_used();
         self.check_infos(&used.infos, false, Some(&used))
             .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
-        Ok((w.into_inner(), used))
+        let bytes = w.into_inner();
+        if let Some(pointers) = again {
+            pointers
+                .check(&bytes, key_len)
+                .map_err(|e| e.with_context(Context::Key(self.path(dir, name))))?;
+        }
+        Ok((bytes, used))
     }
 
     /// Writes a record and returns its key: at the end of the file or, in
@@ -2330,7 +2389,7 @@ mod tests {
         list.set_source(Arc::new(StreamerSet::from_arcs(infos)));
         let path = std::env::temp_dir().join(format!("rhizoid-many-{}.root", std::process::id()));
         let start = std::time::Instant::now();
-        let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+        let f = FileWriter::create(&path).expect("create");
         for name in ["one", "two", "three"] {
             f.put(name, &list).expect(name);
         }
@@ -2415,7 +2474,7 @@ mod tests {
         let linux = of(streamer::builtin());
         // Written by ROOT on macOS.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/root_ntuple_empty.root");
-        let file = crate::File::open(path, crate::ReadOptions::new()).expect("open");
+        let file = crate::File::open(path).expect("open");
         let infos = file.streamer_infos().expect("descriptions");
         let macos = of(&StreamerSet::new(infos));
         assert_ne!(linux.checksum(), macos.checksum());

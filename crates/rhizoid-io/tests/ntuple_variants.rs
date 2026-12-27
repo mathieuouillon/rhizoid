@@ -8,9 +8,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::tree::TreeOptions;
-use rhizoid_io::{
-    ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, Value, WriteOptions,
-};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root, Value};
 
 #[derive(Root, Clone, Debug, PartialEq)]
 #[root(class = "Hit", version = 1, rename_all = "root")]
@@ -105,13 +103,13 @@ fn enums_round_trip_as_variants() {
     // Small clusters: an alternative's elements are counted from the start
     // of each.
     let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f.rntuple::<Event>("events", options).expect("write");
     nt.extend(&written).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("events").expect("rntuple");
     assert!(nt.clusters().len() > 3, "{} clusters", nt.clusters().len());
@@ -171,14 +169,14 @@ fn enums_round_trip_as_variants() {
 fn an_rntuple_of_variants_is_extended() {
     let dir = Dir::new("extend");
     let path = dir.0.join("variants.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Event>("events", RNTupleOptions::new())
         .expect("write");
     nt.extend(events(0..150)).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     let mut nt = f
         .rntuple::<Event>(
             "events",
@@ -188,10 +186,7 @@ fn an_rntuple_of_variants_is_extended() {
     nt.extend(events(150..400)).expect("extend");
     nt.finish().expect("extend");
     f.finish().expect("extend");
-    assert_eq!(
-        rows(&File::open(&path, ReadOptions::new()).expect("open")),
-        events(0..400)
-    );
+    assert_eq!(rows(&File::open(&path).expect("open")), events(0..400));
 }
 
 /// The same alternatives in another order are another variant.
@@ -224,7 +219,7 @@ mod reordered {
 fn what_does_not_fit_is_an_error() {
     let dir = Dir::new("errors");
     let path = dir.0.join("variants.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Event>("events", RNTupleOptions::new())
         .expect("write");
@@ -238,7 +233,7 @@ fn what_does_not_fit_is_an_error() {
     assert_eq!(err.kind(), ErrorKind::Unsupported, "{err}");
     assert!(err.to_string().contains("shape"), "{err}");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert_eq!(file.keys().count(), 1);
     let nt = file.rntuple("events").expect("rntuple");
 
@@ -266,7 +261,7 @@ fn root_reads_the_variants() {
     };
     let dir = Dir::new("root");
     let path = dir.0.join("variants.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Event>("events", RNTupleOptions::new())
         .expect("write");
@@ -366,12 +361,12 @@ fn fields_inside_variants() {
     let path = dir.0.join("variants.root");
     let written = events(0..900);
     let options = RNTupleOptions::new().cluster_bytes(8000).page_bytes(256);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f.rntuple::<Event>("events", options).expect("write");
     nt.extend(&written).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let nt = file.rntuple("events").expect("rntuple");
 
     let radius = |e: &Event| match &e.shape {
@@ -450,14 +445,14 @@ fn fields_of_variants_in_collections() {
                 .collect(),
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Codes>("codes", RNTupleOptions::new().cluster_bytes(2000))
         .expect("write");
     nt.extend(&codes).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     let nt = file.rntuple("codes").expect("codes");
     let ints = nt.read("codes._0._0", ..).expect("ints");
     let want: Vec<Vec<Option<i32>>> = codes

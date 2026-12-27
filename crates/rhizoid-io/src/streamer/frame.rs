@@ -177,10 +177,9 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         r.read_cstring(MAX_CLASS_NAME)?
     } else {
         let at = tag & !CLASS_MASK;
-        classes
-            .0
-            .get(&at)
-            .cloned()
+        let known = classes.0.get(&at).cloned();
+        known
+            .or_else(|| class_named_at(r, at))
             .ok_or_else(|| Error::malformed(format!("reference to unknown class tag {at}")))?
     };
     // The byte count covers the tag and the class name: one that ends
@@ -203,6 +202,70 @@ pub(crate) fn read_tag(r: &mut RBuffer<'_>, classes: &mut ClassMap) -> Result<Ta
         position,
         end,
     })
+}
+
+/// The class named at the map position `at`, before where `r` is: in an
+/// object that was passed over, not decoded.
+fn class_named_at(r: &RBuffer<'_>, at: u32) -> Option<String> {
+    let back = r
+        .key_position()
+        .ok()?
+        .checked_sub(at.checked_sub(MAP_OFFSET)?)?;
+    let mut r = r.clone();
+    r.seek(r.position().checked_sub(usize::try_from(back).ok()?)?)
+        .ok()?;
+    let named = r.read_u32().ok()? == NEW_CLASS_TAG;
+    named.then(|| r.read_cstring(MAX_CLASS_NAME).ok()).flatten()
+}
+
+/// The 32-bit number at each byte of `bytes`.
+pub(crate) fn words(bytes: &[u8]) -> impl Iterator<Item = u32> {
+    let words = bytes.windows(4).filter_map(<[u8]>::first_chunk);
+    words.map(|w| u32::from_be_bytes(*w))
+}
+
+/// What the object of a key, which has `key_len` bytes, names by its place in
+/// the key, by the tag or the number that says it again: each class (and 0),
+/// and each object behind a pointer, its class and which it is of those.
+pub(crate) fn named_places(object: &[u8], key_len: u32) -> HashMap<u32, (&str, usize)> {
+    let place = |at: usize| {
+        let at = u32::try_from(at).ok()?.checked_add(key_len)?;
+        map_position(at).ok()
+    };
+    let mut places = HashMap::new();
+    for (at, _) in words(object)
+        .enumerate()
+        .filter(|&(_, word)| word == NEW_CLASS_TAG)
+    {
+        let rest = object.get(at + 4..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .take(MAX_CLASS_NAME)
+            .take_while(|b| matches!(b, b' '..=b'~'));
+        let (name, end) = rest.split_at(len.count());
+        if let (Some(place), Ok(class), [0, ..]) = (place(at), str::from_utf8(name), end) {
+            places.insert(place | CLASS_MASK, (class, 0));
+        }
+    }
+    // An object starts with its byte count, then the tag of its class.
+    let mut counts = HashMap::new();
+    for (at, (count, tag)) in words(object).zip(words(object).skip(4)).enumerate() {
+        if count & (BYTE_COUNT_MASK | CLASS_MASK) != BYTE_COUNT_MASK || tag & CLASS_MASK == 0 {
+            continue;
+        }
+        let tag = if tag == NEW_CLASS_TAG {
+            place(at + 4).map(|place| place | CLASS_MASK)
+        } else {
+            Some(tag)
+        };
+        let class = tag.and_then(|tag| places.get(&tag).copied());
+        if let (Some(place), Some((class, _))) = (place(at), class) {
+            let count = counts.entry(class).or_insert(0);
+            places.insert(place, (class, *count));
+            *count += 1;
+        }
+    }
+    places
 }
 
 /// The classes written so far in one key's buffer.
@@ -252,15 +315,19 @@ pub(crate) fn begin_object(w: &mut WBuffer, version: i16) -> usize {
     start
 }
 
+/// A process ID's index, and where it is in the buffer.
+type Placed = (u16, usize);
+
 /// Reads a `TObject`: its unique ID, its bits, and, of an object a `TRef`
 /// or a `TRefArray` refers to (`kIsReferenced`), the index of its process
-/// ID in the file (`pidf`).
-pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<u16>)> {
+/// ID in the file (`pidf`), and where that is in the buffer.
+pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<Placed>)> {
     let h = read_header(r)?;
     let unique_id = r.read_u32()?;
     let bits = r.read_u32()?;
     let pid = if bits & IS_REFERENCED != 0 {
-        Some(r.read_u16()?)
+        let at = r.position();
+        Some((r.read_u16()?, at))
     } else {
         None
     };
@@ -270,12 +337,19 @@ pub(crate) fn read_tobject(r: &mut RBuffer<'_>) -> Result<(u32, u32, Option<u16>
     Ok((unique_id, bits, pid))
 }
 
-/// Writes a `TObject` (version 1). The referenced bit is cleared, as no
-/// process-ID table is written.
-pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32) {
+/// Writes a `TObject` (version 1): one that references name with the number
+/// of its process, `process`, if the file has that. Else the referenced bit
+/// is cleared.
+pub(crate) fn write_tobject(w: &mut WBuffer, unique_id: u32, bits: u32, process: Option<u16>) {
     w.write_i16(1);
     w.write_u32(unique_id);
-    w.write_u32(bits & !IS_REFERENCED);
+    match process.filter(|_| bits & IS_REFERENCED != 0) {
+        Some(process) => {
+            w.write_u32(bits);
+            w.write_u16(process);
+        }
+        None => w.write_u32(bits & !IS_REFERENCED),
+    }
 }
 
 #[cfg(test)]
@@ -455,6 +529,35 @@ mod tests {
             "the byte count of an object of class TFoo ends at 20, inside its class tag, \
              which ends at 21"
         );
+    }
+
+    /// The places in a key that its bytes may name again: of a class, and of
+    /// each object of it, by its name or by its tag; not of data like them.
+    #[test]
+    fn places_named_in_a_key_are_found() {
+        let mut w = WBuffer::with_origin(100);
+        w.write_u32(NEW_CLASS_TAG);
+        w.write_bytes(b"\x80\xff\0");
+        w.write_u32(7);
+        let mut tags = ClassTags::default();
+        for _ in 0..2 {
+            write_tagged(&mut w, &mut tags, "TFoo", |w, _| {
+                w.write_u32(BYTE_COUNT_MASK | 6);
+                Ok(())
+            })
+            .expect("write");
+        }
+        // The first object is at 11, its class at 15; it has 17 bytes. A
+        // number before that tag is no object, nor a count before the
+        // number of one.
+        let foo = |at: u32, which| (at + 100 + MAP_OFFSET, ("TFoo", which));
+        let class = (foo(15, 0).0 | CLASS_MASK, ("TFoo", 0));
+        for data in [7, class.0, BYTE_COUNT_MASK | 4, foo(11, 0).0] {
+            w.write_u32(data);
+        }
+        let bytes = w.into_inner();
+        let found = named_places(&bytes, 100);
+        assert_eq!(found, HashMap::from([foo(11, 0), class, foo(28, 1)]));
     }
 
     /// Map positions past 32 bits, of the tag or of its class, are

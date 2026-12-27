@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use rhizoid_io::ntuple::RNTupleOptions;
 use rhizoid_io::objects::{Named, Object};
-use rhizoid_io::{ErrorKind, File, FileWriter, ReadOptions, Root, UpdateOptions, WriteOptions};
+use rhizoid_io::{ErrorKind, File, FileWriter, Root};
 
 /// `class Hit : public TObject { Int_t fId; Float_t fE[3]; ClassDef(Hit, 1) }`
 #[derive(Root, Clone, Debug, PartialEq)]
@@ -114,14 +114,14 @@ fn objects_and_collections_of_objects_round_trip() {
     let written = events(0..700);
     // Small clusters and pages: offsets start again in each cluster.
     let options = RNTupleOptions::new().cluster_bytes(20_000).page_bytes(512);
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f.rntuple::<Event>("events", options).expect("write");
     nt.extend(&written).expect("write");
     assert_eq!(nt.len(), 700);
     nt.finish().expect("write");
     f.finish().expect("write");
 
-    let file = File::open(&path, ReadOptions::new()).expect("open");
+    let file = File::open(&path).expect("open");
     assert!(file.check().expect("check").is_ok());
     let nt = file.rntuple("events").expect("rntuple");
     assert_eq!(nt.len(), 700);
@@ -227,14 +227,14 @@ mod changed {
 fn an_rntuple_of_records_is_extended() {
     let dir = Dir::new("extend");
     let path = dir.0.join("records.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Event>("events", RNTupleOptions::new())
         .expect("write");
     nt.extend(events(0..120)).expect("write");
     nt.finish().expect("write");
     f.finish().expect("write");
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("extend");
+    let f = FileWriter::update(&path).expect("extend");
     let mut nt = f
         .rntuple::<Event>(
             "events",
@@ -244,13 +244,10 @@ fn an_rntuple_of_records_is_extended() {
     nt.extend(events(120..300)).expect("extend");
     nt.finish().expect("extend");
     f.finish().expect("extend");
-    assert_eq!(
-        rows(&File::open(&path, ReadOptions::new()).expect("open")),
-        events(0..300)
-    );
+    assert_eq!(rows(&File::open(&path).expect("open")), events(0..300));
 
     // Other members are other fields: the rows do not continue it.
-    let f = FileWriter::update(&path, UpdateOptions::new()).expect("open");
+    let f = FileWriter::update(&path).expect("open");
     let err = f
         .rntuple::<changed::Event>(
             "events",
@@ -290,17 +287,14 @@ fn strings_and_counted_arrays_have_fields_of_their_own() {
             items: (0..i % 4).map(item).collect(),
         })
         .collect();
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let mut nt = f
         .rntuple::<Row>("a", RNTupleOptions::new())
         .expect("create");
     nt.extend(&rows).expect("create");
     nt.finish().expect("create");
     f.finish().expect("create");
-    let nt = File::open(&path, ReadOptions::new())
-        .expect("open")
-        .rntuple("a")
-        .expect("a");
+    let nt = File::open(&path).expect("open").rntuple("a").expect("a");
     let name = |path: &str| nt.find_field(path).expect(path).type_name().to_owned();
     assert_eq!(name("items"), "std::vector<Counted>");
     assert_eq!(name("items._0.fPt"), "std::vector<float>");
@@ -331,7 +325,7 @@ fn members_an_rntuple_cannot_hold_are_refused() {
 
     let dir = Dir::new("refused");
     let path = dir.0.join("refused.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("create");
+    let f = FileWriter::create(&path).expect("create");
     let err = f
         .rntuple::<WithNamed>("c", RNTupleOptions::new())
         .map(|_| ())
@@ -340,13 +334,7 @@ fn members_an_rntuple_cannot_hold_are_refused() {
     assert!(err.to_string().contains("TNamed"), "{err}");
     f.finish().expect("create");
     // Nothing of it is in the file.
-    assert_eq!(
-        File::open(&path, ReadOptions::new())
-            .expect("open")
-            .keys()
-            .count(),
-        0
-    );
+    assert_eq!(File::open(&path).expect("open").keys().count(), 0);
 }
 
 /// ROOT shows the entries, with fields made from what the file says of the
@@ -358,7 +346,7 @@ fn root_shows_the_records() {
     };
     let dir = Dir::new("root");
     let path = dir.0.join("records.root");
-    let f = FileWriter::create(&path, WriteOptions::new()).expect("write");
+    let f = FileWriter::create(&path).expect("write");
     let mut nt = f
         .rntuple::<Event>("events", RNTupleOptions::new())
         .expect("write");
