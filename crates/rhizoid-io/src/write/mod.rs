@@ -579,8 +579,8 @@ fn open_or_make(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// The title ROOT gives the key of a list, which has none of its own: that of
 /// its class (`TObject::GetTitle`), the comment after its `ClassDef`. Of the
-/// lists that are written; the keys of other objects have their own title or
-/// none.
+/// lists that are written, as what is in them may say where it is. The key of
+/// another object without a title (a `TObjString`) has none.
 fn title_of_class(class: &str) -> &'static str {
     match class {
         "TList" => "Doubly linked list",

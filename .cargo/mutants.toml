@@ -21,6 +21,7 @@ exclude_re = [
     "replace \\| with \\^ in KeyHeader::encode",
     "replace \\| with \\^ in streamed$",
     "replace \\| with \\^ in write_tagged",
+    "replace \\| with \\^ in count_at",
     "replace \\| with \\^ in open$",
     "replace \\| with \\^ in zlib_decode_unchecked",
     "replace \\| with \\^ in <impl Unsplit for \\[u8; 8\\]>::unsplit",
@@ -168,6 +169,11 @@ exclude_re = [
     # A place written down twice, or that of an object, is passed over when
     # the merged file is finished: what is there is taken once.
     "merge\\.rs:\\d+:16: replace && with \\|\\| in Merge::key",
+    # A place that is where the number itself is: the number would have to be
+    # the tag of a name, or a byte count past 1 GiB, at once. And when a map
+    # is emptied or made again: the same.
+    "replace < with <= in Reads::scan",
+    "replace > with >= in Reads::reset",
     # Resizing a list to the length it has.
     "replace < with <= in append_clusters",
     # A field has one parent, and `_userData` is its own: nothing under it

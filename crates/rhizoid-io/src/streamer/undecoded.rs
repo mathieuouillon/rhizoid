@@ -859,6 +859,10 @@ mod tests {
         bytes.splice(0..0, [0]);
         let read = after_a(&bytes).expect("names");
         assert_eq!((read.unsure.len(), read.tags.len()), (1, 1));
+        // Of what has a byte count, but no class after it: a number.
+        let no = counted(&number(4).to_be_bytes());
+        let key = [one.as_slice(), &no, &number(one.len()).to_be_bytes()].concat();
+        assert!(scanned(&key, one.len() + no.len()..key.len(), "B").is_none());
         // The place of nothing.
         for no in [1, 0, ORIGIN, number(1), number(12), u32::MAX >> 1] {
             assert!(after_a(&no.to_be_bytes()).is_none(), "{no}");
@@ -1076,6 +1080,12 @@ mod tests {
         let mut other = tag();
         other[11] ^= 1;
         put(other, "B").expect("numbers");
+        // Between two counts that agree, no place of a class.
+        for no in [number(4), NEW_CLASS_TAG] {
+            let mut other = tag();
+            other[4..8].copy_from_slice(&no.to_be_bytes());
+            put(other, "B").expect("a number");
+        }
         put(Vec::new(), "B").expect("nothing");
     }
 
@@ -1087,6 +1097,33 @@ mod tests {
         assert_eq!(bytes, Undecoded::new(tag(), after_a(&tag())));
         assert_ne!(bytes, Undecoded::default());
         assert_eq!(format!("{bytes:?}"), format!("{:?}", tag()));
+    }
+
+    /// One buffer after another, as the entries of a branch: each is a read of
+    /// its own, with its own classes, however many the one before had.
+    #[test]
+    fn another_buffer_is_another_read() {
+        let mut reads = Reads::default();
+        let mut read = |class: &str, more: usize| {
+            let first = behind(Ok(class), &[0, 1, 7]);
+            let names: Vec<_> = (0..more)
+                .flat_map(|n| behind(Ok(&format!("C{n}")), &[7]))
+                .collect();
+            let key = [first.as_slice(), &tag(), &names].concat();
+            let whole = KeyBytes {
+                bytes: &key,
+                origin: ORIGIN,
+            };
+            reads.reset();
+            assert!(reads.token().is_none());
+            let read = reads.read(whole, first.len()..key.len(), "B", None);
+            read.expect("read").expect("names")
+        };
+        let all = [read("A", 0), read("C", 200), read("D", 0)];
+        let said = all.each_ref().map(|read| read.tags[0].1.clone());
+        assert_eq!(said, ["A", "C", "D"].map(|class| To::Before(class.into())));
+        let [a, c, d] = all.each_ref().map(|read| read.of.address());
+        assert!(a != c && c != d && a != d);
     }
 
     /// A name said by each of many numbers is read once, and each number is
