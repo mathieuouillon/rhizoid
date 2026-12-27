@@ -896,7 +896,7 @@ fn a_free_list_that_is_not_current_is_not_kept() {
 /// dropped from the list.
 #[test]
 fn a_record_that_is_listed_is_dropped_from_the_list() {
-    let dir = Dir::new("record");
+    let dir = Dir::new("listed-record");
     let path = dir.0.join("f.root");
     let at = with_removed(&path, &["a", "x", "b", "y", "c"], &["x", "y"]);
     let mut bytes = std::fs::read(&path).expect("read");
