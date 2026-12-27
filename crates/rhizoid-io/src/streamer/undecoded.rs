@@ -213,10 +213,9 @@ fn next_place(bytes: &[u8], mut from: usize, first: u32, end: u32) -> Option<usi
         }
         from += BLOCK;
     }
-    let rest = bytes.get(from..)?.windows(4);
-    let next = rest.map(|w| w.first_chunk().is_some_and(|w| may(u32::from_be_bytes(*w))));
-    next.enumerate()
-        .find_map(|(n, may)| may.then_some(from + n))
+    let mut rest = bytes.get(from..)?.windows(4);
+    let next = rest.position(|w| w.first_chunk().is_some_and(|w| may(u32::from_be_bytes(*w))));
+    Some(from + next?)
 }
 
 /// The byte count at `at`, if there is one, of at least a class tag and no
@@ -859,6 +858,21 @@ mod tests {
         bytes.splice(0..0, [0]);
         let read = after_a(&bytes).expect("names");
         assert_eq!((read.unsure.len(), read.tags.len()), (1, 1));
+        // The count starts in the number: none, but for one far before it, and
+        // the same after it.
+        let far = behind(Ok("A"), &[7; 218 - 14]);
+        let at = far.len();
+        let number_to = number(at).to_be_bytes();
+        assert_eq!(number_to, [0, 0, 1, 0x40]);
+        let bytes = [&number_to[..3], tag().as_slice()].concat();
+        for (more, unsure) in [(&[][..], 0), (&number_to, 1)] {
+            let part = [bytes.as_slice(), more].concat();
+            let key = [far.as_slice(), &one, &part].concat();
+            let read = scanned(&key, at + one.len()..key.len(), "B").expect("names");
+            assert_eq!((read.unsure.len(), read.tags.len()), (unsure, 1));
+        }
+        let read = after_a(&[&first[..], &[0; 9], tag().as_slice()].concat()).expect("names");
+        assert_eq!((read.unsure, read.tags.len()), (vec![object(0)], 1));
         // Of what has a byte count, but no class after it: a number.
         let no = counted(&number(4).to_be_bytes());
         let key = [one.as_slice(), &no, &number(one.len()).to_be_bytes()].concat();
@@ -1029,6 +1043,40 @@ mod tests {
                         number, make the value again from its bytes \
                         (`Undecoded::from(bytes.to_vec())`)";
             assert!(e.to_string().starts_with(says), "{what}: {e}");
+        }
+    }
+
+    /// What is inside an undecoded part goes with it, up to its end: what was
+    /// after it is not known by it.
+    #[test]
+    fn objects_inside_undecoded_parts_go_with_them() {
+        let object = behind(Ok("A"), &[0, 1, 7]);
+        let key = [&[9, 9], object.as_slice(), &number(2).to_be_bytes()].concat();
+        let whole = KeyBytes {
+            bytes: &key,
+            origin: ORIGIN,
+        };
+        let mut reads = Reads::default();
+        let mut part = |range: core::ops::Range<usize>, pointer| {
+            let read = reads.read(whole, range.clone(), "B", pointer);
+            Undecoded::new(key[range].to_vec(), read.expect("read"))
+        };
+        let end = key.len() - 4;
+        let (before, with_it) = (part(0..2, Some(number(0))), part(0..end, None));
+        let last = part(end..key.len(), None);
+        let put = |pad: usize, first: &Undecoded| {
+            let mut w = WBuffer::with_origin(ORIGIN);
+            let mut to = Written::default();
+            w.write_bytes(&vec![0; pad]);
+            for bytes in [first, &last] {
+                to.write(&mut w, &ClassTags::default(), ("B", bytes), None)?;
+            }
+            Ok::<_, Error>(())
+        };
+        put(0, &with_it).expect("inside");
+        for (what, pad, first) in [("moved", 1, &with_it), ("after", 0, &before)] {
+            let e = put(pad, first).expect_err(what);
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
         }
     }
 
