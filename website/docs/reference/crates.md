@@ -18,8 +18,8 @@ The API documentation is generated from the `main` branch with every feature ena
 
 Until the crates are on crates.io, a minor release may break the API: a better API
 replaces the old one, which is removed, not deprecated. The changelog lists each such
-change under **Breaking**, and `cargo-semver-checks` lists them on every push.
-`rhizoid-object-store` follows the major versions of `object_store`.
+change under **Breaking**, and `cargo-semver-checks` lists them on every pull
+request. `rhizoid-object-store` follows the major versions of `object_store`.
 
 Every rhizoid crate needs Rust 1.92. Raising that is a minor release.
 

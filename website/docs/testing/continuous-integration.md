@@ -4,13 +4,19 @@ sidebar_position: 9
 
 # Continuous integration
 
-## On every pull request, and every push to `main`
+## On every pull request, and on `main`
+
+A new push to a pull request replaces its run. On `main`, one run of `ci.yml` goes at a
+time, and only the newest commit waits for it. When several pull requests are merged within
+minutes, the commits in the middle have no run of their own, and GitHub shows theirs as
+cancelled: each was checked in its pull request, and the last run holds all the changes. If
+that run fails, finding which commit did it takes running the failed check on each.
 
 | Job | What |
 |---|---|
 | `check` (Linux, macOS, Windows) | format, clippy with warnings as errors (and, on Linux, for each store of `rhizoid-object-store` alone, and the documentation examples); then the XRootD and dcap tests with fewer features (without TLS, without GSI, without `dcap`), each refusal naming the feature to turn on |
 | `test` (macOS, Windows) | all tests, with uproot and the compile-fail tests, under `cargo nextest`, the longest first (`.config/nextest.toml`), and the documentation examples (on Linux, `coverage` and `check` run them) |
-| `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor |
+| `coverage`, `coverage-badge` | all tests on Linux but the documentation examples (which `check` runs), with uproot and the compile-fail tests, under `cargo llvm-cov`: line coverage and its floor, and in the run's summary the changed library lines that no test ran |
 | `fuzz-regressions` | past findings of every target, replayed as the fuzzer ran them; the targets compile |
 | `corpus` | about 72 MB of real files against uproot, over HTTP too, and the classes of hand-written streamers and the geometries (`custom_streamers`, `geometry`), and the class checksums against those ROOT stored (`checksum`); a test that cannot read the corpus fails instead of passing with nothing compared (`RHIZOID_CORPUS_REQUIRED=1`) |
 | `root` | ROOT 6.42, both directions, the tests four at a time, the longest first (`cargo nextest`); ROOT opens every fixture (`tools/root-smoke.sh`), but those it cannot read without their dictionaries (`tools/root-skip.txt`) |
@@ -22,6 +28,24 @@ sidebar_position: 9
 | `package` | every crate packages, and builds as it would be published |
 | `build` (workflow `docs.yml`) | this site builds, with broken links as errors, the API documentation with warnings as errors, the example programs run, and the site is published from `main` |
 | `mutants` (workflow `mutants.yml`) | on pull requests that change library code: every exclusion of `.cargo/mutants.toml` names a mutant, and the number of mutants of the lines they change, which are tested the night after the merge |
+
+The longest jobs are `test` on Windows and `root`, five to seven minutes each. Medians of 8
+runs on 27 December 2026, for `test`:
+
+| | build | tests | whole job |
+|---|---:|---:|---:|
+| Windows | 140 s | 101 s | 334 s |
+| macOS | 113 s | 94 s | 271 s |
+
+On Windows the build took 227 s and the tests 119 s the day before (10 runs), without three
+settings: files and line numbers as the only debug information, `rust-lld` for the linker
+(both in `ci.yml`), and the Zstandard codecs optimised in test builds (`Cargo.toml`). The
+machines differ, so one run says little: compare medians of 8 runs or more. The times are in
+the log of each job, after `Finished` and `Summary`:
+
+```bash
+gh run view --log --job JOB | grep -E 'Finished|Summary'
+```
 
 ## Every night
 
@@ -75,4 +99,6 @@ and this site, those that open the failure issues, and `release-plz.yml`, run by
 which opens the release pull request and tags it.
 
 Only runs on `main` save Rust caches: pull requests restore `main`'s, and the
-repository's 10 GB of caches is not filled by branches. Every job has a time limit.
+repository's 10 GB of caches is not filled by branches. The nightly fuzz jobs save none:
+their compiler changes almost every day, so the next night would not find it. Every job has
+a time limit.

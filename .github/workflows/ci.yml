@@ -1,4 +1,4 @@
-# Every push and pull request: fast checks on three platforms, the uproot
+# Every pull request, and main after merges: fast checks on three platforms, the uproot
 # and ROOT cross-checks, WASM, the MSRV, licences and the public API. The
 # slower checks run nightly (nightly.yml), mutation testing in mutants.yml.
 #
@@ -23,11 +23,15 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request replaces its run; every push to main is
-# checked.
+# A new push to a pull request replaces its run. On main one run goes at a
+# time, to its end, and one waits: the newest. When several merges come
+# while a run goes, the commits between have no run of their own (GitHub
+# shows it as cancelled): each was checked in its pull request, and the last
+# run holds all their changes. If it fails, find which commit did it by
+# running the failed check on them.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -87,10 +91,10 @@ jobs:
           cargo test -p rhizoid-object-store --lib
 
   # The whole suite on macOS and Windows, beside `check`, not after it: on
-  # Windows its build and its tests take three minutes or more each. One
-  # machine for each: the longest test alone takes three minutes on Windows,
-  # so parts of the suite on two would build twice and end no sooner. The
-  # long tests start first (.config/nextest.toml).
+  # Windows its build takes 140 s and its tests 101 s (medians of 8 runs on
+  # 27 December 2026). One machine for each: parts of the suite on two would
+  # both build it all, to save a minute of tests at most. The long tests start
+  # first (.config/nextest.toml).
   test:
     strategy:
       fail-fast: false
@@ -132,8 +136,8 @@ jobs:
   # Line coverage of the whole suite (with the uproot oracle and the
   # compile-fail tests; the ROOT cross-checks run in their own job): the
   # Linux run of the tests. Fails below the floor, keeps the reports, and
-  # shows the total per crate in the run's summary. Measured at 88.9% when
-  # the floor was set.
+  # shows the total per crate in the run's summary. Measured at 94.7% when
+  # the floor was set at 94 (26 December 2026).
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -141,6 +145,8 @@ jobs:
       badge: ${{ steps.summary.outputs.badge }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the parent, for the lines changed since
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.101"
@@ -165,13 +171,14 @@ jobs:
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html --output-dir coverage
           cargo llvm-cov report --json --summary-only --output-path coverage.json
+      # And the changed library lines that no test ran, which fail nothing.
       - name: Summarize it
         id: summary
         run: |
-          python tools/coverage.py coverage.json --badge badge.json >> "$GITHUB_STEP_SUMMARY"
+          python tools/coverage.py coverage.json --badge badge.json --changed lcov.info >> "$GITHUB_STEP_SUMMARY"
           echo "badge=$(cat badge.json)" >> "$GITHUB_OUTPUT"
       - name: Check the floor
-        run: cargo llvm-cov report --summary-only --fail-under-lines 88
+        run: cargo llvm-cov report --summary-only --fail-under-lines 94
       - uses: actions/upload-artifact@v7
         if: always()
         with:
