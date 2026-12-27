@@ -622,20 +622,19 @@ impl Count {
 
     /// Appends `n` as it is written, if it is no more than [`Self::most`].
     fn push(self, n: usize, out: &mut Vec<u8>) -> Result<()> {
-        let bytes = match self.scalar {
-            Scalar::I8 | Scalar::U8 => i8::try_from(n).map(|n| n.to_be_bytes().to_vec()),
-            Scalar::I16 | Scalar::U16 => i16::try_from(n).map(|n| n.to_be_bytes().to_vec()),
-            Scalar::I64 | Scalar::U64 => i64::try_from(n).map(|n| n.to_be_bytes().to_vec()),
-            _ => i32::try_from(n).map(|n| n.to_be_bytes().to_vec()),
+        // Straight into `out`: this is done for every entry.
+        let pushed = match self.scalar {
+            Scalar::I8 | Scalar::U8 => i8::try_from(n).map(|n| out.extend(n.to_be_bytes())),
+            Scalar::I16 | Scalar::U16 => i16::try_from(n).map(|n| out.extend(n.to_be_bytes())),
+            Scalar::I64 | Scalar::U64 => i64::try_from(n).map(|n| out.extend(n.to_be_bytes())),
+            _ => i32::try_from(n).map(|n| out.extend(n.to_be_bytes())),
         };
-        let bytes = bytes.map_err(|_| {
+        pushed.map_err(|_| {
             Error::limit_exceeded(format!(
                 "{n} values in an entry are too many for a counter of {} bits",
                 self.bits()
             ))
-        })?;
-        out.extend_from_slice(&bytes);
-        Ok(())
+        })
     }
 }
 
