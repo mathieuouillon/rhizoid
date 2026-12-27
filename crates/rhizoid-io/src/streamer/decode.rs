@@ -4593,8 +4593,15 @@ mod tests {
         let one = read(0, false, usize::MAX).expect("small");
         assert!(one > 100);
         assert_eq!(read(3 * most, true, usize::MAX).expect("another"), one);
-        for (reset, budget) in [(false, usize::MAX), (true, 3 * most)] {
-            let e = read(3 * most, reset, budget).expect_err("too much");
+        // Up to the last byte of either.
+        let one = usize::try_from(one).expect("small");
+        read(most - one, false, usize::MAX).expect("the most of one");
+        read(3 * most, true, 3 * most + one).expect("the most of all");
+        for (spent, reset, budget) in [
+            (most - one + 1, false, usize::MAX),
+            (3 * most, true, 3 * most + one - 1),
+        ] {
+            let e = read(spent, reset, budget).expect_err("too much");
             assert_eq!(e.kind(), ErrorKind::LimitExceeded, "{e}");
         }
     }
