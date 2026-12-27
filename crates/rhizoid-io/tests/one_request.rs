@@ -370,12 +370,18 @@ fn a_variant_is_a_level() {
     let (f, stats) = counted(&std::fs::read(&path).expect("read"));
     std::fs::remove_file(&path).ok();
     let ntuple = f.rntuple("n").expect("rntuple");
-    let reader = ntuple.reader().selection(400..420);
-    let (rows, n) = calls(&stats, || {
-        let rows = reader.rows::<Drawn>().expect("rows");
-        rows.collect::<Result<Vec<_>, _>>().expect("read")
-    });
-    assert_eq!((rows, n), ((400..420).map(drawn).collect(), 3));
+    // In one page of what each entry holds, and in several.
+    for entries in [400..420, 100..400, 150..650] {
+        let reader = ntuple.reader().selection(entries.clone());
+        let (rows, n) = calls(&stats, || {
+            let rows = reader.rows::<Drawn>().expect("rows");
+            rows.collect::<Result<Vec<_>, _>>().expect("read")
+        });
+        let wanted: Vec<_> = (entries.start..entries.end)
+            .map(|i| drawn(u16::try_from(i).expect("small")))
+            .collect();
+        assert_eq!((rows, n), (wanted, 3), "{entries:?}");
+    }
     // The strings of both alone: the same levels.
     let names = ["shape._1", "behind._1"];
     let reader = ntuple.reader().projection(names).selection(400..420);

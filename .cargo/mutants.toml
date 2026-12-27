@@ -582,9 +582,9 @@ exclude_re = [
     # processes: each keeps its number, and the object is copied as it is
     # stored. The speed.
     "replace match guard self\\.there\\.is_some\\(\\) with true in Mover::object",
-    # From which of the sorted pages the values are looked for: those before
-    # have none of them, and neither has the page that starts where they end.
-    "ntuple/mod\\.rs:\\d+:\\d+: replace (<= with >|< with <=) in Reading<'_>::held_as",
+    # The last of the sorted pages the values are looked for in: one that
+    # starts where they end has none of them.
+    "ntuple/mod\\.rs:\\d+:\\d+: replace < with <= in Reading<'_>::held_as",
     # Loops for ever: a window of no baskets, or none for one larger than the
     # limit, is taken again and again.
     "replace File::par_window -> usize with 0",
