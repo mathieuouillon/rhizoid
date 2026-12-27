@@ -78,10 +78,15 @@ packages of the second checkout unchanged (the same names, older file dates) and
 same program twice, which always shows no regression. `tools/bench-compare.sh` gives each
 version its own directory, and stops if the two programs are identical.
 
-**Both versions run on one machine, alternately.** Shared runners differ by 30 % between
-machines, so a comparison with numbers of another night mostly measures which machine it
-was given. The nightly builds the last tag and the new commit and runs them in turn, each
-first in every other round.
+**Both versions run on one machine, alternately.** Shared runners are not one machine: in 13
+runs of the nightly from 15 to 26 December 2026, the slowest time of the same v2.0.0 was 1.7
+to 3.4 times its fastest, by the benchmark (2.9 times for opening a file). A comparison with
+numbers of another night mostly measures which machine it was given. The nightly builds the
+last tag and the new commit and runs them in turn, each first in every other round.
+
+**The processor is named.** Even in turn on one machine, the change can depend on its model:
+on 1 December 2026, one commit wrote an RNTuple 17 % slower on an EPYC 9V45, and less than
+1 % faster on two EPYC 9V74. `tools/bench-compare.sh` prints the model with its table.
 
 **The allocator's thresholds are fixed.** glibc serves a large buffer either from its heap
 or from a fresh `mmap`, whose pages must be zeroed, and it chooses by what was freed
