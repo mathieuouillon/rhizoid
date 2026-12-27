@@ -851,6 +851,32 @@ fn tables_of_random_numbers_are_written_anywhere() {
     j.end();
 }
 
+/// The header of an object, and the start of the string after it, look like the
+/// places of others: these are not taken for pointers, whatever is there.
+#[test]
+fn headers_of_objects_are_no_pointers() {
+    let mut j = Judge::new("headers");
+    // Strings that take 30 bytes each: one of the lists has an object at any
+    // place there is.
+    for pad in 0..30 {
+        let first = "f".repeat(pad);
+        let strings = (0..40).map(|i| format!("s{i:03}"));
+        let mut items = vec![named(&first)];
+        items.extend(strings.clone().map(|s| string(&s)));
+        items.push(undecoded("alone"));
+        let made = j.path();
+        put(&made, "list", &list(items)).expect("made");
+        let read = File::open(&made).expect("open").get_dyn("list");
+        let read = read.expect("list");
+        let mut expected = vec![format!("TNamed:{first}")];
+        expected.extend(strings.map(|s| format!("TObjString:{s}")));
+        expected.push("pair TObjString:one null".to_owned());
+        let what = format!("after {pad}");
+        j.puts(&what, "list_longer", &read, &expected);
+    }
+    j.end();
+}
+
 /// The elements of an `RNTuple`'s field that ROOT streams are each a buffer:
 /// what is not decoded names what is in its own, and is written as such.
 #[test]

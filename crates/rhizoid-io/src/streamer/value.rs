@@ -634,7 +634,9 @@ pub enum Value {
     /// with a number that may be the place of another object, a pointer to
     /// it, are written only where that object is at the same place: else the
     /// write is refused with `Unsupported`, as nothing tells a pointer from
-    /// an integer. Not noticed are a pointer to the key's own object (the
+    /// an integer, or from four bytes of other data that happen to be such a
+    /// number. Those of the header of a `TObject` and the start of a name after
+    /// it are not taken for one. Not noticed are a pointer to the key's own object (the
     /// number 1), which is to that of the key it is written in, and in a
     /// tree, pointers to its branches, its leaves and the list of its user
     /// info; nor a class said by its place without the byte count ROOT

@@ -244,6 +244,37 @@ fn is_tag(bytes: &[u8], at: usize) -> bool {
         .is_some_and(|own| word(bytes, at + 4) == Some(own))
 }
 
+/// Whether what is at `at` starts in the header of a `TObject`, the first base
+/// of an object with a byte count and a version. Its numbers, and the last
+/// zeros of it with the length and the first letter of a name after it, are
+/// often the place of something.
+///
+/// The header has no id, and the bits of an object that ROOT or rhizoid wrote.
+/// Of one with none, which a few zeros look like, the name must be there: a
+/// pointer after such zeros is not passed over.
+fn in_object_header(bytes: &[u8], at: usize) -> bool {
+    /// A version, an id and bits.
+    const LEN: usize = 10;
+    /// Shorter, the bytes of a pointer and of what is after it may be one.
+    const NAME: usize = 3;
+    let header = |at: usize| {
+        let own = bytes.get(at..)?;
+        let count = usize::try_from(count_at(bytes, at.checked_sub(6)?)?).ok()?;
+        // What is counted: the version before, the header, and more.
+        let after = own.get(..count.checked_sub(2)?)?.get(LEN..)?;
+        let named = after.split_first().is_some_and(|(&len, text)| {
+            let text = text.get(..usize::from(len)).unwrap_or_default();
+            text.len() >= NAME && !text.iter().any(u8::is_ascii_control)
+        });
+        match own {
+            [0, 1, 0, 0, 0, 0, 2 | 3, 0, 0, 0, ..] => Some(true),
+            [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, ..] => Some(named),
+            _ => None,
+        }
+    };
+    (0..LEN).any(|before| at.checked_sub(before).and_then(header) == Some(true))
+}
+
 /// The object of a key, in which places count from `origin`, the length of
 /// its key.
 #[derive(Clone, Copy)]
@@ -430,6 +461,7 @@ impl Reads {
             if word & CLASS_MASK == 0 {
                 if word < here
                     && let Some(class) = self.object(key, word)
+                    && !in_object_header(bytes, at)
                 {
                     unsure(word, false, class, out);
                 }
@@ -1111,6 +1143,79 @@ mod tests {
         let part = Undecoded::new(part, read);
         let e = to.write(&mut w, &tags, ("B", &part), None);
         assert_eq!(e.expect_err("unplaced").kind(), ErrorKind::Unsupported);
+    }
+
+    /// The numbers that the header of a `TObject` makes, with the start of the
+    /// name after it, are none: with a byte count and a version before it, and
+    /// all of it. Of other bytes, they are.
+    #[test]
+    fn headers_of_objects_hold_no_places() {
+        const NAME: &[u8] = b"\x03cal\0";
+        let one = behind(Ok("A"), &[]);
+        let filler = one.repeat(200);
+        // The numbers in an object with these bytes after its count, which
+        // are the place of another: at each place there is one, in one of the
+        // keys.
+        let counting = |count: usize, own: &[u8]| {
+            let count = u32::try_from(count).expect("small") | BYTE_COUNT_MASK;
+            let own = [&count.to_be_bytes(), own].concat();
+            let numbers = |shift: usize| {
+                let key = [&vec![9; shift], filler.as_slice(), &own].concat();
+                let read = scanned(&key, key.len() - own.len()..key.len(), "B");
+                read.map(|r| r.unsure).unwrap_or_default()
+            };
+            let all = (0..one.len()).flat_map(numbers);
+            all.map(|u| u.number).collect::<Vec<_>>()
+        };
+        let object = |bits: [u8; 4], after: &[u8]| {
+            let own = [&[0, 5, 0, 1, 0, 0, 0, 0][..], &bits, after].concat();
+            counting(own.len(), &own)
+        };
+        let straddling = u32::from_be_bytes([0, 0, 3, b'c']);
+        for bits in [0, 2, 3] {
+            assert_eq!(object([bits, 0, 0, 0], NAME), [], "{bits}");
+        }
+        for after in [&[][..], &[7, 0, 0, 0]] {
+            assert_eq!(object([2, 0, 0, 0], after), [], "{after:?}");
+        }
+        // Of zeros, a name that is short, that is no text, or that does not
+        // end in the object.
+        for (after, number) in [
+            (&b"\x02ca\0"[..], 0x263),
+            (b"\x03ca\0", straddling),
+            (b"\x03c\0l", straddling),
+            (b"\x05cal", 0x563),
+            (b"\x02\x40\0\0\0", 0x240),
+        ] {
+            assert!(object([0; 4], after).contains(&number), "{after:?}");
+        }
+        // Other bits, an id, or another version.
+        assert!(object([2, 0, 0, 8], NAME).contains(&0x803));
+        for own in [
+            [0, 5, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0],
+            [0, 5, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0],
+        ] {
+            let own = [&own, NAME].concat();
+            let found = counting(own.len(), &own);
+            assert!(found.contains(&straddling), "{own:?}");
+        }
+        // No version before it, or a count of less or of more than there is.
+        let own = [&[0, 5, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0], NAME].concat();
+        for (count, own) in [(15, &own[2..]), (11, &own[..]), (18, &own[..])] {
+            let found = counting(count, own);
+            assert!(
+                found.contains(&512) && found.contains(&straddling),
+                "{own:?}"
+            );
+        }
+        assert!(!counting(12, &own).contains(&512));
+        // A pointer right after it is one.
+        let to = number(0).to_be_bytes();
+        for bits in [0, 2] {
+            let own = [&[0, 5, 0, 1, 0, 0, 0, 0, bits, 0, 0, 0][..], &to].concat();
+            let read = after_a(&counted(&own)).expect("a pointer");
+            assert_eq!(read.unsure[0].number, number(0));
+        }
     }
 
     /// Bytes from elsewhere say nothing of where they were.
