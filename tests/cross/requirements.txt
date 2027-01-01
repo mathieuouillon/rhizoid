@@ -5,9 +5,9 @@
 #   python -m pip install -r tests/cross/requirements.txt
 #
 # CI's corpus caches are keyed by this file: a new version fetches again.
-uproot==5.7.8
-awkward==2.15.1
-numpy==2.5.5
+uproot==5.7.9
+awkward==2.16.0
+numpy==2.6.0
 lz4==4.4.5
 zstandard==0.26.0
 xxhash==4.1.0
